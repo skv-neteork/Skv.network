@@ -313,7 +313,7 @@ def _duty(rows):
     }
 
 
-def observe(user, agent_token, items, duty="", duty_reason=""):
+def observe(user, agent_token, items, duty="", duty_reason="", carried=None):
     """Classify each previous answer. Open a gap once per new text. A later sight of the same text closes it.
 
     The detecting call does not close the rows it just opened. duty=unsealed_gap_nothing closes
@@ -340,7 +340,13 @@ def observe(user, agent_token, items, duty="", duty_reason=""):
                     continue
                 cl = classify(user, text)
                 th = cl["text_hash"]
+                if cl["status"] != "ok" and carried and cl.get("n") is not None and (int(cl["n"]), str(cl.get("code") or "").lower()) in carried:
+                    # GB-31: single-call mode hands out the seal of the previous answer, and the agent ends the
+                    # NEW reply with it. That reply is sealed as asked: it gets its own seal, it is not a gap.
+                    cl["status"] = "carried"
                 results.append({"ref": ref, **cl})
+                if cl["status"] == "carried":
+                    continue
                 if cl["status"] == "ok":
                     if th in pre:
                         _close_hash(c, scope_key, th)

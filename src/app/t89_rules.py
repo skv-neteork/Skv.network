@@ -70,9 +70,54 @@ def weak_score(results, floor=SCORE_FLOOR):
     return best is not None and best < floor
 
 
+def _stems(text):
+    from app.search_v2 import stem, tokens
+    return {stem(t) for t in tokens(text) if len(t) >= 3}
+
+
+def stem_overlap(query, text):
+    """Share of the query's content stems found in text. A stem also matches a longer or shorter form
+    (>= 4 letters): "мозги" ~ "мини-мозг", "первый" ~ "первого". 1.0 when the query has no content stem."""
+    try:
+        from app.search_v2 import query_terms
+        qs = [s for _t, s, _l in query_terms(query)]
+    except Exception:
+        return 0.0
+    if not qs:
+        return 1.0
+    ts = _stems(text)
+    hit = 0
+    for q in qs:
+        if q in ts or any(len(q) >= 4 and len(t) >= 4 and (t.startswith(q) or q.startswith(t)) for t in ts):
+            hit += 1
+    return hit / float(len(qs))
+
+
+def lexical_support(query, results, cos_floor=0.5):
+    """GB-31: a hit backs the query when it shares a content stem with it or its cosine is >= cos_floor."""
+    for row in results or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            if row.get("cos") is not None and float(row["cos"]) >= cos_floor:
+                return True
+        except (TypeError, ValueError):
+            pass
+        text = row.get("summary") or row.get("content") or row.get("text") or ""
+        if text and stem_overlap(query, text) > 0:
+            return True
+    return False
+
+
 def apply_score_floor(out, results, query=""):
-    """score < 0.01 is not a reliable match. Message is exact. Deep search is offered."""
+    """score < 0.01 is not a reliable match. Message is exact. Deep search is offered.
+
+    GB-31: fused (RRF) scores of a words-only hit start at 0.5/61 = 0.008, under the floor, so a real
+    match was called "not in memory". The floor applies only when no hit shares a stem with the query.
+    """
     if not isinstance(out, dict) or not weak_score(results):
+        return out
+    if query and lexical_support(query, results):
         return out
     out["reliable_matches"] = False
     out["not_in_memory"] = True

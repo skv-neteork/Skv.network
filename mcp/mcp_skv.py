@@ -894,6 +894,11 @@ def _qwords(text: str) -> set:
 
 
 def _rel(query: str, text: str) -> float:
+    try:   # GB-31: real stems; the 5-letter prefix missed "мозги" ~ "мини-мозг"
+        from app.t89_rules import stem_overlap
+        return stem_overlap(query, text)
+    except Exception:
+        pass
     qs = _qwords(query)
     if not qs:
         return 1.0
@@ -2406,7 +2411,7 @@ def _ensure_gap_counts(r, agent_token: str = ""):
     return r
 
 
-def _seal_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_token: str = "", duty: str = "", duty_reason: str = "") -> dict:
+def _seal_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_token: str = "", duty: str = "", duty_reason: str = "", profile=None) -> dict:
     """Single-call mode: save each recap item. A journal-valid seal is not minted again.
     Missing, repeated or fabricated: still save, mark unsealed_gap, and a backfill seal may be issued.
     The backfill does not clear the duty."""
@@ -2414,6 +2419,17 @@ def _seal_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_toke
     sens = [x.strip() for x in (sensitive or "").split("|") if x.strip()]
     t = _tr(); seals, ids, errs, dup = [], [], [], []
     resps, mts, smark = [], [], ""
+    prof_ops, prof_errs = None, []
+    if profile and items:
+        # GB-31: single-call mode used to drop turn(profile=...) (only the draft path sent it), so a dismiss never
+        # reached the server and the duty stayed OVERDUE. Valid ops ride on the last recap's /remember.
+        try:
+            pc0 = _req("POST", "/profile/precheck", _uid_body({"profile": profile, "profile_review": None, "has_l2": False}))
+            prof_errs = list((pc0 or {}).get("errors") or []) if isinstance(pc0, dict) else ["profile precheck failed"]
+        except Exception as exc:
+            prof_errs = ["profile precheck failed: %s" % type(exc).__name__]
+        if not prof_errs:
+            prof_ops = profile
     if _RECAP_REM_ON and items:   # same [PROFILE ✗] seal mark as the draft path (overdue profile duty)
         try:
             pc = _req("POST", "/profile/precheck", _uid_body({"profile": None, "profile_review": None, "has_l2": False}))
@@ -2425,7 +2441,9 @@ def _seal_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_toke
     note = {"results": [], "unsealed_gaps": 0, "unsealed_gaps_total": 0, "duty": None, "scope": ""}
     if sg is not None and items:
         try:
-            note = sg.observe(user, agent_token or "", [{"ref": ref, "text": a} for ref, _u, a in items], duty=duty, duty_reason=duty_reason)
+            _hd = t.get("handed_seal")
+            _carr = {(int(_hd[0]), str(_hd[1]).lower())} if _hd else None
+            note = sg.observe(user, agent_token or "", [{"ref": ref, "text": a} for ref, _u, a in items], duty=duty, duty_reason=duty_reason, carried=_carr)
         except Exception:
             note = note
     results = list(note.get("results") or [])
@@ -2456,11 +2474,18 @@ def _seal_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_toke
             sn = _seal_next(False)
             code = _seal_code(user, sn, clean)
             seal = SEAL_CODE_FMT.format(n=sn, c=code) + ((" " + smark) if smark else "")
-            via = "unsealed_backfill"
+            via = "carried" if cl.get("status") == "carried" else "unsealed_backfill"
         body = _uid_body({"query": (u or "")[:8000], "response": (clean[:30000] + "\n" + seal), "session_id": session_id or "mcp",
                           "self_check": True, "sensitive": sens})
         body["client_key"] = "r-" + uuid.uuid4().hex
+        if prof_ops is not None and idx == len(items) - 1:
+            body["profile"] = prof_ops
         d = _req("POST", "/remember", body)
+        if isinstance(d, dict) and "profile" in body and (d.get("profile_errors") or d.get("ok") is False):
+            prof_errs = list(d.get("profile_errors") or ["profile not applied"])
+            if d.get("ok") is False:   # never lose the recap for a profile op: save it again without the ops
+                body.pop("profile", None); body["client_key"] = "r-" + uuid.uuid4().hex
+                d = _req("POST", "/remember", body)
         e = (d.get("event_id") or ((d.get("saved") or [""])[0])) if isinstance(d, dict) and d.get("ok") is not False else ""
         if not e:
             errs.append(ref or (u or "")[:40]); continue
@@ -2484,9 +2509,15 @@ def _seal_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_toke
             pass
     _tw_cover([m.group(1) for m in (re.search(r"t(\d{1,7})u", r or "") for r, _u, _a in items) if m])
     out = {"recap_saved": len(ids), "recap_event_ids": ids}
+    if profile:
+        out["profile_applied"] = bool(prof_ops is not None and not prof_errs)
+        if prof_errs:
+            out["profile_errors"] = prof_errs[:5]
     allp = seals + dup
     if allp:
         out["seal"] = allp[-1]["seal"]; out["seal_for"] = allp[-1]["ref"]; out["recap_seals"] = allp
+        _ms = re.search(r"#(\d+)·([0-9a-f]{4})", allp[-1]["seal"] or "")
+        t["handed_seal"] = [int(_ms.group(1)), _ms.group(2)] if _ms else None
     if dup: out["recap_already_sealed"] = [x["ref"] for x in dup]
     if errs: out["recap_failed"] = errs
     if not items: out["recap_error"] = "recap is empty or unreadable: pass a JSON list of {ref,user,answer}"
@@ -3223,7 +3254,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         pass
     _single = bool(recap) and not (draft or answer) and _RECAP_SEAL_ON
     if _single:
-        _rc = _seal_recaps(recap, session_id, sensitive, agent_token, duty, duty_reason)
+        _rc = _seal_recaps(recap, session_id, sensitive, agent_token, duty, duty_reason, profile=profile or None)
     else:
         _rc = _save_recaps(recap, session_id, sensitive, agent_token, duty, duty_reason) if recap else None
     _gap_duty = _rc.pop("_gap_duty", None) if isinstance(_rc, dict) else None

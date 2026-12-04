@@ -826,10 +826,14 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     if True:   # profile check (always: also yields the [PROFILE ✗] seal mark) BEFORE the seal is reserved: a rejection burns no seal
         from app import profile as _prof
         pc = _prof.precheck(user, profile, profile_review, bool(l2_summary))
+        _ig = list(pc.get("profile_ignored") or [])
         if pc.get("errors") and _prof.separable(pc["errors"]):
             _pw = list(pc["errors"])
             if any("text must be 1.." in str(e) for e in pc["errors"]):
                 profile = _prof.drop_overlong(profile)
+                for _item in list(getattr(_prof.drop_overlong, "last_ignored", []) or []):
+                    if _item not in _ig:
+                        _ig.append(_item)
             if any("profile_review required" in str(e) for e in pc["errors"]):
                 l2_summary = ""
                 profile_review = None
@@ -837,6 +841,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             if pc.get("errors") and not _prof.separable(pc["errors"]):
                 c.close()
                 return _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "profile_errors": pc["errors"],
+                        "profile_ignored": _ig,
                         "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}, user, user_message, facts, launch_ok=False)), user)
             if pc.get("errors"):
                 profile = None
@@ -849,6 +854,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         elif pc.get("errors"):
             c.close()
             return _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "profile_errors": pc["errors"],
+                    "profile_ignored": list(pc.get("profile_ignored") or []),
                     "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}, user, user_message, facts, launch_ok=False)), user)
     if _gloss_revise:
         from app.turn_context import gloss_revise_reason, remember_fields
@@ -967,6 +973,12 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     if _pw:
         extra = list(r.get("profile_warnings") or []) if isinstance(r.get("profile_warnings"), list) else []
         r["profile_warnings"] = extra + [str(x) for x in _pw]
+    try:
+        _ig_out = list(_ig) if isinstance(_ig, list) else []
+    except Exception:
+        _ig_out = []
+    if _ig_out:
+        r["profile_ignored"] = _ig_out
     _decorate(r, user, user_message, facts, launch_ok=bool(ok), l1_new=bool((l1_summary or "").strip()), keyword=True)
     _attach_hooks(r, user, _hook_events(ok, task_done, sensitive, _reset, context_state), session_id)
     return _stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty)), user)

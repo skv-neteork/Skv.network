@@ -303,47 +303,71 @@ def _scope_ok(s):
     return s == "global" or bool(re.match(r"^(project|topic):[\w .\-/]{1,60}$", s or ""))
 
 
+class _ErrList(list):
+    """Error strings plus .ignored. A plain list cannot hold attributes."""
+
+
+def _with_ignored(messages, ignored):
+    out = _ErrList(messages or [])
+    out.ignored = list(ignored or [])
+    return out
+
+
+def _note(errs, ignored, i, reason, msg):
+    errs.append(msg)
+    ignored.append({"op_index": int(i), "reason": reason})
+
+
 def validate(c, uid, ops, cur_eid=None, author="agent"):
-    """-> (errors, normalized ops). No writes."""
-    errs, out = [], []
+    """-> (errors, normalized ops). errors.ignored is [{op_index, reason}, ...] for each dropped op. No writes."""
+    errs, out, ignored = [], [], []
     if ops is None:
-        return [], []
+        return _with_ignored([], []), []
     if isinstance(ops, (str, bytes)):
         try:
             ops = json.loads(ops or "[]")
         except Exception:
-            return ["profile must be a JSON list of ops"], []
+            return _with_ignored(["profile must be a JSON list of ops"], [{"op_index": 0, "reason": "invalid_json"}]), []
     if isinstance(ops, dict):
         ops = [ops]
     if not isinstance(ops, list):
-        return ["profile must be a list of ops"], []
+        return _with_ignored(["profile must be a list of ops"], [{"op_index": 0, "reason": "not_a_list"}]), []
     if len(ops) > cfg("profile_max_ops"):
-        return ["too many profile ops in one turn (%d > %d)" % (len(ops), cfg("profile_max_ops"))], []
-    active = _active(c)
+        return _with_ignored(
+            ["too many profile ops in one turn (%d > %d)" % (len(ops), cfg("profile_max_ops"))],
+            [{"op_index": 0, "reason": "too_many"}],
+        ), []
+    try:
+        active = _active(c)
+    except Exception:
+        active = []
     for i, o in enumerate(ops):
         p = "profile[%d]" % i
         if not isinstance(o, dict):
-            errs.append(p + ": op must be an object"); continue
+            _note(errs, ignored, i, "not_a_dict", p + ": op must be an object"); continue
         op = str(o.get("op") or "").strip().lower()
         if op not in OPS:
-            errs.append(p + ": op must be one of " + "|".join(OPS)); continue
+            _note(errs, ignored, i, "bad_op", p + ": op must be one of " + "|".join(OPS)); continue
         n = {"op": op, "reason": str(o.get("reason") or "").strip()[:300]}
         if op == "dismiss":
             did = str(o.get("duty_id") or "").strip()
-            r = c.execute("SELECT status FROM profile_duties WHERE id=?", (did,)).fetchone()
+            try:
+                r = c.execute("SELECT status FROM profile_duties WHERE id=?", (did,)).fetchone()
+            except Exception:
+                r = None
             if not r:
-                errs.append(p + ": unknown duty_id %s" % did); continue
+                _note(errs, ignored, i, "unknown_duty", p + ": unknown duty_id %s" % did); continue
             if r[0] != "open":
-                errs.append(p + ": duty %s is already %s" % (did, r[0])); continue
+                _note(errs, ignored, i, "duty_closed", p + ": duty %s is already %s" % (did, r[0])); continue
             if len(n["reason"]) < 10:
-                errs.append(p + ": dismiss needs reason (>=10 chars)"); continue
+                _note(errs, ignored, i, "dismiss_reason_short", p + ": dismiss needs reason (>=10 chars)"); continue
             n["duty_id"] = did; out.append(n); continue
         evs = o.get("ev", o.get("source_event_ids"))
         evs = [x for x in re.split(r"[,\s]+", evs) if x] if isinstance(evs, str) else list(evs or [])
         if evs == ["unlinked"]:
             ur = str(o.get("unlinked_reason") or "").strip()
             if author != "import" and len(ur) < 10:
-                errs.append(p + ": ev 'unlinked' needs unlinked_reason (>=10 chars)"); continue
+                _note(errs, ignored, i, "unlinked_reason", p + ": ev 'unlinked' needs unlinked_reason (>=10 chars)"); continue
             n["ev"], n["unlinked_reason"] = [], ur
         else:
             if not evs:
@@ -356,20 +380,23 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
                 else:
                     good.append(f)
             if len(good) != len(evs[:20]):
+                if not any(x.get("op_index") == i for x in ignored):
+                    ignored.append({"op_index": i, "reason": "bad_ev"})
                 continue
             n["ev"] = list(dict.fromkeys(good))
         if op in ("add", "supersede"):
             text = re.sub(r"\s+", " ", str(o.get("text") or "")).strip()
             if not text or len(text) > cfg("profile_text_max"):
-                errs.append(p + ": text must be 1..%d chars (one rule per row)" % cfg("profile_text_max")); continue
+                _why = "empty_text" if not text else "drop_overlong"
+                _note(errs, ignored, i, _why, p + ": text must be 1..%d chars (one rule per row)" % cfg("profile_text_max")); continue
             s = secret_hit(text)
             if s:
-                errs.append(p + ": text looks like a secret or contact (%s): secrets and contacts go to the Vault; reference vault:<name> instead" % s); continue
+                _note(errs, ignored, i, "secret", p + ": text looks like a secret or contact (%s): secrets and contacts go to the Vault; reference vault:<name> instead" % s); continue
             scope = str(o.get("scope") or "global").strip()
             if scope.startswith("agent:"):
-                errs.append(p + ": scope agent:<name> is not supported (one profile per account)"); continue
+                _note(errs, ignored, i, "bad_scope", p + ": scope agent:<name> is not supported (one profile per account)"); continue
             if not _scope_ok(scope):
-                errs.append(p + ": scope must be global | project:<name> | topic:<tag>"); continue
+                _note(errs, ignored, i, "bad_scope", p + ": scope must be global | project:<name> | topic:<tag>"); continue
             n.update(text=text, scope=scope, keywords=str(o.get("keywords") or "")[:200])
             try:
                 pr = int(o.get("priority") or 0)
@@ -378,38 +405,40 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
         if op == "add":
             kind = str(o.get("kind") or "").strip().lower()
             if kind not in KINDS:
-                errs.append(p + ": kind must be one of " + "|".join(KINDS)); continue
+                _note(errs, ignored, i, "bad_kind", p + ": kind must be one of " + "|".join(KINDS)); continue
             n["kind"] = kind
             n["priority"] = pr if pr in (1, 2, 3) else (1 if kind == "prohibition" else 2)
             dup = next((r for r in active if r["scope"] == n["scope"] and _jacc(r["text"], text) >= cfg("profile_dup_jaccard")), None)
             dup = dup or next((x for x in out if x.get("op") == "add" and _jacc(x["text"], text) >= cfg("profile_dup_jaccard")), None)
             if dup:
-                errs.append(p + ": near-duplicate of %s: use confirm or supersede (dup_of=%s)" % ((dup.get("id") or "an op in this turn"), dup.get("id") or "")); continue
+                _note(errs, ignored, i, "near_duplicate", p + ": near-duplicate of %s: use confirm or supersede (dup_of=%s)" % ((dup.get("id") or "an op in this turn"), dup.get("id") or "")); continue
         if op in ("supersede", "retract", "confirm"):
             pid = str(o.get("id") or "").strip().replace("prof:", "")
             r = _row(c, pid)
             if not r:
-                errs.append(p + ": unknown profile id %s" % pid); continue
+                _note(errs, ignored, i, "unknown_id", p + ": unknown profile id %s" % pid); continue
             if r["status"] != "active":
                 h = _head(c, pid)
-                errs.append(p + ": %s is %s; current head is %s" % (pid, r["status"], h if h != pid else "none (retracted)")); continue
+                _note(errs, ignored, i, "not_active", p + ": %s is %s; current head is %s" % (pid, r["status"], h if h != pid else "none (retracted)")); continue
             if op in ("supersede", "retract") and len(n["reason"]) < 5:
-                errs.append(p + ": %s needs reason (>=5 chars); the row is unchanged" % op); continue
+                _note(errs, ignored, i, "reason_short", p + ": %s needs reason (>=5 chars); the row is unchanged" % op); continue
             n["id"] = pid
             if op == "supersede":
                 kind = str(o.get("kind") or r["kind"]).strip().lower()
                 if kind not in KINDS:
-                    errs.append(p + ": kind must be one of " + "|".join(KINDS)); continue
+                    _note(errs, ignored, i, "bad_kind", p + ": kind must be one of " + "|".join(KINDS)); continue
                 n["kind"] = kind
                 n["priority"] = pr if pr in (1, 2, 3) else r["priority"]
         out.append(n)
-    return errs, out
+    return _with_ignored(errs, ignored), out
 
 
 def check_review(c, review, has_l2):
     """profile_review rules tied to L2 (design 5.1). -> (errors, warnings, review_ops). Warn-only for the first N L2 per account."""
     if not has_l2 and not review:
         return [], [], None
+    if isinstance(review, list):
+        review = {"ops": review}
     if isinstance(review, str):
         try:
             review = json.loads(review) if review.strip().startswith("{") else {"no_changes": True, "reason": review}
@@ -467,7 +496,11 @@ def separable(errors):
 
 
 def drop_overlong(ops):
-    """Drop add/supersede ops whose text is outside 1..profile_text_max. Other ops stay."""
+    """Drop add/supersede ops whose text is outside 1..profile_text_max. Other ops stay.
+
+    drop_overlong.last_ignored lists {op_index, reason} for what was removed.
+    """
+    drop_overlong.last_ignored = []
     if ops is None:
         return None
     raw = ops
@@ -476,15 +509,17 @@ def drop_overlong(ops):
         try:
             ops = json.loads(ops or "[]")
         except Exception:
+            drop_overlong.last_ignored = [{"op_index": 0, "reason": "invalid_json"}]
             return raw
     if isinstance(ops, dict):
         ops = [ops]
         was_dict = True
     if not isinstance(ops, list):
+        drop_overlong.last_ignored = [{"op_index": 0, "reason": "not_a_list"}]
         return raw
     cap = cfg("profile_text_max")
     kept = []
-    for o in ops:
+    for i, o in enumerate(ops):
         if not isinstance(o, dict):
             kept.append(o)
             continue
@@ -492,6 +527,7 @@ def drop_overlong(ops):
         if op in ("add", "supersede"):
             text = re.sub(r"\s+", " ", str(o.get("text") or "")).strip()
             if not text or len(text) > cap:
+                drop_overlong.last_ignored.append({"op_index": i, "reason": "empty_text" if not text else "drop_overlong"})
                 continue
         kept.append(o)
     if was_dict:
@@ -499,22 +535,57 @@ def drop_overlong(ops):
     return kept or None
 
 
-def precheck(uid, ops=None, review=None, has_l2=False):
-    """Called by the wrappers BEFORE the seal is reserved and by /remember before anything is stored."""
+def _ignored_of(*groups):
+    out = []
+    for g in groups:
+        out.extend(list(getattr(g, "ignored", []) or []))
+    return out
+
+
+def _off_ignored(ops):
     try:
+        parsed = ops
+        if isinstance(parsed, (str, bytes)):
+            parsed = json.loads(parsed or "[]")
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        if not isinstance(parsed, list):
+            return [{"op_index": 0, "reason": "not_a_list"}]
+        return [{"op_index": i, "reason": "profile_off"} for i, _o in enumerate(parsed)]
+    except Exception:
+        return [{"op_index": 0, "reason": "invalid_json"}]
+
+
+def precheck(uid, ops=None, review=None, has_l2=False, profile=None, profile_review=None):
+    """Called by the wrappers BEFORE the seal is reserved and by /remember before anything is stored.
+
+    profile= and profile_review= are aliases. A list passed as profile_review is ops, not an L2 review.
+    """
+    try:
+        if ops is None and profile is not None:
+            ops = profile
+        if review is None and profile_review is not None:
+            if isinstance(profile_review, (list, tuple)) or (
+                isinstance(profile_review, str) and profile_review.lstrip()[:1] == "["
+            ):
+                if ops is None:
+                    ops = list(profile_review) if not isinstance(profile_review, str) else profile_review
+            else:
+                review = profile_review
         from app.t89_rules import split_portfolio
         ops, _portfolio_ops = split_portfolio(ops)
     except Exception:
         pass
     if not enabled(uid):
-        return {"ok": True, "enabled": False, "errors": [], "warnings": (["profile layer is off for this account: profile fields ignored"] if (ops or review) else []), "seal_mark": ""}
+        return {"ok": True, "enabled": False, "errors": [], "warnings": (["profile layer is off for this account: profile fields ignored"] if (ops or review) else []), "seal_mark": "", "profile_ignored": _off_ignored(ops) if (ops or review) else []}
     c = _db(uid)
     try:
         errs, nops = validate(c, uid, ops, None)
         rerrs, warns, rops = check_review(c, review, has_l2)
         e2, nrops = validate(c, uid, rops, None) if rops else ([], [])
+        ignored = _ignored_of(errs, e2)
         errs += rerrs + ["profile_review." + x for x in e2]
-        return {"ok": not errs, "enabled": True, "errors": errs, "warnings": warns, "seal_mark": "" if errs else _due_mark(c, nops + nrops)}
+        return {"ok": not errs, "enabled": True, "errors": errs, "warnings": warns, "seal_mark": "" if errs else _due_mark(c, nops + nrops), "profile_ignored": ignored}
     finally:
         c.close()
 
@@ -659,7 +730,7 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
         e2, nrops = validate(c, uid, rops, eid, author) if rops else ([], [])
         if errs or rerrs or e2:
             c.rollback()
-            out = {"profile_errors": errs + rerrs + e2, "profile_applied": []}
+            out = {"profile_errors": errs + rerrs + e2, "profile_applied": [], "profile_ignored": _ignored_of(errs, e2)}
             if pf:
                 out["portfolio"] = pf
             return out

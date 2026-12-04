@@ -103,9 +103,11 @@ class SeenTTL(unittest.TestCase):
         self.assertEqual(TP.seen_active(seq, 10 + TP._SEEN_TTL), [])
 
     def test_legacy_list(self):
+        # GB-32: a legacy flat list has no turn stamps; it is dropped instead of being stamped turn 0
+        # (stamping held every old id back for _SEEN_TTL turns after a deploy).
         turn, pairs = TP.seen_state(["x%d" % i for i in range(100)])
         self.assertEqual(turn, 0)
-        self.assertEqual(len(pairs), TP._SEEN_CAP)
+        self.assertEqual(pairs, [])
         self.assertEqual(TP.seen_active(pairs, TP._SEEN_TTL), [])
 
     def test_session_roundtrip(self):
@@ -164,8 +166,9 @@ class ReserveRows(unittest.TestCase):
         resp = TP.finish({"mode": "context", "facts": facts},
                          {"message": "язык памяти и поиск на языке базы", "user": "", "session": "gb29", "db": "",
                           "recent_ids": [], "seen_fact_ids": ["remember_0", "remember_1", "remember_2"]})
-        self.assertEqual(resp["facts"], [])
-        self.assertEqual(resp["facts_seen"], ["remember_0", "remember_1", "remember_2"])
+        # GB-32 seen fallback: when every on-topic fact was already shown, up to 2 come back instead of facts=[].
+        self.assertTrue(1 <= len(resp["facts"]) <= 2)
+        self.assertTrue({f["ev"] for f in resp["facts"]} <= {"remember_0", "remember_1", "remember_2"})
 
 
 class ContextMetrics(unittest.TestCase):

@@ -29,7 +29,7 @@ DEF = {"q2s": False, "q2s_rules": True, "q2s_llm": False, "q2s_model": "google/g
        "q2s_pron": False, "q2s_forms_nf": None,
        # GB-31 cross-language expansion: one cheap-model call (cached) gives the query in the other language
        # (RU<->EN) and a synonym form. Fused as one extra list (max over the forms). env SKV_Q2S_XL=0 turns it off.
-       "q2s_xl": True, "q2s_xl_model": "google/gemini-2.5-flash-lite", "q2s_xl_timeout_s": 1.2, "q2s_w_xl": 0.6}
+       "q2s_xl": False, "q2s_xl_model": "google/gemini-2.5-flash-lite", "q2s_xl_timeout_s": 1.2, "q2s_w_xl": 0.6}
 CACHE = "/data/skv/metadata_store/q2s_cache.db"
 _cfg_cache = {"m": None, "v": dict(DEF)}
 STATS = {"agent": 0, "rules": 0, "llm": 0, "context": 0, "skip": 0, "err": 0}

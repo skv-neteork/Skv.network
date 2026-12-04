@@ -99,6 +99,29 @@ def _hits(key, q, search_as=None, keep=8, context=None):
     return out
 
 
+_WIN_DEICTIC = re.compile(r"(?i)\b(сво\w*|мо[йеяи]\w*|наш\w*|этот|эта|это|этого|этом|эту|тот|там|тут|он|она|оно|они|его|её|ее|их|так|такое|тоже|ещё|еще|"
+                          r"лимит\w*|it|this|that|there|my|our)\b")
+
+
+def _dialog_window(msg, q, recent, sensitive=None):
+    """GB-33 (Google advice a): a short or context-dependent line ("для своего проекта ... не хватает лимита")
+    has no topic of its own, so the query becomes the line plus the previous user line. Used only when the
+    agent gave no search_as gloss. Off: SKV_DIALOG_WIN=0."""
+    if (os.environ.get("SKV_DIALOG_WIN") or "1").strip().lower() in ("0", "off", "false", "no"):
+        return q
+    words = re.findall(r"\w+", msg or "")
+    if not recent or not words or len(words) > 14 or not _WIN_DEICTIC.search(msg or ""):
+        return q
+    prev = [r for r in recent if r and r.strip() != (msg or "").strip()][:1]
+    if not prev:
+        return q
+    try:
+        from app.secret_scrub import scrub as _scrub
+        return _scrub(((msg or q or "") + " " + prev[0])[:500], sensitive)
+    except Exception:
+        return q
+
+
 def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=False):
     """One /search, or the active-state slice. Does not invent search_as."""
     from app.secret_scrub import scrub as _scrub
@@ -155,7 +178,7 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
                 return "", hits
             # No doing row: keep the short line as the query. Replacing it with
             # the previous line dropped short follow-ups that already hit.
-            q = _scrub((user_message or "")[:500], sensitive)
+            q = _dialog_window(user_message or "", _scrub((user_message or "")[:500], sensitive), recent, sensitive)
             ctx = list(plan.get("context") or [])[:2]
             search_as = []
             skip_merge = False
@@ -166,6 +189,8 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
             q = _scrub((plan.get("query") or q or "")[:500], sensitive)
             search_as = plan.get("search_as") or []
             ctx = list(plan.get("context") or [])
+            if mode in ("plain", "series") and not search_as:
+                q = _dialog_window(user_message or "", q, recent, sensitive)
         if not (q or "").strip() and not search_as:
             return q, []
         hits = _hits(key, q, search_as, context=ctx)

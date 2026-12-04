@@ -110,26 +110,90 @@ def build(acct, db_path, threads=1, batch=64, pause=0.5, out_path=None):
     return {"events": len(rows), "vectors": len(texts)}
 
 
+def _meanvec_on():
+    """SKV_MEANVEC defaults off. Only an explicit on-value enables All-but-the-Top."""
+    return (os.environ.get("SKV_MEANVEC") or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def _center_matrix(M):
+    """mu = mean(M); rows are L2(M - mu). Zero rows stay zero. Empty M is unchanged."""
+    M = np.asarray(M, dtype=np.float32)
+    if M.ndim != 2 or M.shape[0] == 0:
+        dim = int(M.shape[1]) if getattr(M, "ndim", 0) == 2 else 0
+        return M, np.zeros((dim,), dtype=np.float32)
+    mu = np.mean(M, axis=0).astype(np.float32)
+    mu = np.where(np.isfinite(mu), mu, np.float32(0)).astype(np.float32)
+    C = (M - mu).astype(np.float32)
+    norms = np.linalg.norm(C, axis=1)
+    safe = np.where((norms > 0) & np.isfinite(norms), norms, np.float32(1)).astype(np.float32)
+    C = C / safe[:, None]
+    C = np.where(np.isfinite(C), C, np.float32(0)).astype(np.float32)
+    return C, mu
+
+
+def _center_query(q, mu):
+    v = np.asarray(q, dtype=np.float32).reshape(-1) - np.asarray(mu, dtype=np.float32).reshape(-1)
+    nrm = float(np.linalg.norm(v))
+    if not np.isfinite(nrm) or nrm == 0.0:
+        return np.zeros_like(v)
+    return (v / np.float32(nrm)).astype(np.float32)
+
+
+def _store_mean(e):
+    """Precompute mu and the centered matrix on the cache entry. Leaves raw M in place."""
+    if not isinstance(e, dict) or e.get("mu") is not None and "M_mean" in e:
+        return e
+    C, mu = _center_matrix(e.get("M"))
+    e["M_mean"] = C
+    e["mu"] = mu
+    return e
+
+
 def _load_path(p):
     m = os.path.getmtime(p)
     with _lock:
         e = _cache.get(p)
         if e and e["m"] == m:
+            if _meanvec_on() and "M_mean" not in e:
+                try:
+                    _store_mean(e)
+                except Exception:
+                    pass
             return e
         z = np.load(p, allow_pickle=True)
         kind = z["kind"] if "kind" in z.files else np.zeros(len(z["own"]), np.int8)
         e = {"m": m, "ids": [str(x) for x in z["ids"]], "M": z["M"].astype(np.float32),
              "own": z["own"].astype(np.int64), "kind": kind}
+        if _meanvec_on():
+            try:
+                _store_mean(e)
+            except Exception:
+                pass
         _cache[p] = e
         return e
 
 
 def search_qa(p, vec, k=40, a_w=0.92):
-    """[(event_id, s_q, s_a, s_vec)] with s_vec = max(s_q, a_w * s_a); raw cosines, unscaled."""
+    """[(event_id, s_q, s_a, s_vec)] with s_vec = max(s_q, a_w * s_a); raw cosines, unscaled.
+
+    SKV_MEANVEC=1 subtracts the matrix mean and L2-normalizes rows and the query.
+    The flag is off unless set. A failure in that path falls back to the raw matrix.
+    """
     e = _load_path(p) if p else None
     if e is None or not e["ids"]:
         return None
-    s = e["M"] @ np.asarray(vec, dtype=np.float32)
+    M = e["M"]
+    q = np.asarray(vec, dtype=np.float32)
+    if _meanvec_on():
+        try:
+            _store_mean(e)
+            if e.get("mu") is not None and e.get("M_mean") is not None:
+                M = e["M_mean"]
+                q = _center_query(q, e["mu"])
+        except Exception:
+            M = e["M"]
+            q = np.asarray(vec, dtype=np.float32)
+    s = M @ q
     n = len(e["ids"])
     sq = np.full(n, -1.0, np.float32)
     sa = np.full(n, -1.0, np.float32)

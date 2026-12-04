@@ -1485,6 +1485,15 @@ def _finish(resp, ctx):
         except Exception:
             pass
     resp["facts"] = facts
+    try:
+        from app.used_ev import note_delivered, note_used
+        _ref = str(ctx.get("session") or resp.get("event_id") or "")
+        note_delivered(_ref, facts)
+        _ans = str(ctx.get("answer") or "")
+        if _ans:
+            note_used(_ref, _ans, used_fact_ids=ctx.get("used_fact_ids"))
+    except Exception:
+        pass
     if window:
         resp["window"] = window
         mapped = window_map(facts, window)

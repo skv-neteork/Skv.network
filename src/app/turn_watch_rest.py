@@ -157,4 +157,15 @@ def save_recaps(req, key: str, k: str, recap, session_id: str, sensitive, scrub)
     out["recap_saved"] = len(ids); out["recap_event_ids"] = ids
     if dup: out["recap_already_saved"] = dup
     if errs: out["recap_failed"] = errs
+    try:
+        from app.used_ev import note_used
+        _bits = []
+        for ref, _u, a in items:
+            if (a or "").strip():
+                note_used(ref or session_id or "recap", a)
+                _bits.append(a)
+        if _bits:
+            note_used(session_id or "rest", "\n".join(_bits))
+    except Exception:
+        pass
     return out

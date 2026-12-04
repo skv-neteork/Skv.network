@@ -517,7 +517,7 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
     return result
 
 
-def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token=""):
+def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text=""):
     """T84 pack after the watch. Pops the stashed account id so it never leaves the server."""
     if not isinstance(res, dict):
         return res
@@ -537,6 +537,7 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
             "compressed": bool(compressed),
             "compressed_at": str(compressed_at or ""),
             "used_fact_ids": used_fact_ids or "",
+            "answer": answer_text or "",
             "l1_just_saved": bool(str(l1_summary or "").strip()),
             "l1_summary": l1_summary or "",
             "l2_summary": l2_summary or "",
@@ -629,7 +630,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
             gu = res.pop("_gap_user", "") or ""
             if gu:
                 _apply_seal_gaps(res, gu, agent_token, source, draft, answer, recap, msg_ref, duty, duty_reason)
-        res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token)
+        res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "")
         if isinstance(res, dict):
             try:
                 from app import turn_context as _tc_plan

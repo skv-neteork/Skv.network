@@ -1275,6 +1275,148 @@ def _norm_eid(x):
     return s.split("::")[-1] if s else ""
 
 
+def _uniq_ids(raw):
+    """Bare ids, prefixes stripped, duplicates collapsed. Never raises."""
+    out, seen = [], set()
+    try:
+        for x in bare_ids(raw):
+            if x and x not in seen:
+                seen.add(x)
+                out.append(x)
+    except Exception:
+        return []
+    return out
+
+
+def _lookup_event(eid, path):
+    """True, False, or None when the file cannot answer. Read-only. Never creates a db."""
+    if not eid or not path or not os.path.isfile(path):
+        return None
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True)
+        try:
+            row = c.execute(
+                "SELECT 1 FROM event_metadata WHERE event_id=? OR event_id LIKE ? LIMIT 1",
+                (eid, "%::" + eid),
+            ).fetchone()
+        finally:
+            c.close()
+        return bool(row)
+    except sqlite3.Error:
+        return None
+
+
+def _events_db_for(user, ctx):
+    path = str((ctx or {}).get("events_db") or "")
+    if path:
+        return path
+    if not user:
+        return ""
+    try:
+        from app import shelves
+        cand = os.path.join(shelves.BASE_DIR, shelves._name(user) + ".db")
+        if os.path.isfile(cand):
+            return cand
+    except Exception:
+        return ""
+    return ""
+
+
+def _l1_freeze_load(db, user, session):
+    """Event ids frozen when the L1 reminder was sent. Empty if none."""
+    if not db:
+        return []
+    try:
+        c = _db(db)
+        try:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS tp_l1_frozen("
+                "user_key TEXT, session TEXT, ids_json TEXT, PRIMARY KEY(user_key, session))"
+            )
+            row = c.execute(
+                "SELECT ids_json FROM tp_l1_frozen WHERE user_key=? AND session=?",
+                (_user_key(user), (session or "s")[:80]),
+            ).fetchone()
+        finally:
+            c.close()
+    except Exception:
+        return []
+    if not row or not row[0]:
+        return []
+    try:
+        return _uniq_ids(json.loads(row[0]))
+    except Exception:
+        return _uniq_ids(row[0])
+
+
+def _l1_freeze_save(db, user, session, ids):
+    if not db:
+        return
+    try:
+        c = _db(db)
+        try:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS tp_l1_frozen("
+                "user_key TEXT, session TEXT, ids_json TEXT, PRIMARY KEY(user_key, session))"
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO tp_l1_frozen VALUES(?,?,?)",
+                (_user_key(user), (session or "s")[:80], json.dumps(_uniq_ids(ids))),
+            )
+            c.commit()
+        finally:
+            c.close()
+    except Exception:
+        return
+
+
+def resolve_l1_ids(agent_raw, shown_raw, stored_raw, auto_raw, events_path=""):
+    """Ids for one L1 check.
+
+    agent_raw may be a JSON list or a comma/space/newline string, with or
+    without a user:: prefix. Duplicates collapse. The frozen reminder list
+    is used when the agent sends nothing. This turn's own event is covered
+    even when the agent could not know it yet. An id that is not in that
+    window and not in the event file is reported and ignored.
+    """
+    agent = _uniq_ids(agent_raw)
+    shown = _uniq_ids(shown_raw)
+    stored = _uniq_ids(stored_raw)
+    auto = _uniq_ids(auto_raw)
+    basis = stored or shown
+    known = set(basis) | set(auto)
+    unknown = []
+    for eid in agent:
+        if eid in known:
+            continue
+        found = _lookup_event(eid, events_path) if events_path else None
+        if found is False:
+            unknown.append(eid)
+    skip = set(unknown)
+    from_frozen = [x for x in basis if x not in skip]
+    from_agent = [x for x in agent if x not in skip]
+    from_recap = [x for x in auto if x not in skip]
+    used, seen = [], set()
+    for eid in from_frozen + from_agent + from_recap:
+        if eid not in seen:
+            seen.add(eid)
+            used.append(eid)
+    if from_frozen:
+        required = list(from_frozen)
+    elif from_agent:
+        required = list(from_agent)
+    else:
+        required = list(from_recap)
+    return {
+        "used": used,
+        "required": required,
+        "from_frozen": from_frozen,
+        "from_agent": from_agent,
+        "from_recap": from_recap,
+        "unknown": unknown,
+    }
+
+
 def covered_with_recap(param_ids, recap_ids):
     """Union of ids the agent passed and this turn's recap ids.
 
@@ -1804,29 +1946,49 @@ def _finish(resp, ctx):
                 level = 1
             material = "\n".join(str(f.get("fact") or "") for f in facts if isinstance(f, dict))
             mark_ids = [f.get("ev") for f in facts if isinstance(f, dict)]
-            param_ids = _parse_ids(ctx.get("source_event_ids"))
             recap_ids = _recap_ids_now(resp)
-            covered = covered_with_recap(param_ids, recap_ids)
+            auto_raw = list(recap_ids)
+            for raw_eid in (resp.get("event_id"), ctx.get("event_id")):
+                if raw_eid:
+                    auto_raw.append(raw_eid)
             if isinstance(due, dict) and due.get("l1_source_event_ids"):
-                ids = l1_ids_without_recap(due.get("l1_source_event_ids") or "", recap_ids)
+                shown_raw = due.get("l1_source_event_ids")
                 id_where = "summary_due.l1_source_event_ids"
             elif isinstance(overdue, dict) and overdue.get("source_event_ids"):
-                ids = l1_ids_without_recap(overdue.get("source_event_ids") or "", recap_ids)
+                shown_raw = overdue.get("source_event_ids")
                 id_where = "summary_build.source_event_ids"
             else:
-                ids = param_ids
+                shown_raw = ""
                 id_where = "summary_build.source_event_ids"
-            id_list = _parse_ids(ids)
+            resolved = resolve_l1_ids(
+                ctx.get("source_event_ids"),
+                shown_raw,
+                _l1_freeze_load(db, user, session),
+                auto_raw,
+                _events_db_for(user, ctx),
+            )
+            id_list = resolved["required"]
             mark_ids.extend(id_list)
             raw_marks = _raw_mark_text(user, mark_ids)
             if raw_marks:
                 material = (material + "\n" + raw_marks).strip()
             draft = draft_l2 if level == 2 else draft_l1
-            built = _t89.summary_build(level, draft or "", id_list, material, covered_ids=covered)
+            built = _t89.summary_build(level, draft or "", id_list, material, covered_ids=resolved["used"])
             if id_where == "summary_due.l1_source_event_ids":
                 built["source_event_ids"] = "see summary_due.l1_source_event_ids"
                 built["ready_call"] = _t89.summary_ready_call(level, "ids", where=id_where)
+            built["ids_used"] = resolved["used"]
+            built["ids_from_frozen"] = resolved["from_frozen"]
+            built["ids_from_agent"] = resolved["from_agent"]
+            built["ids_from_recap"] = resolved["from_recap"]
+            if resolved["unknown"]:
+                built["unknown_ids"] = resolved["unknown"]
+                built["warning"] = "unknown ids ignored: " + ", ".join(resolved["unknown"])
             resp["summary_build"] = built
+            if built.get("ok"):
+                _l1_freeze_save(db, user, session, [])
+            elif _uniq_ids(shown_raw):
+                _l1_freeze_save(db, user, session, shown_raw)
             if not built.get("ok"):
                 resp["next_step"] = built.get("ready_call") or resp["next_step"]
         if ctx.get("load_portfolio") and first and user and not isinstance(resp.get("portfolio"), dict):

@@ -1456,6 +1456,7 @@ async def remember(req: RememberRequest, request: Request = None):
     name = account_db_name(req.user_id)
     _vaulted = []
     _prof_on, _prof_note = False, None
+    _prof_extra = {}
     try:   # profile layer: validate BEFORE anything is stored (a rejected turn saves nothing)
         from app import profile as _prof
         if req.profile or req.profile_review or req.l2_map:
@@ -1463,13 +1464,27 @@ async def remember(req: RememberRequest, request: Request = None):
             _prof_on = _pc.get("enabled")
             if _pc.get("errors"):
                 return {"ok": False, "status": "revise", "saved": [], "profile_errors": _pc["errors"],
+                        "profile_ignored": list(_pc.get("profile_ignored") or []),
+                        "profile_results": list(_pc.get("profile_results") or []),
                         "next": "nothing saved: fix profile / profile_review and send again"}
             if not _prof_on and (req.profile or req.profile_review):
                 _prof_note = "profile layer is off for this account: profile fields ignored"
+                if _pc.get("profile_ignored"):
+                    _prof_extra["profile_ignored"] = _pc["profile_ignored"]
+                if _pc.get("profile_results"):
+                    _prof_extra["profile_results"] = _pc["profile_results"]
         else:
             _prof_on = _prof.enabled(req.user_id)
     except Exception as _e:
         print(f"[profile] precheck skipped: {_e}", flush=True)
+        if req.profile or req.profile_review:
+            _prof_on = False
+            _prof_note = "profile precheck failed; ops were not written"
+            try:
+                from app import profile as _prof
+                _prof_extra.update(_prof.failed_ack(req.profile or req.profile_review, "precheck_failed"))
+            except Exception:
+                _prof_extra["profile_results"] = [{"op_index": 0, "op": "", "status": "rejected", "error": "precheck_failed", "hint": "profile precheck failed, so the op was not written."}]
     try:   # secrets never stay in memory: move them to the vault, keep [vault:<name>] references
         from app import vault as _vault
         if _vault.available():
@@ -1763,6 +1778,8 @@ async def remember(req: RememberRequest, request: Request = None):
     _out = {"status": "ok", "saved": saved}
     if _prof_note:
         _out["profile_note"] = _prof_note
+    for _pk, _pv in _prof_extra.items():
+        _out.setdefault(_pk, _pv)
     if _prof_on:
         try:
             _peid = next((x for x in saved if isinstance(x, str) and x.startswith(req.user_id + "::remember_")), None)
@@ -1771,6 +1788,10 @@ async def remember(req: RememberRequest, request: Request = None):
         except Exception as _e:
             print(f"[profile] apply failed: {_e}", flush=True)
             _out["profile_errors"] = ["profile apply failed on the server: %s" % type(_e).__name__]
+            try:
+                _out.update(_prof.failed_ack(req.profile, "apply_failed"))
+            except Exception:
+                _out["profile_results"] = [{"op_index": 0, "op": "", "status": "rejected", "error": "apply_failed", "hint": "profile apply failed, so the op was not written."}]
     elif req.profile:
         try:
             from app import profile as _prof_pf

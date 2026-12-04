@@ -867,6 +867,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 c.close()
                 return _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "profile_errors": pc["errors"],
                         "profile_ignored": _ig,
+                        "profile_results": list(pc.get("profile_results") or []),
                         "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}, user, user_message, facts, launch_ok=False)), user)
             if pc.get("errors"):
                 profile = None
@@ -880,6 +881,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             c.close()
             return _stamp_user(_hb(_decorate({"verdict": "revise", "saved": False, "seal": None, "profile_errors": pc["errors"],
                     "profile_ignored": list(pc.get("profile_ignored") or []),
+                    "profile_results": list(pc.get("profile_results") or []),
                     "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}, user, user_message, facts, launch_ok=False)), user)
     if _gloss_revise:
         from app.turn_context import gloss_revise_reason, remember_fields
@@ -975,7 +977,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             duties = diet_block(saved["duty_rules"]["rules"], user, session_id or "rest", COMPACT_DB) + duties
         except Exception:
             duties = [str(x)[:180] for x in saved["duty_rules"]["rules"]] + duties
-    prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties")
+    prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties", "profile_ignored", "profile_results", "profile_note")
             if isinstance(saved, dict) and saved.get(k)}
     prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, compact).items() if k not in prof})
     if compact:
@@ -1004,8 +1006,10 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         _ig_out = list(_ig) if isinstance(_ig, list) else []
     except Exception:
         _ig_out = []
-    if _ig_out:
+    if _ig_out and not r.get("profile_ignored"):
         r["profile_ignored"] = _ig_out
+    if pc.get("profile_results") and not r.get("profile_results"):
+        r["profile_results"] = list(pc.get("profile_results") or [])
     _decorate(r, user, user_message, facts, launch_ok=bool(ok), l1_new=bool((l1_summary or "").strip()), keyword=True)
     _attach_hooks(r, user, _hook_events(ok, task_done, sensitive, _reset, context_state), session_id)
     return _stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty)), user)

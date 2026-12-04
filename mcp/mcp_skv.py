@@ -2529,7 +2529,7 @@ def _recap_duties(resps: list, mts: list):
     for mt in reversed(mts): add(mt, front=True)
     prof = {}
     for d in resps:
-        for k in ("profile_applied", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started"):
+        for k in ("profile_applied", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_ignored", "profile_results", "profile_note"):
             if d.get(k): prof[k] = d[k]
     return duties, prof
 
@@ -3208,6 +3208,71 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
     return _dumps(o)
 
 
+_PROFILE_PASS_KEYS = (
+    "profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark",
+    "profile_fallback_started", "profile_ignored", "profile_results", "profile_note",
+)
+
+
+def profile_revise_response(profile, pc, profile_review=None):
+    """Revise body when the turn tool cannot accept profile ops. None when the turn may continue.
+
+    This is the dict turn() returns to the agent. A closed duty, a bad shape, or a failed
+    precheck is never a silent pass.
+    """
+    from app import profile as _prof
+    pc = pc if isinstance(pc, dict) else {"ok": False, "error": "profile precheck failed"}
+    errs = list(pc.get("errors") or pc.get("profile_errors") or [])
+    sent = bool(profile) or bool(profile_review)
+    broken = bool(sent and pc.get("ok") is False and not errs)
+    if not errs and not broken:
+        return None
+    pc = dict(pc)
+    if not pc.get("profile_results"):
+        ig = list(pc.get("profile_ignored") or [])
+        raw = profile if profile else (profile_review if isinstance(profile_review, list) else [])
+        if broken and not ig:
+            items = _prof._ops_list(raw)
+            n = len(items) if isinstance(items, list) and items else 1
+            ig = [{"op_index": i, "reason": "precheck_failed"} for i in range(n)]
+            pc["profile_ignored"] = ig
+        if ig or raw:
+            built = _prof.profile_results(raw if raw not in ("", None) else [], ig, None, done=True)
+            if built:
+                pc["profile_results"] = built
+        if not pc.get("profile_results"):
+            why = "precheck_failed" if broken else "rejected"
+            pc["profile_results"] = [{
+                "op_index": 0, "op": "", "status": "rejected", "error": why,
+                "hint": _prof.HINTS.get(why, _prof.HINTS["shape"]),
+            }]
+    body = {
+        "verdict": "revise", "saved": False, "seal": None,
+        "profile_errors": errs or ["profile precheck failed"],
+        "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message",
+    }
+    if pc.get("profile_ignored"):
+        body["profile_ignored"] = list(pc["profile_ignored"])
+    if pc.get("profile_results"):
+        body["profile_results"] = list(pc["profile_results"])
+    return body
+
+
+def profile_pass_fields(pc, saved):
+    """Profile keys copied onto a turn that saved. Precheck acks fill anything /remember left out."""
+    from app import profile as _prof
+    out = {}
+    if isinstance(saved, dict):
+        for k in _PROFILE_PASS_KEYS:
+            v = saved.get(k)
+            if v not in (None, [], {}, ""):
+                out[k] = v
+    if isinstance(pc, dict):
+        for k, v in _prof.ack_fields(pc).items():
+            out.setdefault(k, v)
+    return out
+
+
 def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: str = "mcp", event_id: str = "",
          duty: str = "", duty_reason: str = "", task_done: bool = False, critical: str = "", lines: str = "",
          l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "",
@@ -3340,10 +3405,10 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
     pc = {}
     if True:   # always: validation before the seal is reserved, and the [PROFILE ✗] mark for overdue candidates
         pc = _req("POST", "/profile/precheck", _uid_body({"profile": profile or None, "profile_review": profile_review or None, "has_l2": bool(l2_summary)}))
-        pc = pc if isinstance(pc, dict) else {}
-        if pc.get("errors"):
-            return _dumps(_with_gap({"verdict": "revise", "saved": False, "seal": None, "profile_errors": pc["errors"],
-                           "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}))
+        pc = pc if isinstance(pc, dict) else {"ok": False, "error": "profile precheck failed"}
+        _prev = profile_revise_response(profile, pc, profile_review)
+        if _prev:
+            return _dumps(_with_gap(_prev))
     _gloss_revise = False
     try:
         from app import turn_context as _tc_plan
@@ -3457,11 +3522,8 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         duties.insert(0, saved["rate_missed"])
     if mt:
         duties.insert(0, mt)
-    prof = {}
+    prof = profile_pass_fields(pc, saved if isinstance(saved, dict) else None)
     if isinstance(saved, dict):
-        for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started"):
-            if saved.get(k):
-                prof[k] = saved[k]
         for d in saved.get("profile_duties") or []:
             duties.append(d)
     _pr = _profile_rel(user_message, clean, session_id, compact)

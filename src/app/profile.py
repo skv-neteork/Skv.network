@@ -5,8 +5,35 @@ feature flag lives in shared_master.db (profile_flags). Rows are never deleted: 
 import hashlib, json, os, re, sqlite3, threading, time, uuid
 
 SHARED_DB = "/data/skv/metadata_store/shared_master.db"
-KINDS = ("prohibition", "rule", "decision", "preference", "identity")
+KINDS = ("prohibition", "rule", "decision", "preference", "identity", "fact")
 OPS = ("add", "supersede", "retract", "confirm", "dismiss")
+# fact is context about the person, never a hard rule. 5..15 words, with a name or "owner".
+ACCEPTED = {
+    "dismiss": {"op": "dismiss", "duty_id": "pd_<id>", "reason": ">=10 chars; duty status must be open"},
+    "retract": {"op": "retract", "id": "prof:p_<id>", "reason": ">=5 chars", "duty_id": "optional pd_<id> of an open duty to close"},
+    "confirm": {"op": "confirm", "id": "prof:p_<id>", "duty_id": "optional pd_<id> of an open duty to close"},
+}
+HINTS = {
+    "shape": "profile is a JSON list of ops. dismiss: {op,duty_id,reason>=10}. retract: {op,id:prof:p_...,reason>=5}. confirm: {op,id:prof:p_...}.",
+    "invalid_json": "profile must be a JSON list of ops, not a sentence. " + "dismiss: {op,duty_id,reason>=10}. retract: {op,id:prof:p_...,reason>=5}. confirm: {op,id:prof:p_...}.",
+    "not_a_list": "profile must be a list of ops. " + "dismiss: {op,duty_id,reason>=10}. retract: {op,id:prof:p_...,reason>=5}. confirm: {op,id:prof:p_...}.",
+    "not_a_dict": "each op is an object. dismiss: {op,duty_id,reason>=10}. retract: {op,id:prof:p_...,reason>=5}. confirm: {op,id:prof:p_...}.",
+    "bad_op": "op must be add|supersede|retract|confirm|dismiss.",
+    "bad_key": "use id (prof:p_...) for retract, confirm and supersede. prof_id is not a field. dismiss uses duty_id (pd_...).",
+    "missing_id": "retract, confirm and supersede need id: prof:p_... .",
+    "missing_duty_id": "dismiss needs duty_id: pd_... and reason of at least 10 characters. The duty must be open.",
+    "unknown_duty": "no profile duty with that duty_id.",
+    "duty_closed": "dismiss only applies to a duty whose status is open. A fallback or resolved duty stays closed.",
+    "dismiss_reason_short": "dismiss needs reason of at least 10 characters.",
+    "reason_short": "retract and supersede need reason of at least 5 characters.",
+    "unknown_id": "no profile row with that id. Pass id as prof:p_... or p_....",
+    "not_active": "retract, confirm and supersede need an active row. The message names the current head.",
+    "bad_fact": "kind fact is context: 5 to 15 words, and the text contains the person's name or the word owner.",
+    "profile_off": "the profile layer is off for this account, so the op was not written.",
+    "not_applied": "this op was valid, but another op in the same turn was rejected, so nothing was written.",
+    "precheck_failed": "profile precheck failed, so the op was not written.",
+    "apply_failed": "profile apply failed, so the op was not written.",
+}
 AUTHORS = ("agent", "server_fallback", "import", "user")
 DEFAULTS = {"profile_turn_rows": 5, "profile_turn_bytes": 800, "profile_sz_bytes": 1500, "profile_sz_rows": 12,
             "profile_fallback_grace_turns": 5, "candidate_resolve_turns": 2, "profile_l2_warn_reviews": 3,
@@ -318,6 +345,174 @@ def _note(errs, ignored, i, reason, msg):
     ignored.append({"op_index": int(i), "reason": reason})
 
 
+def _ops_list(ops):
+    """JSON list, one object, or None when the payload is not a list of ops."""
+    if ops is None:
+        return []
+    if isinstance(ops, (str, bytes)):
+        try:
+            ops = json.loads(ops or "[]")
+        except Exception:
+            return None
+    if isinstance(ops, dict):
+        ops = [ops]
+    if not isinstance(ops, list):
+        return None
+    return ops
+
+
+def _norm_fact(text):
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]+", " ", str(text or ""), flags=re.U)).strip().lower()
+
+
+def _fact_overlap(a, b):
+    ta = {w for w in re.findall(r"[\w]+", _norm_fact(a)) if len(w) >= 2}
+    tb = {w for w in re.findall(r"[\w]+", _norm_fact(b)) if len(w) >= 2}
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / float(min(len(ta), len(tb)))
+
+
+_NAME_STOP = {
+    "the", "a", "an", "and", "or", "to", "in", "on", "for", "of", "this", "that",
+    "это", "на", "для", "или", "как",
+}
+
+
+def fact_shape_error(text):
+    """Empty when a fact is atomic context. Otherwise a short reason."""
+    words = [w for w in str(text or "").split() if w]
+    if not (5 <= len(words) <= 15):
+        return "a fact is 5..15 words"
+    if re.search(r"(?i)\bowner\b", text or ""):
+        return ""
+    for m in re.finditer(r"\b[A-ZА-ЯЁ][a-zа-яё]{1,}\b", text or ""):
+        if m.group(0).lower() not in _NAME_STOP:
+            return ""
+    return "a fact must contain the person's name or the word owner"
+
+
+def matching_fact(rows, text):
+    """Active fact row with the same normalized text or token-overlap >= 0.8."""
+    norm = _norm_fact(text)
+    for r in rows or []:
+        if str(r.get("kind") or "") != "fact":
+            continue
+        if str(r.get("status") or "active") not in ("active", "confirmed"):
+            continue
+        if _norm_fact(r.get("text") or "") == norm or _fact_overlap(r.get("text") or "", text) >= 0.8:
+            return r
+    return None
+
+
+_Q_WORD = re.compile(
+    r"(?i)^\s*(?:what|which|who|when|where|why|how|is|are|do|does|did|can|should|would|could|"
+    r"нужен\s+ли|надо\s+ли|нужно\s+ли|стоит\s+ли|можно\s+ли|"
+    r"что|как|какой|какая|какие|кто|где|когда|почему|зачем)\b"
+)
+_Q_INNER = re.compile(r"(?i)(нужен\s+ли|надо\s+ли|нужно\s+ли|стоит\s+ли|можно\s+ли|do i need|should i|is it needed)")
+_USER_SAID = re.compile(r"(?i)^\s*user said\s*:")
+_META_TALK = re.compile(r"(?i)\b(recap|пересказ|meta-discussion)\b")
+
+
+def is_rule_junk(text):
+    """True for a question, a recap, or a 'User said:' quote. Those are not lasting rules."""
+    t = " ".join(str(text or "").split())
+    if not t:
+        return True
+    if t.endswith("?") or t.endswith("？"):
+        return True
+    if _USER_SAID.match(t) or _Q_INNER.search(t) or _Q_WORD.match(t) or _META_TALK.search(t):
+        return True
+    return False
+
+
+def profile_results(raw, ignored=None, applied=None, done=False):
+    """One result per input op. done=False leaves the list empty (precheck has not decided)."""
+    if not done:
+        return []
+    ignored = list(ignored or [])
+    applied = list(applied or [])
+    by_i = {}
+    for item in ignored:
+        if isinstance(item, dict) and item.get("op_index") is not None:
+            by_i[int(item["op_index"])] = item
+    applied_by = {}
+    for item in applied:
+        if isinstance(item, dict) and item.get("op_index") is not None:
+            applied_by[int(item["op_index"])] = item
+    items = _ops_list(raw)
+    if items is None:
+        reason = (ignored[0].get("reason") if ignored else "") or "not_a_list"
+        return [{"op_index": 0, "op": "", "status": "rejected", "error": reason, "hint": HINTS.get(reason, HINTS["shape"])}]
+    if not items and not ignored:
+        return []
+    out = []
+    batch_failed = bool(ignored)
+    for i, o in enumerate(items):
+        op = str(o.get("op") or "").strip().lower() if isinstance(o, dict) else ""
+        if i in by_i:
+            reason = by_i[i].get("reason") or "rejected"
+            row = {"op_index": i, "op": op, "status": "rejected", "error": reason, "hint": HINTS.get(reason, HINTS["shape"])}
+            out.append(row)
+            continue
+        hit = applied_by.get(i)
+        if hit:
+            row = {"op_index": i, "op": op or hit.get("op") or "", "status": "applied"}
+            if hit.get("id"):
+                row["id"] = hit["id"]
+            if hit.get("duty_id"):
+                row["duty_id"] = hit["duty_id"]
+            if hit.get("duty_status"):
+                row["duty_status"] = hit["duty_status"]
+            if hit.get("supersedes"):
+                row["supersedes"] = hit["supersedes"]
+            if hit.get("op") and hit.get("op") != op:
+                row["applied_as"] = hit["op"]
+            out.append(row)
+            continue
+        if batch_failed:
+            out.append({"op_index": i, "op": op, "status": "rejected", "error": "not_applied", "hint": HINTS["not_applied"]})
+    return out
+
+
+def ack_fields(pc):
+    """Profile keys a turn response copies from a precheck or apply dict."""
+    pc = pc if isinstance(pc, dict) else {}
+    out = {}
+    errs = pc.get("profile_errors")
+    if errs is None:
+        errs = pc.get("errors")
+    if errs:
+        out["profile_errors"] = list(errs)
+    ig = pc.get("profile_ignored")
+    if ig:
+        out["profile_ignored"] = list(ig)
+    pr = pc.get("profile_results")
+    if pr:
+        out["profile_results"] = list(pr)
+    note = pc.get("profile_note")
+    if note:
+        out["profile_note"] = note
+    return out
+
+
+def failed_ack(raw, reason="precheck_failed"):
+    """One rejected result per op when precheck or apply did not run."""
+    items = _ops_list(raw)
+    if not items:
+        ig = [{"op_index": 0, "reason": reason}]
+        return {
+            "profile_ignored": ig,
+            "profile_results": [{
+                "op_index": 0, "op": "", "status": "rejected", "error": reason,
+                "hint": HINTS.get(reason, HINTS["shape"]),
+            }],
+        }
+    ig = [{"op_index": i, "reason": reason} for i in range(len(items))]
+    return {"profile_ignored": ig, "profile_results": profile_results(items, ig, None, done=True)}
+
+
 def validate(c, uid, ops, cur_eid=None, author="agent"):
     """-> (errors, normalized ops). errors.ignored is [{op_index, reason}, ...] for each dropped op. No writes."""
     errs, out, ignored = [], [], []
@@ -348,9 +543,11 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
         op = str(o.get("op") or "").strip().lower()
         if op not in OPS:
             _note(errs, ignored, i, "bad_op", p + ": op must be one of " + "|".join(OPS)); continue
-        n = {"op": op, "reason": str(o.get("reason") or "").strip()[:300]}
+        n = {"op": op, "reason": str(o.get("reason") or "").strip()[:300], "op_index": i}
         if op == "dismiss":
             did = str(o.get("duty_id") or "").strip()
+            if not did:
+                _note(errs, ignored, i, "missing_duty_id", p + ": " + HINTS["missing_duty_id"]); continue
             try:
                 r = c.execute("SELECT status FROM profile_duties WHERE id=?", (did,)).fetchone()
             except Exception:
@@ -358,7 +555,7 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
             if not r:
                 _note(errs, ignored, i, "unknown_duty", p + ": unknown duty_id %s" % did); continue
             if r[0] != "open":
-                _note(errs, ignored, i, "duty_closed", p + ": duty %s is already %s" % (did, r[0])); continue
+                _note(errs, ignored, i, "duty_closed", p + ": duty %s is already %s. %s" % (did, r[0], HINTS["duty_closed"])); continue
             if len(n["reason"]) < 10:
                 _note(errs, ignored, i, "dismiss_reason_short", p + ": dismiss needs reason (>=10 chars)"); continue
             n["duty_id"] = did; out.append(n); continue
@@ -408,12 +605,31 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
                 _note(errs, ignored, i, "bad_kind", p + ": kind must be one of " + "|".join(KINDS)); continue
             n["kind"] = kind
             n["priority"] = pr if pr in (1, 2, 3) else (1 if kind == "prohibition" else 2)
-            dup = next((r for r in active if r["scope"] == n["scope"] and _jacc(r["text"], text) >= cfg("profile_dup_jaccard")), None)
-            dup = dup or next((x for x in out if x.get("op") == "add" and _jacc(x["text"], text) >= cfg("profile_dup_jaccard")), None)
-            if dup:
-                _note(errs, ignored, i, "near_duplicate", p + ": near-duplicate of %s: use confirm or supersede (dup_of=%s)" % ((dup.get("id") or "an op in this turn"), dup.get("id") or "")); continue
+            if kind == "fact":
+                shape = fact_shape_error(text)
+                if shape:
+                    _note(errs, ignored, i, "bad_fact", p + ": " + shape); continue
+                prev = matching_fact(active, text) or matching_fact(out, text)
+                if prev and prev.get("id"):
+                    n["op"] = "supersede"
+                    n["id"] = str(prev["id"]).replace("prof:", "")
+                    if len(n["reason"]) < 5:
+                        n["reason"] = "newer fact replaces the overlapping fact"
+                    out.append(n)
+                    continue
+                if prev:
+                    _note(errs, ignored, i, "near_duplicate", p + ": near-duplicate of a fact already in this turn"); continue
+            else:
+                dup = next((r for r in active if r["scope"] == n["scope"] and _jacc(r["text"], text) >= cfg("profile_dup_jaccard")), None)
+                dup = dup or next((x for x in out if x.get("op") == "add" and _jacc(x["text"], text) >= cfg("profile_dup_jaccard")), None)
+                if dup:
+                    _note(errs, ignored, i, "near_duplicate", p + ": near-duplicate of %s: use confirm or supersede (dup_of=%s)" % ((dup.get("id") or "an op in this turn"), dup.get("id") or "")); continue
         if op in ("supersede", "retract", "confirm"):
+            if not str(o.get("id") or "").strip() and str(o.get("prof_id") or o.get("profile_id") or "").strip():
+                _note(errs, ignored, i, "bad_key", p + ": " + HINTS["bad_key"]); continue
             pid = str(o.get("id") or "").strip().replace("prof:", "")
+            if not pid:
+                _note(errs, ignored, i, "missing_id", p + ": " + HINTS["missing_id"]); continue
             r = _row(c, pid)
             if not r:
                 _note(errs, ignored, i, "unknown_id", p + ": unknown profile id %s" % pid); continue
@@ -423,6 +639,9 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
             if op in ("supersede", "retract") and len(n["reason"]) < 5:
                 _note(errs, ignored, i, "reason_short", p + ": %s needs reason (>=5 chars); the row is unchanged" % op); continue
             n["id"] = pid
+            extra_duty = str(o.get("duty_id") or "").strip()
+            if extra_duty:
+                n["duty_id"] = extra_duty
             if op == "supersede":
                 kind = str(o.get("kind") or r["kind"]).strip().lower()
                 if kind not in KINDS:
@@ -577,7 +796,8 @@ def precheck(uid, ops=None, review=None, has_l2=False, profile=None, profile_rev
     except Exception:
         pass
     if not enabled(uid):
-        return {"ok": True, "enabled": False, "errors": [], "warnings": (["profile layer is off for this account: profile fields ignored"] if (ops or review) else []), "seal_mark": "", "profile_ignored": _off_ignored(ops) if (ops or review) else []}
+        ig = _off_ignored(ops) if (ops or review) else []
+        return {"ok": True, "enabled": False, "errors": [], "warnings": (["profile layer is off for this account: profile fields ignored"] if (ops or review) else []), "seal_mark": "", "profile_ignored": ig, "profile_results": profile_results(ops, ig, None, done=bool(ig))}
     c = _db(uid)
     try:
         errs, nops = validate(c, uid, ops, None)
@@ -585,7 +805,7 @@ def precheck(uid, ops=None, review=None, has_l2=False, profile=None, profile_rev
         e2, nrops = validate(c, uid, rops, None) if rops else ([], [])
         ignored = _ignored_of(errs, e2)
         errs += rerrs + ["profile_review." + x for x in e2]
-        return {"ok": not errs, "enabled": True, "errors": errs, "warnings": warns, "seal_mark": "" if errs else _due_mark(c, nops + nrops), "profile_ignored": ignored}
+        return {"ok": not errs, "enabled": True, "errors": errs, "warnings": warns, "seal_mark": "" if errs else _due_mark(c, nops + nrops), "profile_ignored": ignored, "profile_results": profile_results(ops, ignored, None, done=bool(errs))}
     finally:
         c.close()
 
@@ -614,6 +834,36 @@ def _new_row(c, n, eid, author, agent_name, conf, supersedes=None):
     return pid, evs
 
 
+def _stamp_applied(row, n):
+    if isinstance(n, dict) and n.get("op_index") is not None:
+        row["op_index"] = int(n["op_index"])
+    return row
+
+
+def _resolve_extra_duty(c, n, row):
+    """Close an optional duty_id. A missing or already closed duty does not fail the row op."""
+    did = str((n or {}).get("duty_id") or "").strip()
+    if not did:
+        return row
+    row["duty_id"] = did
+    try:
+        st = c.execute("SELECT status FROM profile_duties WHERE id=?", (did,)).fetchone()
+    except Exception:
+        st = None
+    if not st:
+        row["duty_status"] = "unknown_duty"
+        return row
+    if st[0] == "open":
+        c.execute(
+            "UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? WHERE id=? AND status='open'",
+            ("%s %s" % (n.get("op") or "", row.get("id") or did), _now(), did),
+        )
+        row["duty_status"] = "resolved"
+    else:
+        row["duty_status"] = st[0]
+    return row
+
+
 def _apply_ops(c, ops, eid, author, agent_name):
     applied = []
     conf = 0.9 if author in ("agent", "user") else (0.8 if author == "import" else 0.55)
@@ -621,22 +871,22 @@ def _apply_ops(c, ops, eid, author, agent_name):
         op = n["op"]
         if op == "dismiss":
             c.execute("UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? WHERE id=?", ("dismissed: " + n["reason"], _now(), n["duty_id"]))
-            applied.append({"op": op, "duty_id": n["duty_id"]}); continue
+            applied.append(_stamp_applied({"op": op, "duty_id": n["duty_id"]}, n)); continue
         if op == "add":
             pid, evs = _new_row(c, n, eid, author, agent_name, conf)
             _log(c, pid, "add", None, _row(c, pid), eid, author)
-            applied.append({"op": op, "id": "prof:" + pid})
+            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + pid}, n)))
         elif op == "supersede":
             old = _row(c, n["id"])
             pid, evs = _new_row(c, n, eid, author, agent_name, conf, supersedes=n["id"])
             c.execute("UPDATE profile_rows SET status='superseded', superseded_by=?, reason=?, updated_at=? WHERE id=?", (pid, n["reason"], _now(), n["id"]))
             _log(c, n["id"], "supersede", old, _row(c, pid), eid, author)
-            applied.append({"op": op, "id": "prof:" + pid, "supersedes": "prof:" + n["id"]})
+            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + pid, "supersedes": "prof:" + n["id"]}, n)))
         elif op == "retract":
             old = _row(c, n["id"])
             c.execute("UPDATE profile_rows SET status='retracted', reason=?, updated_at=? WHERE id=?", (n["reason"], _now(), n["id"]))
             _log(c, n["id"], "retract", old, _row(c, n["id"]), eid, author)
-            applied.append({"op": op, "id": "prof:" + n["id"]})
+            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + n["id"]}, n)))
         elif op == "confirm":
             old = _row(c, n["id"])
             evs = list(dict.fromkeys(json.loads(old["source_event_ids"] or "[]") + [eid if e == "__current__" else e for e in n.get("ev") or []]))
@@ -645,7 +895,7 @@ def _apply_ops(c, ops, eid, author, agent_name):
                       "source_event_ids=?, updated_at=? WHERE id=?", (json.dumps(evs or ["unlinked"]), _now(), n["id"]))
             _links(c, n["id"], evs, "agent")
             _log(c, n["id"], "confirm", old, _row(c, n["id"]), eid, author)
-            applied.append({"op": op, "id": "prof:" + n["id"]})
+            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + n["id"]}, n)))
         if op in ("add", "supersede"):
             for e in n.get("ev") or []:
                 ee = eid if e == "__current__" else e
@@ -720,7 +970,14 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
     except Exception:
         pf = {}
     if not enabled(uid):
-        return {"portfolio": pf} if pf else {}
+        out = {"portfolio": pf} if pf else {}
+        ig = _off_ignored(ops) if ops else []
+        if ig:
+            out = dict(out)
+            out["profile_ignored"] = ig
+            out["profile_results"] = profile_results(ops, ig, None, done=True)
+            out["profile_note"] = "profile layer is off for this account: profile fields ignored"
+        return out
     c = _db(uid)
     res = {}
     try:
@@ -730,7 +987,8 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
         e2, nrops = validate(c, uid, rops, eid, author) if rops else ([], [])
         if errs or rerrs or e2:
             c.rollback()
-            out = {"profile_errors": errs + rerrs + e2, "profile_applied": [], "profile_ignored": _ignored_of(errs, e2)}
+            ig = _ignored_of(errs, e2)
+            out = {"profile_errors": errs + rerrs + e2, "profile_applied": [], "profile_ignored": ig, "profile_results": profile_results(ops, ig, None, done=True)}
             if pf:
                 out["portfolio"] = pf
             return out
@@ -765,7 +1023,7 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
             _st_set(c, "l2_skip_streak", 0)
             expired.append(("l2", None, "profile_review skipped for 2 L2 windows"))
         c.commit()
-        res = {"profile_applied": applied, "profile_version": version(c)}
+        res = {"profile_applied": applied, "profile_version": version(c), "profile_results": profile_results(ops, [], applied, done=True)}
         if warns:
             res["profile_warnings"] = warns
         if mark:
@@ -825,7 +1083,48 @@ def _event_user_text(c, eid):
     return re.sub(r"^Q:\s*(\[[^\]]*\]\s*)*", "", q).strip()
 
 
+def _extractive_row(text, signal):
+    """One lasting statement, with no 'User said:' wrapper. A question yields nothing."""
+    if is_rule_junk(text):
+        return []
+    parts = re.split(r"(?<=[.!?\n])\s+", text or "")
+    needle = ""
+    if signal and str(signal).split():
+        needle = str(signal).split()[0].lower()
+    sent = next((s.strip() for s in parts if needle and needle in s.lower()), "")
+    if not sent:
+        sent = " ".join(str(text or "").split())
+    sent = sent.strip()
+    if not sent or is_rule_junk(sent) or _USER_SAID.match(sent):
+        return []
+    low = sent.lower()
+    kind = "prohibition" if _NEG.search(low) else ("preference" if re.search(r"предпочит|prefer", low) else "rule")
+    if kind in ("rule", "prohibition", "decision") and is_rule_junk(sent):
+        return []
+    return [{"kind": kind, "text": sent[:220]}]
+
+
+def _keep_fallback_rows(source, rows):
+    """Drop questions, recaps, 'User said:' quotes and kind fact. No active row for those."""
+    if is_rule_junk(source):
+        return []
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        kind = str(r.get("kind") or "rule").lower()
+        t = " ".join(str(r.get("text") or "").split())
+        if kind not in KINDS or kind == "fact" or not t or secret_hit(t) or is_rule_junk(t):
+            continue
+        if kind in ("rule", "prohibition", "decision") and is_rule_junk(t):
+            continue
+        out.append({"kind": kind, "text": t[:cfg("profile_text_max")]})
+    return out[:2]
+
+
 def _fallback_rows(text, signal):
+    if is_rule_junk(text):
+        return []
     rows = []
     try:
         from app import memory_v2_llm as _llm
@@ -834,12 +1133,8 @@ def _fallback_rows(text, signal):
         rows = [r for r in (d or {}).get("rows", []) if isinstance(r, dict)][:2]
     except Exception as e:
         print("[profile] fallback llm unavailable, extractive quote: %s" % type(e).__name__, flush=True)
-        sent = next((s.strip() for s in re.split(r"(?<=[.!?\n])\s+", text) if signal and signal.split()[0].lower() in s.lower()), "") or signal
-        if sent:
-            low = sent.lower()
-            kind = "prohibition" if _NEG.search(low) else ("preference" if re.search(r"предпочит|prefer", low) else "rule")
-            rows = [{"kind": kind, "text": "User said: «%s»" % sent[:220]}]
-    return rows
+        rows = _extractive_row(text, signal)
+    return _keep_fallback_rows(text, rows)
 
 
 def _fallback_run(uid, expired):
@@ -854,7 +1149,9 @@ def _fallback_run(uid, expired):
             for r in _fallback_rows(text, signal):
                 kind = str(r.get("kind") or "rule").lower()
                 t = re.sub(r"\s+", " ", str(r.get("text") or "")).strip()[:cfg("profile_text_max")]
-                if kind not in KINDS or not t or secret_hit(t):
+                if kind not in KINDS or kind == "fact" or not t or secret_hit(t) or is_rule_junk(t) or is_rule_junk(text):
+                    continue
+                if kind in ("rule", "prohibition", "decision") and is_rule_junk(t):
                     continue
                 if any(_jacc(a["text"], t) >= cfg("profile_dup_jaccard") for a in _active(c)):
                     continue

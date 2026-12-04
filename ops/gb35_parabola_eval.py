@@ -1,9 +1,9 @@
 """GB-35 item 11 eval. Does not load the embedding model on import.
 
-The concept layer is cancelled and is not measured here. The 2-level parabola
-is not implemented. This file scores the stable-fact layer (A) and the one-step
-vocab fallback (B) from an explicit --scores JSON, or prints event counts from
-an explicit --db opened read-only.
+The concept layer is cancelled and is not measured here. Revision 2 drops the
+parabola, including level-1 PRF. This file scores the stable-fact layer (A)
+and the one-step vocab fallback (B) from an explicit --scores JSON, or prints
+event counts from an explicit --db opened read-only.
 
 No arguments: print the baskets and the fixture, then exit. Nothing is opened.
 
@@ -49,10 +49,9 @@ FIXTURE = [
     "The eval script does not load the embedding model.",
 ]
 
-# Associative gaps named in the task. Surgeon event ids are the ones Deniz named.
-# The other two pairs have no id in the task file; the copy run fills them.
-# Three pairs are named in the task. The rest stay empty until a copy run
-# fills them. No event id is invented here.
+# The three associative pairs named in revision 2. Surgeon event ids are the
+# ones Deniz named. The other two pairs have no id in the task file.
+# No event id is invented here.
 BASKET_B = [
     {
         "name": "gynecologist->surgeon",
@@ -69,9 +68,6 @@ BASKET_B = [
         "queries": ["лимиты закончились", "limits ran out"],
         "targets": [],
     },
-] + [
-    {"name": "fill-from-copy-%02d" % i, "queries": [], "targets": [], "status": "fill-from-copy"}
-    for i in range(1, 13)
 ]
 
 # Direct questions. Gold ids come from --scores, not from this list.

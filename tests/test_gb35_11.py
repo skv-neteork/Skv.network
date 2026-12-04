@@ -74,9 +74,8 @@ class TestItem11(unittest.TestCase):
         self.assertIn("augment_fused", rank)
         self.assertIn("SKV_STABLE_FACTS", pack)
         self.assertIn("attach_facts", pack)
-        self.assertIn("SKV_PARABOLA", rank)
-        from app import parabola as PB
-        self.assertFalse(PB.enabled())
+        self.assertNotIn("SKV_PARABOLA", rank)
+        self.assertFalse(os.path.exists(os.path.join(root, "parabola.py")))
 
     def test_load_rows_and_no_new_table(self):
         conn = sqlite3.connect(":memory:")
@@ -288,9 +287,8 @@ class TestItem11(unittest.TestCase):
         self.assertEqual(ids[0], "top")
         self.assertEqual(len(meta["added"]), 2)
         self.assertAlmostEqual(meta["added"][0]["sim_q0"], 0.8, places=5)
-        self.assertAlmostEqual(meta["added"][0]["anchored"], meta["added"][0]["sim_q0"], places=5)
-        self.assertAlmostEqual(meta["added"][0]["level_score"], 0.71, places=5)
-        self.assertNotAlmostEqual(meta["added"][0]["anchored"], meta["added"][0]["level_score"], places=2)
+        self.assertAlmostEqual(meta["added"][0]["anchored"], 0.71, places=5)
+        self.assertAlmostEqual(meta["added"][0]["level_score"], meta["added"][0]["anchored"], places=5)
         self.assertEqual(meta["added"][0]["via"]["level"], 1)
         self.assertEqual(meta["added"][0]["via"]["source_ids"][0], "top")
         self.assertEqual(meta["added"][0]["via"]["source"], "vocab")
@@ -317,7 +315,7 @@ class TestItem11(unittest.TestCase):
         self.assertTrue(meta["triggered"])
         self.assertEqual(meta["added"][0]["via"]["source_ids"], [])
 
-        # Higher neighbour blend must not outrank a closer cosine to q0.
+        # The anchored blend outranks a closer cosine to q0 when the neighbour is nearer.
         closer = np.array([0.8, 0.6, 0.0, 0.0], dtype=np.float32)
         blend_wins = np.array([0.5, 0.0, 0.0, 0.8660254], dtype=np.float32)
         q_side = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32)
@@ -329,70 +327,10 @@ class TestItem11(unittest.TestCase):
             weak_cos=0.50, min_q0=0.40,
         )
         added = [h["ev"] for h in meta["added"]]
-        self.assertEqual(added, ["closer", "blend"])
-        self.assertGreater(meta["added"][1]["level_score"], meta["added"][0]["level_score"])
-        self.assertGreater(meta["added"][0]["sim_q0"], meta["added"][1]["sim_q0"])
+        self.assertEqual(added, ["blend", "closer"])
+        self.assertGreater(meta["added"][0]["anchored"], meta["added"][1]["anchored"])
+        self.assertGreater(meta["added"][1]["sim_q0"], meta["added"][0]["sim_q0"])
         self.assertEqual(placed[0]["ev"], "top")
-
-    def test_level1_parabola(self):
-        from app import parabola as PB
-        q0 = np.array([1.0, 0.0], dtype=np.float32)
-        same = np.array([1.0, 0.0], dtype=np.float32)
-        side = np.array([0.0, 1.0], dtype=np.float32)
-        q1 = PB.rocchio_q1(q0, [same, side], min_sim=0.9, k=5)
-        self.assertIsNotNone(q1)
-        self.assertAlmostEqual(float(np.dot(q1, q0)), 1.0, places=5)
-        self.assertIsNone(PB.rocchio_q1(q0, [side], min_sim=0.9))
-        both = PB.rocchio_q1(q0, [same, side], alpha=0.55, beta=0.45, min_sim=0.0, k=5)
-        expect = np.array([0.775, 0.225], dtype=np.float32)
-        expect = expect / np.linalg.norm(expect)
-        self.assertTrue(np.allclose(both, expect, atol=1e-5))
-
-        self.assertFalse(PB.gate_open(0.9, 0))
-        self.assertFalse(PB.gate_open(0.2, 5))
-        self.assertTrue(PB.gate_open(0.2, 1))
-        self.assertAlmostEqual(PB.descent_score(0.8, 0.4, 1.0), 0.72, places=5)
-        self.assertEqual(PB.stop_reason(q0, q0, 10, 100, max_density=0.03), "density")
-        self.assertEqual(PB.stop_reason(q0, side, 1, 1000, min_q1=0.70), "q1_far")
-
-        direct = [{"ev": "top", "score": 0.2}, {"ev": "second", "score": 0.1}]
-        close = np.array([0.8, 0.6], dtype=np.float32)
-        weak = np.array([0.5, 0.0], dtype=np.float32)
-        # 2d q1 from docs that stay near q0 so the stop does not fire.
-        placed, meta = PB.apply_level1(
-            direct, q0, [same],
-            [
-                {"ev": "near", "vec": close, "fts": 0.0, "kind": "event", "text": "ordinary note"},
-                {"ev": "clinic", "vec": close, "fts": 0.0, "kind": "event", "text": "врач?"},
-                {"ev": "person", "vec": close, "fts": 0.0, "kind": "profile", "text": "врач?"},
-                {"ev": "low", "vec": side, "fts": 1.0, "kind": "event", "text": "other"},
-            ],
-            n_events=1000, rare_fts=0, top1_cos=0.2, mode="blend", min_q0=0.40, min_q1=0.70,
-        )
-        self.assertEqual(placed[0]["ev"], "top")
-        self.assertTrue(meta["triggered"])
-        self.assertLessEqual(len(meta["added"]), 2)
-        self.assertNotIn("low", [h["ev"] for h in meta["added"]])
-        self.assertEqual(meta["added"][0]["via"]["level"], 1)
-        self.assertEqual(meta["added"][0]["via"]["source_ids"][0], "top")
-        # Same cosine, profile fact stays ahead of the clinical question.
-        self.assertLess(
-            meta["modes"]["blend"].index("person"),
-            meta["modes"]["blend"].index("clinic"),
-        )
-        stopped, meta = PB.apply_level1(
-            direct, q0, [same],
-            [{"ev": "x", "vec": close}],
-            n_events=10, rare_fts=0, top1_cos=0.2,
-        )
-        self.assertEqual(meta["stop"], "density")
-        self.assertEqual([h["ev"] for h in stopped], ["top", "second"])
-        closed, meta = PB.apply_level1(
-            direct, q0, [same], [{"ev": "x", "vec": close}],
-            n_events=1000, rare_fts=0, top1_cos=0.9,
-        )
-        self.assertFalse(meta["triggered"])
-        self.assertEqual(closed[0]["ev"], "top")
 
     def test_fts_on_temp_db(self):
         conn = sqlite3.connect(":memory:")
@@ -412,9 +350,8 @@ class TestItem11(unittest.TestCase):
         self.assertTrue(all(len(t) < 200 for t in ev.FIXTURE))
         self.assertGreaterEqual(len(ev.BASKET_A), 30)
         names = [row["name"] for row in ev.BASKET_B]
-        self.assertGreaterEqual(len(ev.BASKET_B), 15)
-        self.assertLessEqual(len(ev.BASKET_B), 20)
-        self.assertEqual(names[:3], [
+        self.assertEqual(len(ev.BASKET_B), 3)
+        self.assertEqual(names, [
             "gynecologist->surgeon",
             "tire-fitting->seasonal-change",
             "limits-ran-out->grok-build",

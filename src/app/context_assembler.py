@@ -296,12 +296,6 @@ def rank(uid, user_message, search_as="", recent_turns=None):
             fused, info = augment_fused(uid, msg, " ".join(x for x in list(forms) if x), fused, info)
     except Exception:
         pass
-    try:
-        if (os.environ.get("SKV_PARABOLA") or "").strip().lower() in ("1", "on", "true", "yes"):
-            from app.parabola import augment_fused as _parabola
-            fused, info = _parabola(uid, msg, " ".join(x for x in list(forms) if x), fused, info)
-    except Exception:
-        pass
     return fused, info
 
 

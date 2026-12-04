@@ -1,10 +1,9 @@
-"""GB-35 item 11b: one-step vocab-neighbour fallback. SKV_VOCAB_FALLBACK defaults off.
+"""GB-35 item 11: one-step vocab-neighbour fallback. SKV_VOCAB_FALLBACK defaults off.
 
 Used only when direct search is weak or empty. Rare stems (search_v2.stem_ru
 via query_terms) pick the top-3 neighbour stems above a cosine threshold.
-Their events come from the FTS index. The final order of those hits is the
-cosine to the original query only. The neighbour blend is stored as
-level_score and is never added into that rank. A hit below the min cosine
+Their events come from the FTS index. Those hits rank by the anchored blend
+of the original query and the neighbour stem. A hit below the min cosine
 to the original query is dropped and keeps a via path (level, source hit
 ids). Direct hits stay first, the direct top-1 stays put, at most two
 generalized slots sit in the top 5, and nothing extra is returned when
@@ -165,7 +164,8 @@ def place_generalized(direct, extra, max_slots=MAX_SLOTS, top_n=TOP_N):
     """Direct order first. Top-1 stays. Up to max_slots extras sit inside the top-n head.
 
     Extra scores are tucked into the gap under the head so a later sort by score
-    keeps this order. `anchored` stays the cosine to the original query.
+    keeps this order. `anchored` stays the blend of the original query and the
+    neighbour stem.
     """
     direct = [h for h in (direct or []) if isinstance(h, dict)]
     have = set()
@@ -254,8 +254,7 @@ def expand(direct, query, q0, vocab_stems, vocab_M, events_by_stem, event_vecs,
             if s0 < floor_q:
                 continue
             s1 = cosine(vec, q1)
-            # Kept for debug. Rule (a): this blend is not the rank.
-            level_score = anchored_score(s0, s1, w0=w0, w1=w1)
+            blend = anchored_score(s0, s1, w0=w0, w1=w1)
             via = {
                 "level": 1,
                 "source_ids": list(source_ids),
@@ -264,20 +263,20 @@ def expand(direct, query, q0, vocab_stems, vocab_M, events_by_stem, event_vecs,
                 "fts": True,
             }
             prev = best.get(ev)
-            if prev is not None and float(s0) <= float(prev["sim_q0"]):
+            if prev is not None and float(blend) <= float(prev["anchored"]):
                 continue
             best[ev] = {
                 "ev": ev,
-                "score": float(s0),
-                "anchored": float(s0),
-                "level_score": level_score,
+                "score": float(blend),
+                "anchored": float(blend),
+                "level_score": float(blend),
                 "sim_q0": float(s0),
                 "sim_q1": float(s1),
                 "via": via,
                 "generalized": True,
                 "slot": "vocab",
             }
-    ranked = sorted(best.values(), key=lambda h: (-h["sim_q0"], h["ev"]))
+    ranked = sorted(best.values(), key=lambda h: (-h["anchored"], h["ev"]))
     placed = place_generalized(direct, ranked, max_slots=max_slots, top_n=top_n)
     added = [h for h in placed if h.get("generalized")]
     return placed, {

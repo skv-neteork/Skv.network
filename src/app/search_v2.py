@@ -1076,3 +1076,51 @@ def _crit(uid):
         return set(_crit_ids(uid) or [])
     except Exception:
         return set()
+
+
+
+# ---------------- GB-33 core_search: explicit context, raw signals (for a later learned ranker) ----------------
+def core_search(ctx, query, k=40, weights=None, vec=None, rrf_k=60):
+    """ctx = {"db_path", "evec_path" (optional), "uid" (event_id prefix), "hnsw": (tag, name) optional}.
+    No module-global paths. Returns {"ids": [event_id...], "signals": {event_id: {bm25_q, bm25_a, s_q, s_a,
+    fts_rank, vec_rank, rrf}}}. Read-only; does not apply line visibility, dedup or recency (callers do)."""
+    from app import semantic as _sem, evec as _ev
+    w = dict({"w_fts": 1.25, "w_vec": 1.0}, **(weights or {}))
+    sig = {}
+    terms = query_terms(query)
+    fts = []
+    if terms:
+        expr = " OR ".join('"' + s.replace('"', '') + '"' for _t, s, _l in terms[:12])
+        conn = sqlite3.connect("file:%s?mode=ro" % ctx["db_path"], uri=True, timeout=10)
+        try:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='events_fts_qa'").fetchone():
+                rows = conn.execute("SELECT event_id, bm25(events_fts_qa, 0.0, 1.5, 1.0), bm25(events_fts_qa, 0.0, 1.0, 0.0), "
+                                    "bm25(events_fts_qa, 0.0, 0.0, 1.0) FROM events_fts_qa WHERE events_fts_qa MATCH ? "
+                                    "ORDER BY bm25(events_fts_qa, 0.0, 1.5, 1.0) LIMIT ?", (expr, k)).fetchall()
+                fts = [(e, -b, -bq, -ba) for e, b, bq, ba in rows]
+            else:
+                rows = conn.execute("SELECT event_id, bm25(events_fts_stem) FROM events_fts_stem WHERE events_fts_stem MATCH ? "
+                                    "ORDER BY bm25(events_fts_stem) LIMIT ?", (expr, k)).fetchall()
+                fts = [(e, -b, -b, None) for e, b in rows]
+        finally:
+            conn.close()
+    for r, (e, _b, bq, ba) in enumerate(fts):
+        sig.setdefault(e, {})
+        sig[e].update(bm25_q=bq, bm25_a=ba, fts_rank=r + 1)
+    if vec is None:
+        vec = _sem.embed([query])[0]
+    vl = _ev.search_qa(ctx.get("evec_path"), vec, k=k) if ctx.get("evec_path") else None
+    if vl is None and ctx.get("hnsw"):
+        vl = [(e, s, None, s) for e, s in _sem.STORE.search(ctx["hnsw"][0], ctx["hnsw"][1], vec, k=k)]
+    uid = ctx.get("uid")
+    vl = [x for x in (vl or []) if not uid or str(x[0]).startswith(str(uid) + "::")]
+    for r, (e, sq, sa, _sv) in enumerate(vl):
+        sig.setdefault(e, {})
+        sig[e].update(s_q=sq, s_a=sa, vec_rank=r + 1)
+    for e, d in sig.items():
+        d.setdefault("fts_rank", None); d.setdefault("vec_rank", None)
+        d.setdefault("bm25_q", None); d.setdefault("bm25_a", None); d.setdefault("s_q", None); d.setdefault("s_a", None)
+        d["rrf"] = ((w["w_fts"] / (rrf_k + d["fts_rank"]) if d["fts_rank"] else 0.0)
+                    + (w["w_vec"] / (rrf_k + d["vec_rank"]) if d["vec_rank"] else 0.0))
+    ids = sorted(sig, key=lambda e: -sig[e]["rrf"])
+    return {"ids": ids, "signals": sig}

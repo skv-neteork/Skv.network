@@ -108,3 +108,36 @@ def build(acct, db_path, threads=1, batch=64, pause=0.5, out_path=None):
     np.savez(tmp, ids=np.array([r[0] for r in rows], dtype=object), M=M, own=np.array(own, dtype=np.int32), kind=np.array(kind, dtype=np.int8))
     os.replace(tmp, dst)
     return {"events": len(rows), "vectors": len(texts)}
+
+
+def _load_path(p):
+    m = os.path.getmtime(p)
+    with _lock:
+        e = _cache.get(p)
+        if e and e["m"] == m:
+            return e
+        z = np.load(p, allow_pickle=True)
+        kind = z["kind"] if "kind" in z.files else np.zeros(len(z["own"]), np.int8)
+        e = {"m": m, "ids": [str(x) for x in z["ids"]], "M": z["M"].astype(np.float32),
+             "own": z["own"].astype(np.int64), "kind": kind}
+        _cache[p] = e
+        return e
+
+
+def search_qa(p, vec, k=40, a_w=0.92):
+    """[(event_id, s_q, s_a, s_vec)] with s_vec = max(s_q, a_w * s_a); raw cosines, unscaled."""
+    e = _load_path(p) if p else None
+    if e is None or not e["ids"]:
+        return None
+    s = e["M"] @ np.asarray(vec, dtype=np.float32)
+    n = len(e["ids"])
+    sq = np.full(n, -1.0, np.float32)
+    sa = np.full(n, -1.0, np.float32)
+    isq = e["kind"] == 0
+    np.maximum.at(sq, e["own"][isq], s[isq])
+    np.maximum.at(sa, e["own"][~isq], s[~isq])
+    sv = np.maximum(sq, a_w * sa)
+    k = max(1, min(int(k), n))
+    idx = np.argpartition(-sv, k - 1)[:k]
+    idx = idx[np.argsort(-sv[idx])]
+    return [(e["ids"][i], float(sq[i]), (float(sa[i]) if sa[i] > -1 else None), float(sv[i])) for i in idx]

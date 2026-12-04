@@ -1,9 +1,10 @@
 """T75: tools/list stays small enough for a lossy HTTPS channel, without losing tools or parameters."""
 import json
+import os
 import sys
 import unittest
 
-sys.path.insert(0, "/root/skv-core/mcp")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mcp"))
 
 # Frozen parameter names from the pre-T75 tools/list. Every name must remain.
 EXPECTED_PARAMS = {
@@ -42,7 +43,7 @@ EXPECTED_PARAMS = {
     "memory_start": ["detail", "page", "query", "session_id"],
     "sandbox_run": ["code", "files", "language"],
     "step_zero": ["agent_token", "context_state", "force", "page", "session_id"],
-    "turn": ["ack", "agent_token", "answer", "compact", "compressed", "const_ack", "context_compacted", "context_compressed_at", "context_reset", "context_state", "critical", "draft", "draft_summary", "duty", "duty_reason", "event_id", "kind", "l1_summary", "l1_task", "l2_summary", "last_seal", "lines", "msg_ref", "profile", "profile_review", "query", "recap", "search_as", "second_look", "sensitive", "session_id", "source_event_ids", "task_done", "used_fact_ids", "user_message", "verbose"],
+    "turn": ["ack", "agent_token", "answer", "compact", "compressed", "const_ack", "context_compacted", "context_compressed_at", "context_reset", "context_state", "critical", "draft", "draft_summary", "duty", "duty_reason", "event_id", "kind", "l1_summary", "l1_task", "l2_summary", "last_seal", "lines", "msg_ref", "profile", "profile_review", "query", "recap", "search_as", "second_look", "sensitive", "session_id", "source_event_ids", "task_done", "used_fact_ids", "user_message", "verbose", "when"],
     "turn_stats": ["days"],
     "vault_inject": ["ack", "body", "method", "name", "purpose", "url"],
     "memory_import_text": ["source", "text"],

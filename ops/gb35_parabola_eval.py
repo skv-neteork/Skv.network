@@ -148,6 +148,25 @@ def not_worse(baseline, new):
         return None
 
 
+def query_noise(rows):
+    """Per query: off-topic share in the top 5 with the descent rules and without them."""
+    out = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        rules = row.get("top_rules")
+        raw = row.get("top_raw")
+        if rules is None and raw is None:
+            continue
+        ok = row.get("ok_ids") or row.get("gold") or []
+        out.append({
+            "query": str(row.get("query") or ""),
+            "noise_rules": noise_at_5(rules, ok) if rules is not None else None,
+            "noise_raw": noise_at_5(raw, ok) if raw is not None else None,
+        })
+    return out
+
+
 def summarize(payload):
     """Score a precomputed JSON. No database and no embedding model."""
     payload = payload or {}
@@ -169,6 +188,7 @@ def summarize(payload):
         "Hit@5_Assoc_A": _mean(a_hits),
         "Hit@5_Assoc_AB": _mean(b_hits),
         "Noise@5": _mean(noises),
+        "queries": query_noise(payload.get("queries")),
         "Trigger_Rate_A": trigger_rate([{"triggered": r.get("a_triggered")} for r in b_rows]),
         "Trigger_Rate_B": trigger_rate([{"triggered": r.get("b_triggered")} for r in b_rows]),
         "Trigger_Rate_direct": trigger_rate(a_rows),
@@ -215,6 +235,10 @@ def print_report(report):
     print("Hit@5_Assoc A %s" % _fmt(report.get("Hit@5_Assoc_A")))
     print("Hit@5_Assoc A+B %s" % _fmt(report.get("Hit@5_Assoc_AB")))
     print("Noise@5 %s" % _fmt(report.get("Noise@5")))
+    for row in report.get("queries") or []:
+        print("query %s" % (row.get("query") or ""))
+        print("Noise@5 with rules %s" % _fmt(row.get("noise_rules")))
+        print("Noise@5 raw %s" % _fmt(row.get("noise_raw")))
     print("Trigger_Rate A %s" % _fmt(report.get("Trigger_Rate_A")))
     print("Trigger_Rate B %s" % _fmt(report.get("Trigger_Rate_B")))
     print("Trigger_Rate direct %s" % _fmt(report.get("Trigger_Rate_direct")))

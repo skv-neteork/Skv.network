@@ -285,8 +285,12 @@ class TestItem11(unittest.TestCase):
         ids = [h["ev"] for h in placed]
         self.assertEqual(ids[0], "top")
         self.assertEqual(len(meta["added"]), 2)
-        self.assertAlmostEqual(meta["added"][0]["anchored"], 0.71, places=5)
+        self.assertAlmostEqual(meta["added"][0]["sim_q0"], 0.8, places=5)
+        self.assertAlmostEqual(meta["added"][0]["anchored"], meta["added"][0]["sim_q0"], places=5)
+        self.assertAlmostEqual(meta["added"][0]["level_score"], 0.71, places=5)
+        self.assertNotAlmostEqual(meta["added"][0]["anchored"], meta["added"][0]["level_score"], places=2)
         self.assertEqual(meta["added"][0]["via"]["level"], 1)
+        self.assertEqual(meta["added"][0]["via"]["source_ids"][0], "top")
         self.assertEqual(meta["added"][0]["via"]["source"], "vocab")
         self.assertTrue(meta["added"][0]["via"]["fts"])
         self.assertGreater(ids.index("gen"), 0)
@@ -309,6 +313,24 @@ class TestItem11(unittest.TestCase):
         )
         self.assertEqual([h["ev"] for h in only], ["gen"])
         self.assertTrue(meta["triggered"])
+        self.assertEqual(meta["added"][0]["via"]["source_ids"], [])
+
+        # Higher neighbour blend must not outrank a closer cosine to q0.
+        closer = np.array([0.8, 0.6, 0.0, 0.0], dtype=np.float32)
+        blend_wins = np.array([0.5, 0.0, 0.0, 0.8660254], dtype=np.float32)
+        q_side = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+        placed, meta = VF.expand(
+            [{"ev": "top", "score": 0.1}], "alpha", q0, [], None,
+            {"beta": ["closer", "blend"]},
+            {"closer": closer, "blend": blend_wins},
+            neighbours=[("beta", 0.9, q_side)],
+            weak_cos=0.50, min_q0=0.40,
+        )
+        added = [h["ev"] for h in meta["added"]]
+        self.assertEqual(added, ["closer", "blend"])
+        self.assertGreater(meta["added"][1]["level_score"], meta["added"][0]["level_score"])
+        self.assertGreater(meta["added"][0]["sim_q0"], meta["added"][1]["sim_q0"])
+        self.assertEqual(placed[0]["ev"], "top")
 
     def test_fts_on_temp_db(self):
         conn = sqlite3.connect(":memory:")
@@ -353,6 +375,15 @@ class TestItem11(unittest.TestCase):
             "gold8": {"baseline": {"hit": 0.5, "mrr": 0.4}, "new": {"hit": 0.5, "mrr": 0.4}},
             "t95": {"baseline": {"hit": 0.2, "mrr": 0.1}, "new": {"hit": 0.1, "mrr": 0.1}},
         })
+        self.assertEqual(len(report["queries"]), 0)
+        pair = ev.query_noise([{
+            "query": "гинеколог",
+            "top_rules": ["ok", "ok", "bad", "ok", "ok"],
+            "top_raw": ["bad", "bad", "ok", "bad", "bad"],
+            "ok_ids": ["ok"],
+        }])
+        self.assertAlmostEqual(pair[0]["noise_rules"], 0.2)
+        self.assertAlmostEqual(pair[0]["noise_raw"], 0.8)
         self.assertEqual(report["Hit@5_Assoc_A"], 0.0)
         self.assertEqual(report["Hit@5_Assoc_AB"], 1.0)
         self.assertAlmostEqual(report["Noise@5"], 0.5)

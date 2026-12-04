@@ -190,6 +190,82 @@ def date_window(message, today=None):
     return None
 
 
+def _when_on():
+    return (os.environ.get("SKV_WHEN") or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def resolve_window(message, when, today=None):
+    """(window or None, source). source is opt_out, agent, guess, or none.
+
+    when=\"-\" opts out of the word guess. A dict {since, until} is validated
+    with search_window.parse. A bad explicit when is ignored (last_warning)
+    and the word guess is used. This does not read SKV_WHEN.
+    """
+    resolve_window.last_warning = ""
+    try:
+        if isinstance(when, str):
+            text = when.strip()
+            if text == "-":
+                return None, "opt_out"
+            if text.startswith("{"):
+                try:
+                    when = json.loads(text)
+                except Exception:
+                    resolve_window.last_warning = "when ignored: invalid json"
+                    when = "invalid"
+            elif text:
+                resolve_window.last_warning = "when ignored: unrecognized"
+                when = "invalid"
+            else:
+                when = None
+        if isinstance(when, dict):
+            if not any(str(when.get(k) or "").strip() for k in ("since", "until", "date")):
+                when = None
+            else:
+                try:
+                    from app.search_window import parse
+                    parsed = parse(date=when.get("date"), since=when.get("since"), until=when.get("until"))
+                except Exception as exc:
+                    resolve_window.last_warning = "when ignored: %s" % type(exc).__name__
+                    parsed = None
+                if isinstance(parsed, dict) and parsed.get("window_set") and (parsed.get("since") or parsed.get("until")):
+                    return {
+                        "since": parsed.get("since"),
+                        "until": parsed.get("until"),
+                        "label": "agent",
+                        "rank": True,
+                    }, "agent"
+                if not resolve_window.last_warning:
+                    resolve_window.last_warning = "when ignored: empty window"
+        elif when not in (None, "", "invalid"):
+            resolve_window.last_warning = "when ignored: unrecognized"
+        window = date_window(message, today=today)
+        if window:
+            return window, "guess"
+        return None, "none"
+    except Exception:
+        try:
+            window = date_window(message, today=today)
+        except Exception:
+            return None, "none"
+        if window:
+            return window, "guess"
+        return None, "none"
+
+
+def window_for_turn(message, when=None, today=None):
+    """SKV_WHEN off keeps the word guess and ignores when. On uses resolve_window."""
+    try:
+        if _when_on():
+            return resolve_window(message, when, today=today)
+    except Exception:
+        pass
+    return date_window(message, today=today), ""
+
+
+_WHEN_HINT = 'If the user refers to time, pass when={since,until} ISO dates, or when="-" when the words are only an example.'
+
+
 def strip_time_phrases(text):
     t = _TIME_PHRASE.sub(" ", text or "")
     t = _ISO.sub(" ", t)
@@ -341,7 +417,7 @@ def _signal_removed(before, after, reason, on):
         return
 
 
-def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compressed=False, compressed_at="", today=None, window_cap=_WINDOW_CAP, topic_query="", search_as="", seen_out=None):
+def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compressed=False, compressed_at="", today=None, window_cap=_WINDOW_CAP, topic_query="", search_as="", seen_out=None, when=None):
     """Dedupe, drop junk, apply the session cutoff and the novelty filter.
 
     Default (no compressed flag): drop ids in recent_ids (the last ~50 of this session).
@@ -394,7 +470,7 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
         if seen_out is not None:
             ids = {id(f) for f in kept}
             seen_out.extend(str(f.get("ev") or "") for f in was if id(f) not in ids and not f.get("reserve") and f.get("ev"))
-    window = date_window(message, today=today)
+    window, _wsrc = window_for_turn(message, when, today=today)
     topic_src = message or ""
     extra = ""
     try:
@@ -1513,6 +1589,7 @@ def _finish(resp, ctx):
         topic_query=topic_query,
         search_as=search_as,
         seen_out=seen_dropped,
+        when=ctx.get("when"),
     )
     if not facts and seen_dropped:
         # The packed facts were all shown on recent turns: name them instead of an empty list.
@@ -1525,7 +1602,7 @@ def _finish(resp, ctx):
         records, placed = nest_critical(records, criticals, ctx.get("rows"))
         resp["records"] = _public_records(records)
         facts = [f for f in facts if str(f.get("ev") or "").split("::")[-1] not in placed]
-    window = date_window(message, today=today)
+    window, wsrc = window_for_turn(message, ctx.get("when"), today=today)
     if window and user:
         have = {str(f.get("ev") or "").split("::")[-1] for f in facts if isinstance(f, dict)}
         for extra in _window_pack(ctx, user, window):
@@ -1571,10 +1648,22 @@ def _finish(resp, ctx):
                 break
         resp["window_hint"] = "open full event %s / memory_search since=%s until=%s" % (
             ev or "<ev>", window["since"], window["until"])
+        if wsrc == "guess":
+            resp["window_guess"] = True
+        else:
+            resp.pop("window_guess", None)
     else:
         resp.pop("window", None)
         resp.pop("window_hint", None)
         resp.pop("window_map", None)
+        resp.pop("window_guess", None)
+    try:
+        if _when_on() and wsrc == "guess" and getattr(resolve_window, "last_warning", ""):
+            resp["window_warning"] = resolve_window.last_warning
+        else:
+            resp.pop("window_warning", None)
+    except Exception:
+        pass
     duty = str(ctx.get("duty") or "").strip().lower()
     reason = str(ctx.get("duty_reason") or "").strip()
     trigger = str(ctx.get("trigger_id") or "")
@@ -1647,6 +1736,13 @@ def _finish(resp, ctx):
             resp["search_as_needed"] = True
     except Exception as _e:
         print("[turn_pack] sa nudge skipped: %s" % type(_e).__name__, flush=True)
+    try:
+        if _when_on() and resp.get("window_guess"):
+            cur = resp.get("next_step") or ""
+            if isinstance(cur, str) and "when=" not in cur:
+                resp["next_step"] = (_WHEN_HINT + " " + cur).strip()
+    except Exception:
+        pass
     try:
         from app import t89_rules as _t89
         draft_l1 = str(ctx.get("l1_summary") or "").strip()

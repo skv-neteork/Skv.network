@@ -3059,7 +3059,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "",
          const_ack: bool = False, ack: str = "", context_reset: bool = False,
          context_compressed_at: str = "", compressed: bool = False, used_fact_ids: str = "",
-         context_compacted: bool = False, last_seal: str = "") -> str:
+         context_compacted: bool = False, last_seal: str = "", when: Union[dict, str] = "") -> str:
     """ONE CALL PER TURN: self-check context + save + seal. Write your draft privately, then call
     turn(user_message=<exact user text>, draft=<draft>) BEFORE the user sees it.
     The server does NOT judge the meaning of the draft. It returns: memory facts with [ev:id] (deduped, latest only),
@@ -3182,6 +3182,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "load_portfolio": True,
             "actor": actor or "",
             "harvest": bool(actor),
+            "when": when if when not in ("", None) else None,
         }
         try:
             from app import turn_diet17 as _d17
@@ -5551,6 +5552,7 @@ def _build_public_app():
 
 PARAM_DESC = {"turn": {"profile_review": "With l2_summary: JSON {\"ops\":[...]} or {\"no_changes\":true,\"reason\":\"<why, >=20 chars>\"}; required after the first 3 L2 (else L2 rejected)."}}
 PARAM_DESC["turn"]["search_as"] = "Required. 3-8 words of what the user MEANS (your interpretation from context: topic, referent of it/this, goal), not a rephrase of the message words. Or exactly - for an ack or filler (ok, thanks, next). Empty is not allowed: the turn is saved, but a short line without this field comes back status=revise with no facts and no seal; resend only search_as. Example: user 'а он сделал?' -> 'Build сделал 40 пропущенных заданий T95'."
+PARAM_DESC["turn"]["when"] = "Optional time window. {since,until} ISO dates override the word guess. when=\"-\" when the time words are only an example or a quote. SKV_WHEN defaults off, and then this field is ignored."
 PARAM_DESC["turn"]["draft_summary"] = "5-8 words: what you checked, changed or decided, and the result. On the next turn this describes the previous answer and is stored on that event. A long answer without it raises a duty."
 PARAM_DESC.setdefault("memory_search", {})["search_as"] = "Optional, recommended when the user asks a question about the past: up to 3 short statements of how the answer was most likely WRITTEN in memory - statement form, not a question; first person as the speaker said it (\"my kids loved...\", \"I went to...\") and third person with names; in the memory's base_language (turn/step_zero report it; translate the question if the user wrote in another language; keep names); never invent the unknown fact. Searched together with the question (finds answers a question-shaped query misses, esp. cross-language)."
 PARAM_DESC.setdefault("memory_recall_later", {})["search_as"] = "Optional, recommended: the same up to 3 statement forms you passed to turn/memory_search (how the answer was most likely WRITTEN in memory, base_language, keep names, never invent the unknown fact). Used as an extra seed of the deep search."   # 2026-11-02

@@ -1473,6 +1473,16 @@ def _finish(resp, ctx):
     if duty == "vote_nothing":
         closed_now["vote"] = True
     resp["next_step"] = next_step_for(resp, message, closed_duty=closed_now)
+    try:   # GB-33: short / pointer message without search_as -> ask the agent to resend with its reading
+        from app.context_assembler import sa_nudge
+        _nudge = sa_nudge(message, ctx.get("search_as"))
+        if _nudge:
+            _cur = resp.get("next_step") or ""
+            if isinstance(_cur, str):
+                resp["next_step"] = (_nudge + " " + _cur).strip()
+            resp["search_as_needed"] = True
+    except Exception as _e:
+        print("[turn_pack] sa nudge skipped: %s" % type(_e).__name__, flush=True)
     try:
         from app import t89_rules as _t89
         draft_l1 = str(ctx.get("l1_summary") or "").strip()

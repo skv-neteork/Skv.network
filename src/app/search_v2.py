@@ -170,6 +170,50 @@ def sync(conn):
         conn.commit()
 
 
+def _qa_split(raw):
+    m = re.match(r"\s*Q:\s*(.*?)\n\s*A:\s*(.*)$", raw or "", re.S)
+    return (m.group(1), m.group(2)) if m else ((raw or ""), "")
+
+
+def _qa_on(conn):
+    """GB-33 core (SKV_CORE_FTSQA=1): Q / A stems in two columns, bm25 weights 1.5 / 1.0. Table events_fts_qa is
+    created by build_fts_qa() (offline) and kept in step by sync_qa(); remove = DROP TABLE events_fts_qa(_state)."""
+    if (os.environ.get("SKV_CORE_FTSQA") or "").strip().lower() not in ("1", "on", "true", "yes"):
+        return False
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='events_fts_qa'").fetchone():
+            return False
+        sync_qa(conn)
+        return True
+    except Exception:
+        return False
+
+
+def sync_qa(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS events_fts_qa_state (k TEXT PRIMARY KEY, v INTEGER)")
+    row = conn.execute("SELECT v FROM events_fts_qa_state WHERE k='rowid'").fetchone()
+    last = row[0] if row else 0
+    rows = conn.execute("SELECT rowid, event_id, raw_dialogue FROM event_metadata WHERE rowid > ? ORDER BY rowid", (last,)).fetchall()
+    if not rows:
+        return
+    fresh = [r for r in rows if r[1] and not (r[2] or "").startswith("[archived]")]
+    conn.executemany("INSERT INTO events_fts_qa(event_id, q, a) VALUES (?,?,?)",
+                     [(r[1],) + tuple(stem_text(x) for x in _qa_split(r[2])) for r in fresh])
+    conn.execute("INSERT OR REPLACE INTO events_fts_qa_state VALUES ('rowid', ?)", (rows[-1][0],))
+    conn.commit()
+
+
+def build_fts_qa(db_path):
+    """Offline, on a copy first. Adds a NEW table; the old events_fts_stem is untouched."""
+    conn = sqlite3.connect(db_path, timeout=30)
+    try:
+        conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS events_fts_qa USING fts5(event_id UNINDEXED, q, a, tokenize=\"unicode61 tokenchars '_'\")")
+        sync_qa(conn)
+        return conn.execute("SELECT count(*) FROM events_fts_qa").fetchone()[0]
+    finally:
+        conn.close()
+
+
 def fts_ranked(uid, query, limit=30):
     """Return (ranked [(eid, score)], rare: bool). Uses informative stems only."""
     c = cfg()
@@ -200,9 +244,14 @@ def fts_ranked(uid, query, limit=30):
         expr = " OR ".join('"' + x[1].replace('"', '') + '"' for x in use[:12])
         from app import search_line as _ln
         line_sql = _ln.attach_vis(conn)
-        rows = conn.execute("SELECT event_id, bm25(events_fts_stem) FROM events_fts_stem WHERE events_fts_stem MATCH ? "
-                            "AND event_id IN (SELECT event_id FROM event_metadata) %s ORDER BY bm25(events_fts_stem) LIMIT ?" % line_sql,
-                            (expr, limit)).fetchall()
+        if _qa_on(conn):
+            rows = conn.execute("SELECT event_id, bm25(events_fts_qa, 0.0, 1.5, 1.0) FROM events_fts_qa WHERE events_fts_qa MATCH ? "
+                                "AND event_id IN (SELECT event_id FROM event_metadata) %s ORDER BY bm25(events_fts_qa, 0.0, 1.5, 1.0) LIMIT ?" % line_sql,
+                                (expr, limit)).fetchall()
+        else:
+            rows = conn.execute("SELECT event_id, bm25(events_fts_stem) FROM events_fts_stem WHERE events_fts_stem MATCH ? "
+                                "AND event_id IN (SELECT event_id FROM event_metadata) %s ORDER BY bm25(events_fts_stem) LIMIT ?" % line_sql,
+                                (expr, limit)).fetchall()
     except Exception as e:
         print(f"[search_v2] fts failed: {e}", flush=True)
         return [], False
@@ -337,6 +386,10 @@ def cosine_keep(sem, floor=COS_BEFORE_FUSION):
     return kept
 
 
+# GB-33 core: a caller (tier-1 assembler) may set {"w_fts", "w_vec"} for one hybrid() call under SKV_CORE_RRF2.
+WEIGHTS = _cv.ContextVar("skv_core_weights", default=None)
+
+
 def wrrf(vec, words, w_vec, w_words, k=60):
     fused = {}
     for w, lst in ((w_vec, vec), (w_words, words)):
@@ -434,6 +487,9 @@ def hybrid(uid, query, top_k=20, vec_k=None, with_cos=False):
     sem = []
     vk = vec_k or max(c.get("vec_k") or 50, 80, top_k)
     fk = max(c.get("fts_limit") or 30, 80, top_k)
+    rrf2 = (os.environ.get("SKV_CORE_RRF2") or "").strip().lower() in ("1", "on", "true", "yes")
+    if rrf2:   # GB-33 core: pools 40 + 40, words 1.2 / vector 1.0 (latin/digit term boost kept unless SKV_CORE_RRF2_LATIN=0)
+        vk = fk = 40
     try:
         if c.get("chunks"):
             sem, _v = chunk_events(uid, query, k=vk)
@@ -447,7 +503,18 @@ def hybrid(uid, query, top_k=20, vec_k=None, with_cos=False):
     sem = name_filter(uid, sem, query)
     words, rare = fts_ranked(uid, query, limit=fk)
     note_signals(query, raw_sem, words, rare)
-    fused = wrrf(sem, words, c["w_vec"], word_weight(c, rare))
+    if rrf2:
+        cw = WEIGHTS.get() or {}
+        ww = float(cw.get("w_fts") or os.environ.get("SKV_CORE_RRF2_WW") or 1.25)
+        wv = float(cw.get("w_vec") or 1.0)
+        if rare == 2 and not cw:
+            ww = max(ww, float(os.environ.get("SKV_CORE_RRF2_RARE") or 1.6))
+        fused = wrrf(sem[:40], words[:40], wv, ww)
+        both = {e for e, _ in sem[:40]} & {e for e, _ in words[:40]}
+        if both:
+            fused = sorted(((e, s + 0.005 if e in both else s) for e, s in fused), key=lambda x: -x[1])
+    else:
+        fused = wrrf(sem, words, c["w_vec"], word_weight(c, rare))
     if not c.get("chunks"):
         fused = _impute_pending(uid, fused, sem, words, c["w_vec"])
     fused = _ln.take(fused, top_k)

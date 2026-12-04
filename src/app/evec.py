@@ -1,0 +1,110 @@
+"""GB-33 step 1 (flag SKV_EVEC): per-event vectors, brute-force numpy.
+
+The hnsw index of the lazy vectorizer gives one vector to a WINDOW of turns, so an event's
+vector often does not match its own text (mini-brain event: cos 0.59 to itself). Here every
+event gets its own vectors: one for the user line (Q) and up to 3 for the agent answer (A, 450-char
+parts). Query score = max over the event's vectors. Matrix lives in /data/skv/evec/<acct>.npz
+(float16, answer rows scaled by 0.92 at load, ~15k x 384 = ~11 MB for 5k events) and is scanned with one matmul (~3-5 ms).
+Events not in the matrix (newer than the last build) fall back to the hnsw hits.
+"""
+import os, re, threading, time
+import numpy as np
+
+DIR = "/data/skv/evec"
+A_PART, A_MAX = 450, 1350
+_cache = {}
+_lock = threading.Lock()
+
+
+def enabled():
+    return (os.environ.get("SKV_EVEC") or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def path(acct):
+    return os.path.join(DIR, acct + ".npz")
+
+
+def load(acct):
+    p = path(acct)
+    if not os.path.exists(p):
+        return None
+    m = os.path.getmtime(p)
+    with _lock:
+        e = _cache.get(acct)
+        if e and e["m"] == m:
+            return e
+        z = np.load(p, allow_pickle=True)
+        ids = [str(x) for x in z["ids"]]
+        M = z["M"].astype(np.float32)
+        if "kind" in z.files:   # Google ref: S = max(s_q, 0.92 * s_a) -> answer rows scaled once at load
+            aw = float(os.environ.get("SKV_CORE_A_W") or 0.92)
+            M[z["kind"] == 1] *= aw
+        e = {"m": m, "ids": ids, "set": set(ids), "M": M, "own": z["own"].astype(np.int64)}
+        _cache[acct] = e
+        return e
+
+
+def search(acct, vec, k=20):
+    """[(event_id, max cosine)] or None when there is no matrix for this account."""
+    e = load(acct)
+    if e is None or not e["ids"]:
+        return None
+    s = e["M"] @ np.asarray(vec, dtype=np.float32)
+    best = np.full(len(e["ids"]), -1.0, dtype=np.float32)
+    np.maximum.at(best, e["own"], s)
+    k = max(1, min(int(k), len(best)))
+    idx = np.argpartition(-best, k - 1)[:k]
+    idx = idx[np.argsort(-best[idx])]
+    return [(e["ids"][i], float(best[i])) for i in idx]
+
+
+def merge(ev_hits, hnsw_hits, acct, k):
+    """Keep hnsw hits only for events the matrix does not have yet (fresh turns)."""
+    e = _cache.get(acct)
+    have = e["set"] if e else set()
+    out = list(ev_hits or []) + [(i, s) for i, s in (hnsw_hits or []) if i not in have]
+    out.sort(key=lambda x: -x[1])
+    return out[:k]
+
+
+def split(raw):
+    m = re.match(r"\s*Q:\s*(.*?)\n\s*A:\s*(.*)$", raw or "", re.S)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    return (raw or "").strip(), ""
+
+
+def parts(raw):
+    q, a = split(raw)
+    out = [q[:600] or (raw or "")[:600]]
+    a = re.sub(r"\s+", " ", a)
+    for j in range(0, min(len(a), A_MAX), A_PART):
+        p = a[j:j + A_PART].strip()
+        if len(p) >= 20:
+            out.append(p)
+    return out
+
+
+def build(acct, db_path, threads=1, batch=64, pause=0.5, out_path=None):
+    """Full rebuild for one account (read-only DB). Heavy: run alone, capped, off the API process."""
+    import sqlite3
+    from app import semantic as S
+    ro = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True)
+    rows = ro.execute("SELECT event_id, raw_dialogue FROM event_metadata WHERE raw_dialogue IS NOT NULL AND raw_dialogue != '' "
+                      "AND raw_dialogue NOT LIKE '[archived]%' ORDER BY rowid").fetchall()
+    ro.close()
+    texts, own, kind = [], [], []
+    for i, (_e, raw) in enumerate(rows):
+        for j, t in enumerate(parts(raw)):
+            texts.append(t); own.append(i); kind.append(0 if j == 0 else 1)
+    vecs = []
+    for b in range(0, len(texts), batch):
+        vecs.append(S.embed(texts[b:b + batch], threads=threads, batch_size=16))
+        time.sleep(pause)
+    M = np.vstack(vecs).astype(np.float16) if vecs else np.zeros((0, 384), np.float16)
+    dst = out_path or path(acct)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + ".tmp.npz"
+    np.savez(tmp, ids=np.array([r[0] for r in rows], dtype=object), M=M, own=np.array(own, dtype=np.int32), kind=np.array(kind, dtype=np.int8))
+    os.replace(tmp, dst)
+    return {"events": len(rows), "vectors": len(texts)}

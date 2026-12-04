@@ -219,10 +219,29 @@ def rrf(*ranked_lists, k=RRF_K):
     return sorted(fused.items(), key=lambda x: -x[1])
 
 
+import contextvars as _cvq
+# GB-33 core: a caller may supply the query vector (tier-1 short-message window); else embed(query).
+QVEC = _cvq.ContextVar("skv_qvec", default=None)
+
+
+def _core_flag(name):
+    return (os.environ.get(name) or "").strip().lower() in ("1", "on", "true", "yes")
+
+
 def semantic_events(user_id, query, k=20, tag=None):
     tag = tag or active_tag()
-    vec = embed([query], tag)[0]
-    return STORE.search(tag, account_name(user_id), vec, k=k), vec
+    qv = QVEC.get()
+    vec = qv if qv is not None else embed([query], tag)[0]
+    hits = STORE.search(tag, account_name(user_id), vec, k=k)
+    if _core_flag("SKV_CORE_EVEC") and tag == "mml12":   # GB-33 core: per-event Q/A vectors, max-pool, numpy
+        try:
+            from app import evec as _ev
+            ev = _ev.search(account_name(user_id), vec, k=k)
+            if ev is not None:
+                hits = _ev.merge(ev, hits, account_name(user_id), k)
+        except Exception as e:
+            print("[semantic] evec skipped: %s" % type(e).__name__, flush=True)
+    return hits, vec
 
 
 def search_l1(user_id, vec, k=3, tag=None):

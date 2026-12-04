@@ -103,6 +103,7 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
     """One /search, or the active-state slice. Does not invent search_as."""
     from app.secret_scrub import scrub as _scrub
     q = _scrub((query or user_message or "")[:500], sensitive)
+    agent_sa = search_as   # GB-33: the agent's own reading, before the follow-up plan rewrites it
     try:
         from app import turn_context as tc
         from app.search_v2 import _db as _db_path
@@ -168,7 +169,11 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
             ctx = list(plan.get("context") or [])
         if not (q or "").strip() and not search_as:
             return q, []
-        hits = _hits(key, q, search_as, context=ctx)
+        from app import context_assembler as _ca
+        if _ca.mode() == "new":   # GB-33 tier-1 assembler (SKV_ASSEMBLER=new); old = /search path below
+            hits = _ca.turn_hits(user, _scrub((user_message or q or "")[:500], sensitive), agent_sa, recent)
+        else:
+            hits = _hits(key, q, search_as, context=ctx)
         try:
             if not skip_merge:
                 hits, echoes = tc.merge_status_newest(hits, user_message or "", conn, ctx, echoes)
@@ -186,7 +191,7 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
                 if best:
                     extra = tc.neighbours(conn, best, topic)
             hits = tc.rank(list(hits) + layers + extra, topic, echoes, multi, limit=tc.turn_rank_limit(compact))
-            if plan.get("recency_h"):
+            if plan.get("recency_h") and _ca.mode() != "new":
                 hits = tc.rerank_recency(hits, q, plan["recency_h"])
         except Exception as exc:
             print("[rest_turn] context rank skipped: %s" % type(exc).__name__, flush=True)

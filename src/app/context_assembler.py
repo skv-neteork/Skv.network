@@ -290,6 +290,12 @@ def rank(uid, user_message, search_as="", recent_turns=None):
             note_fused(fused, pre=pre, query=msg, search_as=" ".join(x for x in list(forms) if x))
     except Exception:
         pass
+    try:
+        if (os.environ.get("SKV_VOCAB_FALLBACK") or "").strip().lower() in ("1", "on", "true", "yes"):
+            from app.vocab_fallback import augment_fused
+            fused, info = augment_fused(uid, msg, " ".join(x for x in list(forms) if x), fused, info)
+    except Exception:
+        pass
     return fused, info
 
 

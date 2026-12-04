@@ -428,8 +428,32 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
     The date window always comes from the user message. On a short message the
     topic match uses topic_query, which is the query that was actually searched.
     search_as is an extra lexical topic: a hit may match it when the message does not.
+    A fact with stable=True skips seen, recent, and topic filters and is appended
+    after the direct hits, at most two.
     """
-    rows = dedupe_facts(facts)
+    stable_in, plain_in = [], []
+    for f in list(facts or []):
+        if isinstance(f, dict) and f.get("stable"):
+            stable_in.append(f)
+        else:
+            plain_in.append(f)
+    rows = dedupe_facts(plain_in)
+    stable_kept = []
+    seen_stable = set()
+    for f in stable_in:
+        if is_junk_fragment(f.get("fact") or ""):
+            continue
+        ev = str(f.get("ev") or "")
+        if ev and ev in seen_stable:
+            continue
+        if ev:
+            seen_stable.add(ev)
+        item = dict(f)
+        item["stable"] = True
+        item["slot"] = "stable"
+        stable_kept.append(item)
+        if len(stable_kept) >= 2:
+            break
     kept = []
     log = _signal_on()
     for f in rows:
@@ -562,6 +586,22 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
             f.pop("cos", None)
             f.pop("rare", None)
             f.pop("reserve", None)
+    have = set()
+    for f in kept:
+        if isinstance(f, dict) and f.get("ev"):
+            ev = str(f.get("ev"))
+            have.add(ev)
+            have.add(ev.split("::")[-1])
+    for f in stable_kept:
+        ev = str(f.get("ev") or "")
+        tail = ev.split("::")[-1] if ev else ""
+        if ev and (ev in have or (tail and tail in have)):
+            continue
+        kept.append(f)
+        if ev:
+            have.add(ev)
+            if tail:
+                have.add(tail)
     return kept
 
 
@@ -1577,6 +1617,12 @@ def _finish(resp, ctx):
             search_as = (current_plan() or {}).get("search_as") or ""
         except Exception:
             search_as = ""
+    try:
+        if (os.environ.get("SKV_STABLE_FACTS") or "").strip().lower() in ("1", "on", "true", "yes"):
+            from app.stable_facts import attach_facts
+            resp["facts"] = attach_facts(resp.get("facts") or [], message, search_as, user)
+    except Exception:
+        pass
     seen_dropped = []
     facts = select_facts(
         resp.get("facts") or [],

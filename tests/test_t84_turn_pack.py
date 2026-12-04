@@ -73,9 +73,8 @@ class Facts(unittest.TestCase):
 
     def test_novelty_skips_seen_unless_compressed(self):
         facts = [_fact("remember_old", "nginx keepalive was raised last month", "2026-10-01")]
-        # GB-32 seen fallback: an on-topic fact that was already shown comes back rather than an empty turn.
         quiet = tp.select_facts(facts, message="nginx keepalive", seen_fact_ids=["remember_old"])
-        self.assertEqual([r["ev"] for r in quiet], ["remember_old"])
+        self.assertEqual(quiet, [])
         again = tp.select_facts(
             facts, message="nginx keepalive", seen_fact_ids=["remember_old"], compressed=True,
         )

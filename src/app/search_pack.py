@@ -300,45 +300,7 @@ def diversify(hits, query, window=None, gap=3):
         out = lift_cited(uid, out, meta)
     except Exception as e:
         print("[search_pack] cite lift skipped: %s" % type(e).__name__, flush=True)
-    if (os.environ.get("SKV_RECENCY_DEMOTE") or "0").strip().lower() in ("1", "on", "true", "yes"):
-        try:
-            out = demote_recent_restatements(out, meta)
-        except Exception as e:
-            print("[search_pack] recency demote skipped: %s" % type(e).__name__, flush=True)
     return derank_quotes(out)
-
-
-def demote_recent_restatements(hits, meta, hours=72, jac=0.3):
-    """GB-33 (Google advice b): a turn from the last `hours` that restates an older hit (stem Jaccard >= jac)
-    and brings no new exact token (latin / digit) goes just below that older hit, so the older solution or
-    architecture is not buried under retellings of the same problem."""
-    from app.search_v2 import stem, tokens
-    newest = max((str((meta.get(h.get("event_id")) or {}).get("time") or "") for h in hits), default="")
-    if not newest:
-        return hits
-    try:
-        cut = (datetime.strptime(newest[:16], "%Y-%m-%d %H:%M") - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M")
-    except ValueError:
-        return hits
-    info = []
-    for h in hits:
-        m = meta.get(h.get("event_id")) or {}
-        toks = [t for t in tokens((m.get("raw") or "")[:1500]) if len(t) >= 3]
-        info.append({"t": str(m.get("time") or ""), "st": {stem(t) for t in toks},
-                     "ex": {t.lower() for t in toks if re.search(r"[A-Za-z]", t) and re.search(r"\d", t) or "_" in t}})
-    out = list(hits)
-    for i, a in enumerate(info):
-        if not a["t"] or a["t"] < cut or not a["st"]:
-            continue
-        for j, b in enumerate(info):
-            if j == i or not b["t"] or b["t"] >= cut or not b["st"]:
-                continue
-            if len(a["st"] & b["st"]) / float(len(a["st"] | b["st"])) >= jac and not (a["ex"] - b["ex"]):
-                hi, hj = out.index(hits[i]), out.index(hits[j])
-                if hi < hj:
-                    out.insert(hj, out.pop(hi))
-                break
-    return out
 
 
 _CITE = re.compile(r"\b(remember_\d{8,}|grokexp_[0-9a-f]{8,}|profile_[0-9a-f]{10,}|task_skv_[0-9a-f]{8,})\b")

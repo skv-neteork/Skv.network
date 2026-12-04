@@ -51,6 +51,8 @@ FIXTURE = [
 
 # Associative gaps named in the task. Surgeon event ids are the ones Deniz named.
 # The other two pairs have no id in the task file; the copy run fills them.
+# Three pairs are named in the task. The rest stay empty until a copy run
+# fills them. No event id is invented here.
 BASKET_B = [
     {
         "name": "gynecologist->surgeon",
@@ -67,6 +69,9 @@ BASKET_B = [
         "queries": ["лимиты закончились", "limits ran out"],
         "targets": [],
     },
+] + [
+    {"name": "fill-from-copy-%02d" % i, "queries": [], "targets": [], "status": "fill-from-copy"}
+    for i in range(1, 13)
 ]
 
 # Direct questions. Gold ids come from --scores, not from this list.
@@ -167,6 +172,23 @@ def query_noise(rows):
     return out
 
 
+def mode_report(rows):
+    """Hit@5 for the blend descent score and for cosine-to-query only."""
+    out = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        if "blend_top" not in row and "q0_top" not in row:
+            continue
+        targets = row.get("targets") or []
+        out.append({
+            "query": str(row.get("query") or row.get("name") or ""),
+            "hit_blend": hit_at_k(row.get("blend_top"), targets),
+            "hit_q0": hit_at_k(row.get("q0_top"), targets),
+        })
+    return out
+
+
 def summarize(payload):
     """Score a precomputed JSON. No database and no embedding model."""
     payload = payload or {}
@@ -189,6 +211,7 @@ def summarize(payload):
         "Hit@5_Assoc_AB": _mean(b_hits),
         "Noise@5": _mean(noises),
         "queries": query_noise(payload.get("queries")),
+        "modes": mode_report(payload.get("queries")),
         "Trigger_Rate_A": trigger_rate([{"triggered": r.get("a_triggered")} for r in b_rows]),
         "Trigger_Rate_B": trigger_rate([{"triggered": r.get("b_triggered")} for r in b_rows]),
         "Trigger_Rate_direct": trigger_rate(a_rows),
@@ -239,6 +262,10 @@ def print_report(report):
         print("query %s" % (row.get("query") or ""))
         print("Noise@5 with rules %s" % _fmt(row.get("noise_rules")))
         print("Noise@5 raw %s" % _fmt(row.get("noise_raw")))
+    for row in report.get("modes") or []:
+        print("query %s" % (row.get("query") or ""))
+        print("Hit@5 blend %s" % _fmt(row.get("hit_blend")))
+        print("Hit@5 q0 %s" % _fmt(row.get("hit_q0")))
     print("Trigger_Rate A %s" % _fmt(report.get("Trigger_Rate_A")))
     print("Trigger_Rate B %s" % _fmt(report.get("Trigger_Rate_B")))
     print("Trigger_Rate direct %s" % _fmt(report.get("Trigger_Rate_direct")))

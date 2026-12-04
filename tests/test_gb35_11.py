@@ -74,7 +74,9 @@ class TestItem11(unittest.TestCase):
         self.assertIn("augment_fused", rank)
         self.assertIn("SKV_STABLE_FACTS", pack)
         self.assertIn("attach_facts", pack)
-        self.assertNotIn("SKV_PARABOLA", rank)
+        self.assertIn("SKV_PARABOLA", rank)
+        from app import parabola as PB
+        self.assertFalse(PB.enabled())
 
     def test_load_rows_and_no_new_table(self):
         conn = sqlite3.connect(":memory:")
@@ -332,6 +334,66 @@ class TestItem11(unittest.TestCase):
         self.assertGreater(meta["added"][0]["sim_q0"], meta["added"][1]["sim_q0"])
         self.assertEqual(placed[0]["ev"], "top")
 
+    def test_level1_parabola(self):
+        from app import parabola as PB
+        q0 = np.array([1.0, 0.0], dtype=np.float32)
+        same = np.array([1.0, 0.0], dtype=np.float32)
+        side = np.array([0.0, 1.0], dtype=np.float32)
+        q1 = PB.rocchio_q1(q0, [same, side], min_sim=0.9, k=5)
+        self.assertIsNotNone(q1)
+        self.assertAlmostEqual(float(np.dot(q1, q0)), 1.0, places=5)
+        self.assertIsNone(PB.rocchio_q1(q0, [side], min_sim=0.9))
+        both = PB.rocchio_q1(q0, [same, side], alpha=0.55, beta=0.45, min_sim=0.0, k=5)
+        expect = np.array([0.775, 0.225], dtype=np.float32)
+        expect = expect / np.linalg.norm(expect)
+        self.assertTrue(np.allclose(both, expect, atol=1e-5))
+
+        self.assertFalse(PB.gate_open(0.9, 0))
+        self.assertFalse(PB.gate_open(0.2, 5))
+        self.assertTrue(PB.gate_open(0.2, 1))
+        self.assertAlmostEqual(PB.descent_score(0.8, 0.4, 1.0), 0.72, places=5)
+        self.assertEqual(PB.stop_reason(q0, q0, 10, 100, max_density=0.03), "density")
+        self.assertEqual(PB.stop_reason(q0, side, 1, 1000, min_q1=0.70), "q1_far")
+
+        direct = [{"ev": "top", "score": 0.2}, {"ev": "second", "score": 0.1}]
+        close = np.array([0.8, 0.6], dtype=np.float32)
+        weak = np.array([0.5, 0.0], dtype=np.float32)
+        # 2d q1 from docs that stay near q0 so the stop does not fire.
+        placed, meta = PB.apply_level1(
+            direct, q0, [same],
+            [
+                {"ev": "near", "vec": close, "fts": 0.0, "kind": "event", "text": "ordinary note"},
+                {"ev": "clinic", "vec": close, "fts": 0.0, "kind": "event", "text": "врач?"},
+                {"ev": "person", "vec": close, "fts": 0.0, "kind": "profile", "text": "врач?"},
+                {"ev": "low", "vec": side, "fts": 1.0, "kind": "event", "text": "other"},
+            ],
+            n_events=1000, rare_fts=0, top1_cos=0.2, mode="blend", min_q0=0.40, min_q1=0.70,
+        )
+        self.assertEqual(placed[0]["ev"], "top")
+        self.assertTrue(meta["triggered"])
+        self.assertLessEqual(len(meta["added"]), 2)
+        self.assertNotIn("low", [h["ev"] for h in meta["added"]])
+        self.assertEqual(meta["added"][0]["via"]["level"], 1)
+        self.assertEqual(meta["added"][0]["via"]["source_ids"][0], "top")
+        # Same cosine, profile fact stays ahead of the clinical question.
+        self.assertLess(
+            meta["modes"]["blend"].index("person"),
+            meta["modes"]["blend"].index("clinic"),
+        )
+        stopped, meta = PB.apply_level1(
+            direct, q0, [same],
+            [{"ev": "x", "vec": close}],
+            n_events=10, rare_fts=0, top1_cos=0.2,
+        )
+        self.assertEqual(meta["stop"], "density")
+        self.assertEqual([h["ev"] for h in stopped], ["top", "second"])
+        closed, meta = PB.apply_level1(
+            direct, q0, [same], [{"ev": "x", "vec": close}],
+            n_events=1000, rare_fts=0, top1_cos=0.9,
+        )
+        self.assertFalse(meta["triggered"])
+        self.assertEqual(closed[0]["ev"], "top")
+
     def test_fts_on_temp_db(self):
         conn = sqlite3.connect(":memory:")
         conn.execute("CREATE VIRTUAL TABLE events_fts_stem USING fts5(event_id UNINDEXED, body)")
@@ -350,12 +412,16 @@ class TestItem11(unittest.TestCase):
         self.assertTrue(all(len(t) < 200 for t in ev.FIXTURE))
         self.assertGreaterEqual(len(ev.BASKET_A), 30)
         names = [row["name"] for row in ev.BASKET_B]
-        self.assertEqual(names, [
+        self.assertGreaterEqual(len(ev.BASKET_B), 15)
+        self.assertLessEqual(len(ev.BASKET_B), 20)
+        self.assertEqual(names[:3], [
             "gynecologist->surgeon",
             "tire-fitting->seasonal-change",
             "limits-ran-out->grok-build",
         ])
         self.assertIn("remember_1795817013319297098", ev.BASKET_B[0]["targets"])
+        for row in ev.BASKET_B[1:]:
+            self.assertEqual(row["targets"], [])
         report = ev.summarize({
             "events": 3,
             "dialogue": 2,
@@ -376,6 +442,7 @@ class TestItem11(unittest.TestCase):
             "t95": {"baseline": {"hit": 0.2, "mrr": 0.1}, "new": {"hit": 0.1, "mrr": 0.1}},
         })
         self.assertEqual(len(report["queries"]), 0)
+        self.assertEqual(report["modes"], [])
         pair = ev.query_noise([{
             "query": "гинеколог",
             "top_rules": ["ok", "ok", "bad", "ok", "ok"],

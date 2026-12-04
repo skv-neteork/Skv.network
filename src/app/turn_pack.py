@@ -734,8 +734,8 @@ def _is_raw_summary(duty):
 
 
 def _hoist_raw_summary(resp):
-    """Move one raw summary_due object out of duties when the field is absent."""
-    if not isinstance(resp, dict) or resp.get("summary_due"):
+    """One summary_due field. A raw object in duties is the same ask, even if shrunk."""
+    if not isinstance(resp, dict):
         return
     found = None
     rest = []
@@ -745,9 +745,11 @@ def _hoist_raw_summary(resp):
                 found = d
             continue
         rest.append(d)
-    if found is not None:
+    if found is None:
+        return
+    if not resp.get("summary_due"):
         resp["summary_due"] = found
-        resp["duties"] = rest
+    resp["duties"] = rest
 
 
 _CLOSE_HEAD = re.compile(

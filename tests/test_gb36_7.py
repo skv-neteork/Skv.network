@@ -98,6 +98,36 @@ class TestGb36DutyRulesOnce(unittest.TestCase):
         self.assertIn("duty_rules", ids)
         self.assertIn("pd_second", ids)
 
+    def test_shrunk_summary_object_drops_when_field_is_set(self):
+        full_ids = "e1," + ("x" * 400)
+        resp = _finish({
+            "verdict": "pass",
+            "facts": [],
+            "summary_due": {
+                "l1": ASK, "l1_pending": 31,
+                "l1_source_event_ids": full_ids, "l2": "L2 line",
+            },
+            "duties": [
+                {"id": "gap_check", "do": "gap"},
+                {
+                    "l1": ASK, "l1_pending": 31,
+                    "l1_source_event_ids": full_ids[:80] + "…(trimmed)",
+                    "l2": "L2 line",
+                },
+                {"id": "duty_rules", "severity": "critical", "rules": [RULE]},
+            ],
+        })
+        self.assertEqual(_count(resp, "marker C6"), 1)
+        self.assertEqual(_count(resp, "same turn C6"), 1)
+        self.assertEqual(resp["summary_due"]["l1_source_event_ids"], full_ids)
+        self.assertFalse(any(
+            isinstance(d, dict) and not d.get("id") and "l1" in d
+            for d in resp["duties"]
+        ))
+        ids = [d.get("id") for d in resp["duties"] if isinstance(d, dict)]
+        self.assertIn("gap_check", ids)
+        self.assertIn("duty_rules", ids)
+
 
 if __name__ == "__main__":
     unittest.main()

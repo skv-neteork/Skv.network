@@ -317,6 +317,30 @@ def _is_critical_fact(fact):
     return layer == "critical" or text.lower().startswith("[critical]") or text.startswith("CRITICAL:")
 
 
+def _signal_on():
+    return (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def _signal_drop(ev, reason, on):
+    if not on or not ev:
+        return
+    try:
+        from app.signal_log import note_drop
+        note_drop(ev, reason)
+    except Exception:
+        return
+
+
+def _signal_removed(before, after, reason, on):
+    if not on:
+        return
+    try:
+        from app.signal_log import note_removed
+        note_removed(before, after, reason)
+    except Exception:
+        return
+
+
 def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compressed=False, compressed_at="", today=None, window_cap=_WINDOW_CAP, topic_query="", search_as="", seen_out=None):
     """Dedupe, drop junk, apply the session cutoff and the novelty filter.
 
@@ -331,6 +355,7 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
     """
     rows = dedupe_facts(facts)
     kept = []
+    log = _signal_on()
     for f in rows:
         if is_junk_fragment(f.get("fact") or ""):
             continue
@@ -340,7 +365,14 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
     recent = {str(x).split("::")[-1] for x in (recent_ids or []) if x}
     recent |= {str(x) for x in (recent_ids or []) if x}
     if not compressed and not (compressed_at or "").strip():
-        kept = [f for f in kept if str(f.get("ev") or "") not in recent and str(f.get("ev") or "").split("::")[-1] not in recent]
+        nxt = []
+        for f in kept:
+            ev = str(f.get("ev") or "")
+            if ev in recent or ev.split("::")[-1] in recent:
+                _signal_drop(ev, "recent", log)
+            else:
+                nxt.append(f)
+        kept = nxt
     if (compressed_at or "").strip():
         stamp = str(compressed_at).strip()
         def _after(f):
@@ -351,7 +383,14 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
         seen = {str(x).split("::")[-1] for x in (seen_fact_ids or []) if x}
         seen |= {str(x) for x in (seen_fact_ids or []) if x}
         was = kept
-        kept = [f for f in kept if str(f.get("ev") or "") not in seen and str(f.get("ev") or "").split("::")[-1] not in seen]
+        nxt = []
+        for f in was:
+            ev = str(f.get("ev") or "")
+            if ev in seen or ev.split("::")[-1] in seen:
+                _signal_drop(ev, "seen", log)
+            else:
+                nxt.append(f)
+        kept = nxt
         if seen_out is not None:
             ids = {id(f) for f in kept}
             seen_out.extend(str(f.get("ev") or "") for f in was if id(f) not in ids and not f.get("reserve") and f.get("ev"))
@@ -395,26 +434,50 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
                         outside.append(f)
                     else:
                         soft.append(f)
+                else:
+                    _signal_drop(f.get("ev"), "off_topic", log)
                 continue
             if window and _in_window(f, window):
                 inside.append(f)
             else:
                 outside.append(f)
+        for f in inside[window_cap:]:
+            _signal_drop(f.get("ev"), "budget", log)
         kept = inside[:window_cap] + outside
     elif window:
-        kept = [f for f in kept if _keep(f) or f.get("pack_soft")][:window_cap]
+        nxt = []
+        for f in kept:
+            if _keep(f) or f.get("pack_soft"):
+                nxt.append(f)
+            else:
+                _signal_drop(f.get("ev"), "off_topic", log)
+        for f in nxt[window_cap:]:
+            _signal_drop(f.get("ev"), "budget", log)
+        kept = nxt[:window_cap]
     if any(isinstance(f, dict) and f.get("reserve") for f in list(kept) + soft):
         # Reserve rows only stand in for facts the novelty or topic filter removed: same count, same budget.
+        before_cap = list(kept)
         kept = _cap_normal(kept)
+        if log:
+            kept_ids = {id(f) for f in kept}
+            for f in before_cap:
+                if id(f) not in kept_ids:
+                    _signal_drop(f.get("ev"), "budget", log)
         soft = [f for f in soft if not f.get("reserve")] + [f for f in soft if f.get("reserve")]
     if soft and len(kept) < SOFT_FILL:
-        for f in soft[:SOFT_FILL - len(kept)]:
+        take = soft[:SOFT_FILL - len(kept)]
+        left = soft[len(take):]
+        for f in take:
             try:
                 f["score"] = round(float(f.get("score") or 0) * SOFT_FACTOR, 6)
             except (TypeError, ValueError):
                 f["score"] = 0.0
             f["off_topic"] = True
             kept.append(f)
+    else:
+        left = soft
+    for f in left:
+        _signal_drop(f.get("ev"), "off_topic", log)
     for f in kept:
         if isinstance(f, dict):
             f.pop("pack2400", None)
@@ -1670,7 +1733,9 @@ def _finish(resp, ctx):
                 resp["facts"] = _d17.fit_skip_facts(fake, None, [])
                 resp["guardrails"] = _d17.GUARD_LINE
             else:
+                _before_diet = list(resp.get("facts") or [])
                 resp["facts"] = _d17.fit_skip_facts(resp.get("facts"), resp.get("board"), resp.get("duties"))
+                _signal_removed(_before_diet, resp.get("facts"), "diet", _signal_on())
         except Exception:
             pass
     if ctx.get("search_skipped"):
@@ -1682,12 +1747,14 @@ def _finish(resp, ctx):
                 from app import turn_diet17 as _d17
             except ImportError:
                 import turn_diet17 as _d17
+            _before_quota = list(resp.get("facts") or [])
             _d17.apply_quotas(
                 resp,
                 long_delta=bool(ctx.get("long_delta")),
                 message=ctx.get("diet_message") or message,
                 tier=ctx.get("token_tier") or "",
             )
+            _signal_removed(_before_quota, resp.get("facts"), "diet", _signal_on())
         except Exception:
             pass
     try:
@@ -1707,6 +1774,12 @@ def _finish(resp, ctx):
     try:
         from app.t89_rules import pin_last as _pin
         _pin(resp, "next_step")
+    except Exception:
+        pass
+    try:
+        if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
+            from app.signal_log import flush as _sig_flush
+            _sig_flush()
     except Exception:
         pass
     return resp

@@ -503,6 +503,12 @@ def hybrid(uid, query, top_k=20, vec_k=None, with_cos=False):
     sem = name_filter(uid, sem, query)
     words, rare = fts_ranked(uid, query, limit=fk)
     note_signals(query, raw_sem, words, rare)
+    try:
+        if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
+            from app.signal_log import note_retrieval
+            note_retrieval(sem, words)
+    except Exception:
+        pass
     if rrf2:
         cw = WEIGHTS.get() or {}
         ww = float(cw.get("w_fts") or os.environ.get("SKV_CORE_RRF2_WW") or 1.25)

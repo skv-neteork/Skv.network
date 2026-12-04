@@ -278,9 +278,16 @@ def rank(uid, user_message, search_as="", recent_turns=None):
         lists = link_rrf_list(lists)
     except Exception:
         pass
-    fused = rrf(lists)
+    pre = rrf(lists)
+    fused = pre
     try:
         fused = task_weight_fused(uid, " ".join(x for x in [msg] + list(forms) if x), fused)
+    except Exception:
+        fused = pre
+    try:
+        if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
+            from app.signal_log import note_fused
+            note_fused(fused, pre=pre, query=msg, search_as=" ".join(x for x in list(forms) if x))
     except Exception:
         pass
     return fused, info

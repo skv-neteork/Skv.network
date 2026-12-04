@@ -612,6 +612,12 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
     """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn)."""
     _TOPIC_Q.set("")
     try:
+        if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
+            from app.signal_log import begin as _sig_begin
+            _sig_begin(query or user_message or "", search_as, msg_ref, tier="1")
+    except Exception:
+        pass
+    try:
         from app import turn_context as _tc_plan
         _tc_plan.set_plan({})
         _tc_plan.set_agent(agent_token)
@@ -636,18 +642,26 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
     except Exception:
         pass
     def _out(res):
-        if isinstance(res, dict):
-            gu = res.pop("_gap_user", "") or ""
-            if gu:
-                _apply_seal_gaps(res, gu, agent_token, source, draft, answer, recap, msg_ref, duty, duty_reason)
-        res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "")
-        if isinstance(res, dict):
+        try:
+            if isinstance(res, dict):
+                gu = res.pop("_gap_user", "") or ""
+                if gu:
+                    _apply_seal_gaps(res, gu, agent_token, source, draft, answer, recap, msg_ref, duty, duty_reason)
+            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "")
+            if isinstance(res, dict):
+                try:
+                    from app import turn_context as _tc_plan
+                    _tc_plan.attach_gloss(res, _tc_plan.current_plan(), agent_token)
+                except Exception:
+                    pass
+            return res
+        finally:
             try:
-                from app import turn_context as _tc_plan
-                _tc_plan.attach_gloss(res, _tc_plan.current_plan(), agent_token)
+                if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
+                    from app.signal_log import flush as _sig_flush
+                    _sig_flush()
             except Exception:
                 pass
-        return res
     if isinstance(recap, str) and not recap.strip():
         recap = None
     if not msg_ref and not recap:

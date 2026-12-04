@@ -4,6 +4,19 @@ import contextvars
 import re, json, time, hmac, hashlib, sqlite3, os
 
 _TOPIC_Q = contextvars.ContextVar("skv_turn_topic_q", default="")
+# Ids saved as recap on this turn. turn_pack reads them so L1 does not require them.
+RECAP_EVENT_IDS = contextvars.ContextVar("skv_recap_event_ids", default=None)
+
+
+def current_recap_event_ids():
+    """Recap event ids for the turn that is running. Empty when unset. Never raises."""
+    try:
+        v = RECAP_EVENT_IDS.get()
+        if not v:
+            return []
+        return [str(x) for x in v if str(x).strip()]
+    except Exception:
+        return []
 import httpx
 
 BASE = "http://127.0.0.1:8000/api/v7"
@@ -646,32 +659,47 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
             rc = _tw.save_recaps(_req, key, k, recap, session_id, sensitive, _sc)
         except Exception as exc:
             rc = {"recap_error": "recap not saved: %s" % type(exc).__name__}
-    res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref)
-    if not isinstance(res, dict):
-        return res
+    _recap_tok = None
     try:
-        ref = _tw.span(msg_ref)
-        saved_now = bool(res.get("saved")) and res.get("mode") != "context"
+        _rids = []
+        if isinstance(rc, dict):
+            _rids = [str(x) for x in (rc.get("recap_event_ids") or []) if str(x).strip()]
+        _recap_tok = RECAP_EVENT_IDS.set(_rids)
+    except Exception:
+        _recap_tok = None
+    try:
+        res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref)
+        if not isinstance(res, dict):
+            return res
         try:
-            from app.turn_pack import system_skip_refs as _skip
-            _tw.cover(k, _skip(recap))
-        except Exception:
-            pass
-        missing = _tw.check(k, ref, saved_now)
-        if missing:
-            res["duties"] = [_tw.duty(missing)] + list(res.get("duties") or [])
-            if user:
-                try:
-                    from app import const_bind as _CB
-                    if _CB.enabled():
-                        _CB.bump(user, "missed_turns")
-                except Exception:
-                    pass
-        if rc:
-            res.update(rc)
-    except Exception as exc:
-        print("[rest_turn] turn-watch skipped: %s" % type(exc).__name__, flush=True)
-    return _out(res)
+            ref = _tw.span(msg_ref)
+            saved_now = bool(res.get("saved")) and res.get("mode") != "context"
+            try:
+                from app.turn_pack import system_skip_refs as _skip
+                _tw.cover(k, _skip(recap))
+            except Exception:
+                pass
+            missing = _tw.check(k, ref, saved_now)
+            if missing:
+                res["duties"] = [_tw.duty(missing)] + list(res.get("duties") or [])
+                if user:
+                    try:
+                        from app import const_bind as _CB
+                        if _CB.enabled():
+                            _CB.bump(user, "missed_turns")
+                    except Exception:
+                        pass
+            if rc:
+                res.update(rc)
+        except Exception as exc:
+            print("[rest_turn] turn-watch skipped: %s" % type(exc).__name__, flush=True)
+        return _out(res)
+    finally:
+        if _recap_tok is not None:
+            try:
+                RECAP_EVENT_IDS.reset(_recap_tok)
+            except Exception:
+                pass
 
 
 def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref=""):

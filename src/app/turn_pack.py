@@ -1091,6 +1091,94 @@ def _parse_ids(raw):
     return [x.strip() for x in re.split(r"[,|\s]+", s) if x.strip()]
 
 
+def _norm_eid(x):
+    s = str(x or "").strip()
+    return s.split("::")[-1] if s else ""
+
+
+def covered_with_recap(param_ids, recap_ids):
+    """Union of ids the agent passed and this turn's recap ids.
+
+    'user::ev' and bare 'ev' are the same id. Never raises.
+    """
+    try:
+        out, seen = [], set()
+        for raw in list(param_ids or []) + list(recap_ids or []):
+            n = _norm_eid(raw)
+            if n and n not in seen:
+                seen.add(n)
+                out.append(n)
+        return out
+    except Exception:
+        try:
+            return [str(x) for x in (param_ids or []) if str(x).strip()]
+        except Exception:
+            return []
+
+
+def l1_ids_without_recap(raw, recap_ids):
+    """Drop current-turn recap ids from an L1 source list. Never raises.
+
+    A string stays a comma string. A list stays a list of bare ids.
+    """
+    try:
+        ban = {_norm_eid(x) for x in (recap_ids or []) if _norm_eid(x)}
+        kept = []
+        for x in _parse_ids(raw):
+            n = _norm_eid(x)
+            if n and n not in ban:
+                kept.append(n)
+        if isinstance(raw, (list, tuple)):
+            return kept
+        return ",".join(kept)
+    except Exception:
+        return raw if raw is not None else ""
+
+
+def _recap_ids_now(resp=None):
+    """This turn's recap event ids: contextvar first, then the response field."""
+    ids = []
+    try:
+        from app.rest_turn import current_recap_event_ids
+        ids.extend(current_recap_event_ids() or [])
+    except Exception:
+        pass
+    try:
+        if isinstance(resp, dict) and resp.get("recap_event_ids"):
+            ids.extend(_parse_ids(resp.get("recap_event_ids")))
+    except Exception:
+        pass
+    return covered_with_recap([], ids)
+
+
+def _exclude_current_recap(resp):
+    """Remove this turn's recap ids from L1 required source lists. Never raises."""
+    try:
+        recap = _recap_ids_now(resp)
+        if not recap or not isinstance(resp, dict):
+            return recap
+        due = resp.get("summary_due")
+        if isinstance(due, dict) and due.get("l1_source_event_ids"):
+            due = dict(due)
+            due["l1_source_event_ids"] = l1_ids_without_recap(due.get("l1_source_event_ids"), recap)
+            resp["summary_due"] = due
+        duties = resp.get("duties")
+        if isinstance(duties, list):
+            changed = False
+            new_d = []
+            for d in duties:
+                if isinstance(d, dict) and d.get("id") == "l1_overdue" and d.get("source_event_ids"):
+                    d = dict(d)
+                    d["source_event_ids"] = l1_ids_without_recap(d.get("source_event_ids"), recap)
+                    changed = True
+                new_d.append(d)
+            if changed:
+                resp["duties"] = new_d
+        return recap
+    except Exception:
+        return []
+
+
 def _gate(resp, key, stored, force):
     val = resp.get(key)
     if val in (None, "", [], {}):
@@ -1443,6 +1531,10 @@ def _finish(resp, ctx):
         resp["summary_due"] = sd
     elif "summary_due" in resp and not resp.get("summary_due"):
         resp.pop("summary_due", None)
+    try:
+        _exclude_current_recap(resp)
+    except Exception:
+        pass
     force_echo = first or compressed or bool(compressed_at)
     st["dig_h"] = _gate(resp, "profile_digest", st.get("dig_h"), force_echo)
     st["lang_h"] = _gate(resp, "search_language_rule", st.get("lang_h"), force_echo)
@@ -1499,11 +1591,13 @@ def _finish(resp, ctx):
             material = "\n".join(str(f.get("fact") or "") for f in facts if isinstance(f, dict))
             mark_ids = [f.get("ev") for f in facts if isinstance(f, dict)]
             param_ids = _parse_ids(ctx.get("source_event_ids"))
+            recap_ids = _recap_ids_now(resp)
+            covered = covered_with_recap(param_ids, recap_ids)
             if isinstance(due, dict) and due.get("l1_source_event_ids"):
-                ids = due.get("l1_source_event_ids") or ""
+                ids = l1_ids_without_recap(due.get("l1_source_event_ids") or "", recap_ids)
                 id_where = "summary_due.l1_source_event_ids"
             elif isinstance(overdue, dict) and overdue.get("source_event_ids"):
-                ids = overdue.get("source_event_ids") or ""
+                ids = l1_ids_without_recap(overdue.get("source_event_ids") or "", recap_ids)
                 id_where = "summary_build.source_event_ids"
             else:
                 ids = param_ids
@@ -1514,7 +1608,7 @@ def _finish(resp, ctx):
             if raw_marks:
                 material = (material + "\n" + raw_marks).strip()
             draft = draft_l2 if level == 2 else draft_l1
-            built = _t89.summary_build(level, draft or "", id_list, material, covered_ids=param_ids)
+            built = _t89.summary_build(level, draft or "", id_list, material, covered_ids=covered)
             if id_where == "summary_due.l1_source_event_ids":
                 built["source_event_ids"] = "see summary_due.l1_source_event_ids"
                 built["ready_call"] = _t89.summary_ready_call(level, "ids", where=id_where)

@@ -296,72 +296,7 @@ def diversify(hits, query, window=None, gap=3):
         out.append(h)
         if len(out) >= 20:
             break
-    try:
-        out = lift_cited(uid, out, meta)
-    except Exception as e:
-        print("[search_pack] cite lift skipped: %s" % type(e).__name__, flush=True)
     return derank_quotes(out)
-
-
-_CITE = re.compile(r"\b(remember_\d{8,}|grokexp_[0-9a-f]{8,}|profile_[0-9a-f]{10,}|task_skv_[0-9a-f]{8,})\b")
-
-
-def lift_cited(uid, hits, meta, top=8, cap=2):
-    """GB-31: a retelling that cites an older event ([ev:X]) puts X right above itself.
-
-    The recap usually shares more words with the question than the original does, so it
-    outranks it and the original falls out of the top 5. X is moved up when it is already in
-    the list, or pulled in when it is not. At most `cap` originals, only from the first `top` hits.
-    """
-    if not uid or not hits:
-        return hits
-    out = list(hits)
-    have = {str(h.get("event_id") or ""): i for i, h in enumerate(out)}
-    moved = 0
-    i = 0
-    while i < min(top, len(out)) and moved < cap:
-        h = out[i]
-        eid = str(h.get("event_id") or "")
-        m = meta.get(eid) or {}
-        ts = str(m.get("time") or "")
-        cited = []
-        for cid in _CITE.findall(m.get("raw") or ""):
-            full = uid + "::" + cid
-            if full != eid and full not in cited:
-                cited.append(full)
-        for full in cited[:2]:
-            j = have.get(full)
-            if j is not None and j < i:
-                continue
-            if j is None:
-                extra = _rowid_map(uid, [full]).get(full)
-                if not extra or not _ln.visible(full):
-                    continue
-                if ts and extra.get("time") and str(extra["time"]) >= ts:
-                    continue
-                row = {"event_id": full, "score": h.get("score"), "source": "cited",
-                       "metadata": {"time_str": extra.get("time")}, "summary": (extra.get("raw") or "")[:400],
-                       "_rowid": extra.get("rowid") or 0, "_day": str(extra.get("time") or "")[:10], "cited_by": eid}
-                meta[full] = extra
-            else:
-                if ts and str((meta.get(full) or {}).get("time") or "") >= ts:
-                    continue
-                row = dict(out.pop(j))
-                row["cited_by"] = eid
-            try:   # the turn re-sorts by score: the original sits just above its retelling there too
-                cs = float(h.get("score") or 0)
-                if cs and float(row.get("score") or 0) <= cs:
-                    row["score"] = round(cs * 1.001, 6)
-            except (TypeError, ValueError):
-                pass
-            out.insert(i, row)
-            have = {str(x.get("event_id") or ""): k for k, x in enumerate(out)}
-            moved += 1
-            i += 1
-            if moved >= cap:
-                break
-        i += 1
-    return out[:20]
 
 
 def _cover(conn, rowid):

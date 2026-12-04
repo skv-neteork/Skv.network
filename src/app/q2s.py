@@ -26,10 +26,7 @@ CFG = "/data/skv/search_config.json"
 DEF = {"q2s": False, "q2s_rules": True, "q2s_llm": False, "q2s_model": "google/gemini-2.5-flash-lite", "q2s_timeout_s": 1.5,
        "q2s_w_raw": 1.0, "q2s_w_raw_agent": 0.3, "q2s_w_rules": 1.0, "q2s_w_agent": 1.0, "q2s_w_llm": 0.8, "q2s_w_context": 0.25,
        "q2s_fuse_agent": "max", "q2s_fuse_rules": "sum",
-       "q2s_pron": False, "q2s_forms_nf": None,
-       # GB-31 cross-language expansion: one cheap-model call (cached) gives the query in the other language
-       # (RU<->EN) and a synonym form. Fused as one extra list (max over the forms). env SKV_Q2S_XL=0 turns it off.
-       "q2s_xl": True, "q2s_xl_model": "google/gemini-2.5-flash-lite", "q2s_xl_timeout_s": 1.2, "q2s_w_xl": 0.6}
+       "q2s_pron": False, "q2s_forms_nf": None}
 CACHE = "/data/skv/metadata_store/q2s_cache.db"
 _cfg_cache = {"m": None, "v": dict(DEF)}
 STATS = {"agent": 0, "rules": 0, "llm": 0, "context": 0, "skip": 0, "err": 0}
@@ -220,82 +217,6 @@ def llm_forms(query):
         return []
 
 
-# ---------------- GB-31: cross-language expansion ----------------
-_XL_SYS = ("You expand a memory-search query for retrieval in a mixed Russian/English memory. Do NOT answer it and do not add facts.\n"
-           "Return only a JSON array of 2 short strings, each under 12 words:\n"
-           "1) the query translated to {target}; keep names, ids, numbers and technical terms as they are;\n"
-           "2) the query in its own language, with common synonyms for its key words.")
-_XL_POOL = None
-
-
-def xl_enabled():
-    if (os.environ.get("SKV_Q2S_XL") or "").strip().lower() in ("0", "off", "false", "no"):
-        return False
-    return bool(cfg().get("q2s_xl"))
-
-
-def _xl_key(model, q):
-    return hashlib.sha256(("xl1|%s|%s" % (model, q.lower())).encode()).hexdigest()[:24]
-
-
-def xl_forms(query):
-    """[translation, synonyms] for query, cached in q2s_cache. [] on timeout or error (not cached)."""
-    q = re.sub(r"\s+", " ", (query or "").strip())[:300]
-    if len(q) < 3 or not re.search(r"[A-Za-zА-Яа-яЁё]{3}", q):
-        return []
-    v = cfg()
-    model = v.get("q2s_xl_model") or v["q2s_model"]
-    h = _xl_key(model, q)
-    try:
-        c = _cache()
-        row = c.execute("SELECT forms FROM q2s_cache WHERE h=?", (h,)).fetchone()
-        c.close()
-        if row:
-            return json.loads(row[0])
-    except Exception:
-        pass
-    cyr = len(re.findall(r"[А-Яа-яЁё]", q)); lat = len(re.findall(r"[A-Za-z]", q))
-    target = "English" if cyr >= lat else "Russian"
-    try:
-        from app import consult_pool as _P
-        from app.security import polza_post
-        body = {"model": model, "max_tokens": 120, "temperature": 0,
-                "messages": [{"role": "system", "content": _XL_SYS.format(target=target)}, {"role": "user", "content": q}]}
-        r = _P._post(polza_post, body, float(v.get("q2s_xl_timeout_s") or 1.2))
-        txt = r.json()["choices"][0]["message"].get("content") or ""
-        m = re.search(r"\[.*\]", txt, re.S)
-        arr = sanitize(json.loads(m.group(0)) if m else [], q)[:2]
-        c = _cache(); c.execute("INSERT OR REPLACE INTO q2s_cache VALUES (?,?,?)", (h, json.dumps(arr, ensure_ascii=False), time.time())); c.commit(); c.close()
-        STATS["xl"] = STATS.get("xl", 0) + 1
-        return arr
-    except Exception as e:
-        print("[q2s] xl skipped: %s" % type(e).__name__, flush=True)
-        return []
-
-
-def _xl_submit(query):
-    """Start the expansion next to the raw search; None when off."""
-    global _XL_POOL
-    if not xl_enabled() or not (query or "").strip():
-        return None
-    try:
-        if _XL_POOL is None:
-            from concurrent.futures import ThreadPoolExecutor
-            _XL_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="q2s_xl")
-        return _XL_POOL.submit(xl_forms, query)
-    except Exception:
-        return None
-
-
-def _xl_collect(fut, timeout):
-    if fut is None:
-        return []
-    try:
-        return list(fut.result(timeout=timeout) or [])
-    except Exception:
-        return []
-
-
 # ---------------- search ----------------
 def _fuse(lists, top_k, k=60, mode="sum"):
     """Weighted RRF. lists = [(weight, [(eid, score)], family)] or a 4th item, that list's RRF k.
@@ -468,8 +389,7 @@ def search(uid, query, top_k=20, search_as=None, context=None):
     v = cfg()
     lines = _context_lines(context)
     kind, fs = plan(query, search_as)
-    xl_fut = _xl_submit(query)
-    if not kind and not lines and xl_fut is None:
+    if not kind and not lines:
         STATS["skip"] += 1
         return None
     pool = max(60, top_k)
@@ -477,16 +397,7 @@ def search(uid, query, top_k=20, search_as=None, context=None):
     raw = []
     if q:
         raw, _ = _v2.hybrid(uid, q, top_k=pool)
-    xl = _xl_collect(xl_fut, float(v.get("q2s_xl_timeout_s") or 1.2) + 0.3)
-    if not kind and not lines and not xl:
-        STATS["skip"] += 1
-        return None
-    if not kind and xl and not lines:
-        kind, fs = "xl", []
-    if kind == "xl":
-        lists = [(v.get("q2s_w_raw", 1.0), raw, "raw")]
-        mode = "sum"
-    elif kind:
+    if kind:
         w_raw = v["q2s_w_raw_agent"] if kind == "agent" else v["q2s_w_raw"]
         w_f = {"agent": v["q2s_w_agent"], "rules": v["q2s_w_rules"], "llm": v["q2s_w_llm"]}[kind]
         lists = [(w_raw, raw, "raw")]
@@ -507,15 +418,6 @@ def search(uid, query, top_k=20, search_as=None, context=None):
         lists = [(v.get("q2s_w_raw", 1.0), raw, "raw")]
         mode = "sum"
         kind = "context"
-    if xl:
-        xls = []
-        for f in xl:
-            try:
-                xls.append((1.0, _v2.hybrid(uid, f, top_k=pool)[0], "xl"))
-            except Exception as e:
-                print("[q2s] xl form skipped: %s" % type(e).__name__, flush=True)
-        if xls:
-            lists.append((float(v.get("q2s_w_xl", 0.6)), _fuse(xls, pool, mode="max"), "xl"))
     ranked = _context_ranked(uid, lines, pool) if lines else []
     STATS[kind] = STATS.get(kind, 0) + 1
     res = _fuse(lists, pool, mode=mode)

@@ -23,9 +23,8 @@ _SESSION_TAIL = 50
 _WINDOW_CAP = 5
 _SEEN_CAP = 80
 # Novelty: a fact shown on turn N is held back until turn N + _SEEN_TTL, then may return.
-_SEEN_TTL = 10   # GB-31: 18 -> 10, agent contexts compact sooner than that
+_SEEN_TTL = 18
 _SEEN_KEEP = 240
-SEEN_BACK = 2   # GB-31: seen rows that may return when nothing new is left
 # Soft topic filter for normal compact rows (GB-29).
 SOFT_COS = 0.45      # mml12 cosine to the query or search_as that counts as on topic (calibrated 28.11: hit cos p10 0.49, min 0.41)
 SOFT_FACTOR = 0.3    # score multiplier for a row that fails every topic test
@@ -250,14 +249,11 @@ def dedupe_facts(facts):
     """One row per ev. Keep the newest time. Stable order of first appearance."""
     best = {}
     order = []
-    normal = set()
     for i, f in enumerate(facts or []):
         if not isinstance(f, dict):
             continue
         ev = str(f.get("ev") or "")
         key = ev or ("#%d" % i)
-        if not f.get("reserve"):
-            normal.add(key)
         prev = best.get(key)
         if prev is None:
             best[key] = (i, f)
@@ -273,13 +269,7 @@ def dedupe_facts(facts):
         if key in seen:
             continue
         seen.add(key)
-        f = best[key][1]
-        if f.get("reserve") and key in normal:
-            # GB-31: the same ev came as a normal row and as a reserve row (event + its L1 copy). Keeping the
-            # newer reserve copy pushed the top hit behind the 3 normal rows and out of the facts.
-            f = dict(f)
-            f.pop("reserve", None)
-        out.append(f)
+        out.append(best[key][1])
     return out
 
 
@@ -357,16 +347,14 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
             ts = _fact_time(f)
             return bool(ts) and ts >= stamp[:19]
         kept = [f for f in kept if not _after(f)]
-    seen_rows = []
     if not compressed and not (compressed_at or "").strip():
         seen = {str(x).split("::")[-1] for x in (seen_fact_ids or []) if x}
         seen |= {str(x) for x in (seen_fact_ids or []) if x}
         was = kept
         kept = [f for f in kept if str(f.get("ev") or "") not in seen and str(f.get("ev") or "").split("::")[-1] not in seen]
-        ids = {id(f) for f in kept}
-        seen_rows = [f for f in was if id(f) not in ids]
         if seen_out is not None:
-            seen_out.extend(str(f.get("ev") or "") for f in seen_rows if not f.get("reserve") and f.get("ev"))
+            ids = {id(f) for f in kept}
+            seen_out.extend(str(f.get("ev") or "") for f in was if id(f) not in ids and not f.get("reserve") and f.get("ev"))
     window = date_window(message, today=today)
     topic_src = message or ""
     extra = ""
@@ -427,16 +415,6 @@ def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compres
                 f["score"] = 0.0
             f["off_topic"] = True
             kept.append(f)
-    if not kept and seen_rows:
-        # GB-31: "seen" only means it was sent on a recent turn; the user may never have seen it and the
-        # agent's context may have been compacted. When nothing new is left, the best on-topic seen rows
-        # come back (at most SEEN_BACK) instead of facts=[].
-        back = [f for f in seen_rows if not _self(f) and (_keep(f) or (f.get("pack_soft") and soft_pass(f)))]
-        back = [f for f in back if not f.get("reserve")] + [f for f in back if f.get("reserve")]
-        kept = _cap_normal(back, n=SEEN_BACK)
-        if seen_out is not None and kept:
-            back_ids = {str(f.get("ev") or "") for f in kept}
-            seen_out[:] = [e for e in seen_out if e not in back_ids]
     for f in kept:
         if isinstance(f, dict):
             f.pop("pack2400", None)
@@ -1013,9 +991,7 @@ def seen_state(blob):
                     continue
         return turn_no, pairs
     if isinstance(blob, list):
-        # GB-31: a legacy flat list has no turn numbers. Stamping it turn 0 held every old id back for
-        # _SEEN_TTL turns after a deploy, so the turn returned facts=[]. Legacy ids are not held back.
-        return 0, []
+        return 0, [(str(x), 0) for x in blob[-_SEEN_CAP:] if x]
     return 0, []
 
 

@@ -55,19 +55,8 @@ def base_lang(uid, ttl=86400):
     return lg
 
 
-def _norm_tok(t):
-    """GB-31: a real stem, not a 5-letter prefix. "первого" and "первый" were "перво"/"первы" and never met."""
-    if re.fullmatch(r"\w+", t):
-        try:
-            from app.search_v2 import stem
-            t = stem(t)
-        except Exception:
-            pass
-    return t[:7]
-
-
 def toks(s):
-    return [_norm_tok(t) for t in re.findall(r"[\w/.:-]+", (s or "").lower()) if len(t) > 2 and t not in _STOP]
+    return [t[:5] if len(t) > 5 else t for t in re.findall(r"[\w/.:-]+", (s or "").lower()) if len(t) > 2 and t not in _STOP]
 
 
 def _texts(uid, ids):

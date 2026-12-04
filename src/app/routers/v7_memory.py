@@ -1540,6 +1540,11 @@ async def remember(req: RememberRequest, request: Request = None):
         from app.account_memory import link_turn
         link_turn("/data/skv/metadata_store", req.user_id, eid, req.topic or "")
         saved.append(eid)
+        try:
+            from app.board_tasks import note_turn
+            note_turn(req.user_id, eid, text_q or "", text_a or "", duty=getattr(req, "duty", "") or "", task_done=bool(getattr(req, "task_done", False)))
+        except Exception:
+            pass
         if _sens: saved.append(locals().get("_sens_tag") or "sensitive:%d" % len(_sens))
         if _fb_n: saved.append("secret_fallback:%d" % _fb_n)
         if req.kind != "dialogue" or req.source or req.project:

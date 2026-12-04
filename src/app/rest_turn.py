@@ -292,6 +292,16 @@ def _compact_gate(user, session, cubes, checklist, db):
 COMPACT_DB = "/data/skv/metadata_store/compact_state_rest.db"
 
 
+def _note_board_task(user, eid, query, answer, duty, task_done):
+    """Link the saved event to board tasks. A failure never breaks the turn."""
+    try:
+        from app.board_tasks import note_turn
+        if eid:
+            note_turn(user, eid, query or "", answer or "", duty=duty or "", task_done=bool(task_done))
+    except Exception:
+        return
+
+
 def _board_rel(user, msg, answer=""):
     """Direct call (same process, no HTTP self-call): up to 3 relevant open board tasks + close hint."""
     try:
@@ -872,6 +882,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         if eid:
             c.execute("insert or replace into st values(?,?,?,?,?,?,?)", (user, _um_h, now, eid, None, clean, "revise"))
             c.commit()
+        _note_board_task(user, eid, user_message, clean, duty, task_done)
         c.close()
         return _stamp_user(_hb(_decorate({
             "verdict": "revise", "status": "revise", "saved": bool(eid), "seal": None, "facts": [],
@@ -909,6 +920,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             note_links(cited, _sid(eid), kind="cite")
     except Exception:
         pass
+    _note_board_task(user, eid, user_message, clean, duty, task_done)
     if ok:
         c.execute("insert or replace into st values(?,?,?,?,?,?,?)", (user, _um_h, now, eid, seal_n, final, "pass"))
         c.commit()

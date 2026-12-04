@@ -30,7 +30,7 @@ import sqlite3
 import numpy as np
 
 DEF = {"SKV_CA_WINDOW": "1", "SKV_CA_ASSOC": "0", "SKV_CA_ARBITER": "0", "SKV_CA_L1BOOST": "0",
-       "SKV_CA_LINKS": "0", "SKV_CA_W_LINK": "0.3",
+       "SKV_CA_LINKS": "0", "SKV_CA_W_LINK": "0.3", "SKV_CA_TASKW": "0",
        "SKV_CA_W_MSG_WITH_SA": "0.3", "SKV_CA_W_WINDOW": "0.6", "SKV_CA_POOL": "40", "SKV_CA_DUP": "0.90"}
 RRF_K = 60
 WIN = (0.65, 0.25, 0.10)
@@ -166,6 +166,20 @@ def link_rrf_list(lists):
     return lists
 
 
+def task_weight_fused(uid, query, fused):
+    """Scale fused scores by board-task weight.
+
+    SKV_CA_TASKW defaults off, and then this does not open a database.
+    """
+    try:
+        if not _on("SKV_CA_TASKW"):
+            return fused
+        from app.board_tasks import scale_fused
+        return scale_fused(uid, query, fused)
+    except Exception:
+        return fused
+
+
 def _l1_boost(uid, conn, fused, vec, factor=1.5):
     from app import semantic as S
     try:
@@ -265,6 +279,10 @@ def rank(uid, user_message, search_as="", recent_turns=None):
     except Exception:
         pass
     fused = rrf(lists)
+    try:
+        fused = task_weight_fused(uid, " ".join(x for x in [msg] + list(forms) if x), fused)
+    except Exception:
+        pass
     return fused, info
 
 

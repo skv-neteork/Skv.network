@@ -383,6 +383,12 @@ def build_user(tag, fname, threads=None, batch=32, progress=None, max_items=None
             pass
         conn.commit()
         conn.close()
+    try:
+        from app import evec as _ev
+        if _ev.enabled():
+            _ev.append_new(name, path)
+    except Exception:
+        pass
     return done
 
 

@@ -205,3 +205,69 @@ def search_qa(p, vec, k=40, a_w=0.92):
     idx = np.argpartition(-sv, k - 1)[:k]
     idx = idx[np.argsort(-sv[idx])]
     return [(e["ids"][i], float(sq[i]), (float(sa[i]) if sa[i] > -1 else None), float(sv[i])) for i in idx]
+
+
+def append_new(acct, db_path, embed=None, max_events=200):
+    """Append events that are not in the npz yet. Missing file or nothing new is a no-op.
+
+    Writes acct.npz via a temp file and os.replace. Drops the cache for this account.
+    An embed failure leaves the file untouched. Never raises.
+    """
+    try:
+        dst = path(acct)
+        if not dst or not os.path.isfile(dst):
+            return {"appended": 0}
+        z = np.load(dst, allow_pickle=True)
+        ids = [str(x) for x in z["ids"]]
+        have = set(ids)
+        M = np.asarray(z["M"])
+        own = np.asarray(z["own"])
+        kind = np.asarray(z["kind"]) if "kind" in z.files else np.zeros(len(own), np.int8)
+        import sqlite3
+        ro = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True)
+        try:
+            rows = ro.execute(
+                "SELECT event_id, raw_dialogue FROM event_metadata "
+                "WHERE raw_dialogue IS NOT NULL AND raw_dialogue != '' "
+                "AND raw_dialogue NOT LIKE '[archived]%' ORDER BY rowid"
+            ).fetchall()
+        finally:
+            ro.close()
+        new = [(str(e), raw) for e, raw in rows if str(e) not in have]
+        if max_events:
+            new = new[: int(max_events)]
+        if not new:
+            return {"appended": 0}
+        texts, own_new, kind_new = [], [], []
+        base = len(ids)
+        for i, (_e, raw) in enumerate(new):
+            for j, t in enumerate(parts(raw or "")):
+                texts.append(t)
+                own_new.append(base + i)
+                kind_new.append(0 if j == 0 else 1)
+        if not texts:
+            return {"appended": 0}
+        fn = embed
+        if fn is None:
+            from app import semantic as S
+            fn = S.embed
+        try:
+            vecs = fn(texts)
+        except Exception:
+            return {"appended": 0, "error": "embed"}
+        V = np.asarray(vecs, dtype=np.float32)
+        if V.ndim != 2 or V.shape[0] != len(texts):
+            return {"appended": 0, "error": "embed"}
+        M2 = np.vstack([np.asarray(M, dtype=np.float32), V]).astype(np.float16)
+        ids2 = np.array(ids + [e for e, _r in new], dtype=object)
+        own2 = np.concatenate([np.asarray(own, dtype=np.int32).reshape(-1), np.asarray(own_new, dtype=np.int32)])
+        kind2 = np.concatenate([np.asarray(kind, dtype=np.int8).reshape(-1), np.asarray(kind_new, dtype=np.int8)])
+        tmp = dst + ".tmp.npz"
+        np.savez(tmp, ids=ids2, M=M2, own=own2, kind=kind2)
+        os.replace(tmp, dst)
+        with _lock:
+            _cache.pop(acct, None)
+            _cache.pop(dst, None)
+        return {"appended": len(new)}
+    except Exception:
+        return {"appended": 0}

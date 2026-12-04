@@ -722,6 +722,87 @@ def _is_summary_copy(duty, summary_due):
     return False
 
 
+def _is_raw_summary(duty):
+    """A summary_due object parked in duties (no id). The field is the one copy."""
+    if not isinstance(duty, dict) or duty.get("id") or duty.get("kind"):
+        return False
+    keys = set(duty)
+    marks = {"l1", "l2", "l1_pending", "l1_source_event_ids"}
+    if not (keys & marks):
+        return False
+    return keys <= marks | {"source_event_ids"}
+
+
+def _hoist_raw_summary(resp):
+    """Move one raw summary_due object out of duties when the field is absent."""
+    if not isinstance(resp, dict) or resp.get("summary_due"):
+        return
+    found = None
+    rest = []
+    for d in resp.get("duties") or []:
+        if _is_raw_summary(d):
+            if found is None:
+                found = d
+            continue
+        rest.append(d)
+    if found is not None:
+        resp["summary_due"] = found
+        resp["duties"] = rest
+
+
+_CLOSE_HEAD = re.compile(
+    r"^(?:куб:|vote:|L1:|L2:|missed:|закрой это действие|previous answer sent without seal:)"
+)
+
+
+def _echoes_rule(text, rules):
+    s = (text or "").strip()
+    if not s or not rules:
+        return False
+    for rule in rules:
+        r = (rule or "").strip()
+        if not r:
+            continue
+        if s == r:
+            return True
+        if "\n" in s:
+            head, tail = s.split("\n", 1)
+            if tail.strip() == r and _CLOSE_HEAD.match(head.strip()):
+                return True
+    return False
+
+
+def collapse_rule_echoes(resp):
+    """Keep each duty_rules sentence on the duty_rules object. Drop string copies."""
+    if not isinstance(resp, dict):
+        return
+    seen = set()
+    rules = []
+    for d in resp.get("duties") or []:
+        if not (isinstance(d, dict) and d.get("id") == "duty_rules"):
+            continue
+        kept = []
+        for r in d.get("rules") or []:
+            if not isinstance(r, str):
+                kept.append(r)
+                continue
+            s = r.strip()
+            if not s or s in seen:
+                continue
+            seen.add(s)
+            kept.append(r)
+            rules.append(s)
+        d["rules"] = kept
+    out = []
+    for d in resp.get("duties") or []:
+        if isinstance(d, dict) and d.get("id") == "duty_rules" and not d.get("rules"):
+            continue
+        if isinstance(d, str) and _echoes_rule(d, rules):
+            continue
+        out.append(d)
+    resp["duties"] = out
+
+
 def dedupe_summary_due(resp):
     """Keep the summary_due field. Drop the same ask from duties."""
     sd = resp.get("summary_due")
@@ -826,6 +907,7 @@ def shape_duties(duties, summary_due=None, cube_applied=False, l1_just_saved=Fal
     closed = closed or {}
     counts = dict(open_counts or {})
     resp_like = {"summary_due": summary_due, "duties": list(duties or [])}
+    _hoist_raw_summary(resp_like)
     dedupe_summary_due(resp_like)
     raw = list(resp_like["duties"])
     quiet = _nothing_open(resp_like, raw)
@@ -863,8 +945,6 @@ def shape_duties(duties, summary_due=None, cube_applied=False, l1_just_saved=Fal
                 if isinstance(item.get(fld), str):
                     item[fld], sent = _shrink_core(item[fld], sent)
             item["close"] = action
-            if item.get("do"):
-                item["do"] = action + " " + str(item["do"])
             out.append(item)
         else:
             out.append(action)
@@ -1880,6 +1960,7 @@ def _finish(resp, ctx):
         resp["summary_due"] = sd
     elif "summary_due" in resp and not resp.get("summary_due"):
         resp.pop("summary_due", None)
+    collapse_rule_echoes(resp)
     try:
         _exclude_current_recap(resp)
     except Exception:

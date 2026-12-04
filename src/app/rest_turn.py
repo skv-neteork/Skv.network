@@ -897,6 +897,12 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         saved = _req(key, "POST", "/remember", body)
     ok = isinstance(saved, dict) and saved.get("ok") is not False and saved.get("status") != "revise"
     eid = (saved.get("event_id") or ((saved.get("saved") or [""])[0]) or "") if isinstance(saved, dict) else ""
+    try:
+        from app.breadcrumbs import note_links
+        if eid and cited:
+            note_links(cited, _sid(eid), kind="cite")
+    except Exception:
+        pass
     if ok:
         c.execute("insert or replace into st values(?,?,?,?,?,?,?)", (user, _um_h, now, eid, seal_n, final, "pass"))
         c.commit()

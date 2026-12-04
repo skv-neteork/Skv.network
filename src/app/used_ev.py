@@ -136,6 +136,11 @@ def log_used(conn, turn_ref, answer, used_fact_ids=None):
             (json.dumps(used, separators=(",", ":")), str(turn_ref)),
         )
         conn.commit()
+        try:
+            from app.breadcrumbs import link as _link
+            _link(conn, used, str(turn_ref), kind="usage")
+        except Exception:
+            pass
     except Exception:
         return
 

@@ -30,6 +30,7 @@ import sqlite3
 import numpy as np
 
 DEF = {"SKV_CA_WINDOW": "1", "SKV_CA_ASSOC": "0", "SKV_CA_ARBITER": "0", "SKV_CA_L1BOOST": "0",
+       "SKV_CA_LINKS": "0", "SKV_CA_W_LINK": "0.3",
        "SKV_CA_W_MSG_WITH_SA": "0.3", "SKV_CA_W_WINDOW": "0.6", "SKV_CA_POOL": "40", "SKV_CA_DUP": "0.90"}
 RRF_K = 60
 WIN = (0.65, 0.25, 0.10)
@@ -138,6 +139,33 @@ def rrf(lists, k=RRF_K):
     return sorted(sc.items(), key=lambda x: -x[1])
 
 
+def link_rrf_list(lists):
+    """Append breadcrumb neighbours of the top 5 fused ids. Flag SKV_CA_LINKS defaults off.
+
+    Weight is SKV_CA_W_LINK (default 0.3). A failure leaves the lists unchanged.
+    """
+    try:
+        if not _on("SKV_CA_LINKS"):
+            return lists
+        seeds = [e for e, _s in rrf(lists)[:5]]
+        if not seeds:
+            return lists
+        from app.breadcrumbs import neighbours, open_ro
+        conn = open_ro()
+        if conn is None:
+            return lists
+        try:
+            rows = neighbours(conn, seeds, limit=20)
+        finally:
+            conn.close()
+        extra = [(str(eid), float(w)) for eid, w in (rows or []) if eid]
+        if extra:
+            lists.append((_f("SKV_CA_W_LINK"), extra))
+    except Exception:
+        return lists
+    return lists
+
+
 def _l1_boost(uid, conn, fused, vec, factor=1.5):
     from app import semantic as S
     try:
@@ -232,6 +260,10 @@ def rank(uid, user_message, search_as="", recent_turns=None):
         if nb:
             lists.append((0.45, _words(uid, " ".join(nb), pool)[0]))
             info["assoc"] = nb
+    try:
+        lists = link_rrf_list(lists)
+    except Exception:
+        pass
     fused = rrf(lists)
     return fused, info
 

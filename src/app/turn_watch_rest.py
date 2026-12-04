@@ -152,6 +152,13 @@ def save_recaps(req, key: str, k: str, recap, session_id: str, sensitive, scrub)
         e = (d.get("event_id") or ((d.get("saved") or [""])[0])) if isinstance(d, dict) and d.get("ok") is not False else ""
         if e:
             ids.append(e.split("::")[-1]); cover(k, [n] if n else [])
+            try:
+                from app.breadcrumbs import explicit_ids, note_links
+                _used = explicit_ids(a)
+                if _used:
+                    note_links(_used, e.split("::")[-1], kind="recap")
+            except Exception:
+                pass
         else:
             errs.append(ref or u[:40])
     out["recap_saved"] = len(ids); out["recap_event_ids"] = ids

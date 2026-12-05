@@ -3302,45 +3302,17 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
 
 
 def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts=None):
-    """Numbered block. Flag off adds no key.
+    """C8 block from hits the turn already has. Flag off returns the same dict and adds no key.
 
-    Lists A and B come from the raw message and from search_as. An empty pair
-    falls back to prior_facts (the hits from before the fact diet).
+    prior_facts is the list from before the fact diet. An empty snapshot falls
+    back to the packed list, which may have gained a window row.
     """
     try:
-        from app.ctx_v2 import enabled
-        from app.ctx_lists import attach, line_allow, memory_user
+        from app.ctx_v2 import maybe_attach
         facts = prior_facts if prior_facts else (o.get("facts") if isinstance(o, dict) else None)
-        try:
-            caller = _caller_id() or ""
-        except Exception:
-            caller = ""
-        info = {}
-        try:
-            got = _tr().get("room_info") or {}
-            if isinstance(got, dict):
-                info = got
-        except Exception:
-            info = {}
-        user = str(info.get("user_id") or "").strip()
-        if not user and enabled():
-            try:
-                token = _active_key()
-            except Exception:
-                token = ""
-            user = memory_user(token, fallback=caller)
-        if not user:
-            user = caller
-        allow = None
-        try:
-            chain = info.get("chain_id") or ""
-            if chain and (info.get("key_name") or "") != "main":
-                allow = line_allow(user, chain)
-        except Exception:
-            allow = None
-        attach(o, user, message=user_message or "", search_as=search_as, associations=associations,
-               session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
-               facts=facts or [], allow_ids=allow)
+        maybe_attach(o, message=user_message or "", search_as=search_as or "", associations=associations or "",
+                     session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
+                     facts=facts or [])
     except Exception:
         pass
 

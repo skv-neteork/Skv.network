@@ -156,6 +156,11 @@ def sync(conn):
     if rows:
         def _body(r):
             raw = r[2] or ""
+            try:
+                from app.ctx_v2 import index_text
+                raw = index_text(raw)
+            except Exception:
+                pass
             if not wide:
                 return stem_text(raw)
             try:

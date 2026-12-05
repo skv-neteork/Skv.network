@@ -609,7 +609,7 @@ def _apply_seal_gaps(res, user, agent_token, source, draft, answer, recap, msg_r
     return res
 
 
-def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None):
+def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations=""):
     """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn)."""
     _TOPIC_Q.set("")
     try:
@@ -1018,6 +1018,12 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     except Exception:
         pass
     out = _stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty)), user)
+    try:
+        from app.ctx_v2 import maybe_attach
+        out = maybe_attach(out, message=user_message or "", search_as=search_as or "", associations=associations or "",
+                           session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "")
+    except Exception:
+        pass
     try:
         from app.turn_pack import seal_first
         out = seal_first(out)

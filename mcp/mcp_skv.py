@@ -3074,7 +3074,8 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "",
          const_ack: bool = False, ack: str = "", context_reset: bool = False,
          context_compressed_at: str = "", compressed: bool = False, used_fact_ids: str = "",
-         context_compacted: bool = False, last_seal: str = "", when: Union[dict, str] = "") -> str:
+         context_compacted: bool = False, last_seal: str = "", when: Union[dict, str] = "",
+         used_ids: str = "", reminder_status: str = "", associations: str = "") -> str:
     """ONE CALL PER TURN: self-check context + save + seal. Write your draft privately, then call
     turn(user_message=<exact user text>, draft=<draft>) BEFORE the user sees it.
     The server does NOT judge the meaning of the draft. It returns: memory facts with [ev:id] (deduped, latest only),
@@ -3166,11 +3167,11 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         _fin = _room_finish_turn(res, agent_token, session_id, context_state, kind, _gsrc, recap, duty)
     else:
         _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty)
-    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when)
+    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as)
     return _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
 
 
-def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None):
+def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as=""):
     """Fact diet, window, duties, desk and next_step. After _bl_add so the language rule is visible. Never fails the turn."""
     try:
         o = json.loads(res) if isinstance(res, str) else res
@@ -3214,13 +3215,26 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         _tp.finish(o, _ctx)
     except Exception as exc:
         print("[turn] pack skipped: %s" % type(exc).__name__, flush=True)
+        if isinstance(o, dict):
+            _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as)
         return res if isinstance(res, str) else _dumps(o)
     try:
         from app import turn_context as _tc_plan
         _tc_plan.attach_gloss(o, _tc_plan.current_plan(), actor)
     except Exception:
         pass
+    _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as)
     return _dumps(o)
+
+
+def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as):
+    """C8 block. Flag off returns the same dict and adds no key."""
+    try:
+        from app.ctx_v2 import maybe_attach
+        maybe_attach(o, message=user_message or "", search_as=search_as or "", associations=associations or "",
+                     session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "")
+    except Exception:
+        pass
 
 
 _PROFILE_PASS_KEYS = (
@@ -5653,6 +5667,9 @@ PARAM_DESC["memory_search"]["query"] = "Search text in the memory base_language 
 PARAM_DESC["turn"]["context_compressed_at"] = "ISO or YYYY-MM-DD HH:MM when this session's context was compressed. Facts at or after that stamp stay out; older on-topic facts come back."
 PARAM_DESC["turn"]["compressed"] = "true after context compression with no stamp: the window was lost, so recent-session facts and the desk map are sent again."
 PARAM_DESC["turn"]["used_fact_ids"] = "Optional. Event ids from the previous turn that helped this answer. Comma-separated. Absent leaves behaviour unchanged."
+PARAM_DESC["turn"]["used_ids"] = "Optional. Short ctx ids from the previous turn (m1, f1). Empty list allowed. Ignored unless SKV_CTX_V2 is on."
+PARAM_DESC["turn"]["reminder_status"] = "Optional. JSON list of {id,s} with s DONE, SNOOZE(N), or KEEP. Ignored unless SKV_CTX_V2 is on."
+PARAM_DESC["turn"]["associations"] = "Optional. 3-6 words for the ctx vector list. Ignored unless SKV_CTX_V2 is on."
 PARAM_DESC["memory_search"]["date"] = "YYYY-MM-DD. That MSK day ±1 (the day before through the day after). Example: date=2026-11-21. Do not combine with since/until."
 PARAM_DESC["memory_search"]["since"] = "YYYY-MM-DD. Exact MSK day, the full UTC span (from 21:00 the previous calendar day). since=until=2026-11-21 is only 21 November MSK."
 PARAM_DESC["memory_search"]["until"] = "YYYY-MM-DD. Exact MSK day end. One side alone is that single MSK day."

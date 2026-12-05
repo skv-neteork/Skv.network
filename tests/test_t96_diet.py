@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from datetime import date
 
-sys.path.insert(0, "/root/skv-core/src")
+sys.path.insert(0, __import__("os").path.abspath(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "src")))
 
 from app import duty_rules, search_v2, t89_rules as t89
 from app import turn_context as tc

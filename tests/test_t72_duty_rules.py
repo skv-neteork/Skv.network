@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, "/root/skv-core/src")
+sys.path.insert(0, __import__("os").path.abspath(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "src")))
 os.environ.pop("SKV_DUTY_RULES", None)
 from app import duty_rules as DR  # noqa: E402
 

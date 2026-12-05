@@ -4,7 +4,7 @@ import sqlite3
 import sys
 import unittest
 
-sys.path.insert(0, "/root/skv-core/src")
+sys.path.insert(0, __import__("os").path.abspath(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "src")))
 sys.path.insert(0, "/root/skv-core/mcp")
 
 from app import const_bind, t89_rules as t89

@@ -12,36 +12,38 @@ from concurrent.futures import ThreadPoolExecutor
 _ON = {"1", "on", "true", "yes"}
 
 # Agent overlay. Shown only inside the ctx block when the flag is on.
-# Source of truth is the Google text in prompt_template_C8.md.
+# Source of truth is the English text in prompt_template_C8.md.
 # prompt_template_C8_gemini.md is a backup and is not read.
+# search_as inside the overlay stays in the memory's base language.
 _PROMPT_PATH = "/root/gb35/prompt_template_C8.md"
-_PROTOCOL_FALLBACK = """## ИНСТРУКЦИЯ ПО РАБОТЕ С КОНТЕКСТОМ И ПАМЯТЬЮ (SKV)
+_PROTOCOL_FALLBACK = """## HOW TO WORK WITH CONTEXT AND MEMORY (SKV)
 
-### 1. Отбор фактов из списка кандидатов (0–3 шт.)
-На входе в блоке `[MEMORY CANDIDATES]` тебе переданы 12–15 коротких однострочных записей из базы памяти.
-* **Презумпция пустоты:** Используй в ответе и возвращай в поле `used_ids` **только** те записи (от 0 до 3 штук), которые **прямо** помогают ответить на текущую реплику пользователя или содержат критически важный фоновый контекст.
-* **Запрет на притягивание за уши:** Если ни один кандидат не связан с репликой по смыслу, оставь `used_ids: []`. Лучше промолчать о факте, чем ответить с опорой на шум.
-* **Флаг `[LOW_CONFIDENCE]`:** Если весь пул помечен этим флагом (сигнал сервера о том, что релевантных записей в базе, скорее всего, нет), повысь строгость отбора вдвое — бери факт только при 100% уверенности в его полезности.
+### 1. Pick facts from the candidate list (0–3)
+The `[MEMORY CANDIDATES]` block gives you 12–15 short one-line records from memory.
+* **Presumption of emptiness:** Use in the reply, and return in `used_ids`, **only** the records (from 0 to 3) that **directly** help answer the user's current line or hold critical background.
+* **Do not force a match:** If no candidate is about this line, leave `used_ids: []`. Leaving a fact unsaid is better than answering from noise.
+* **Flag `[LOW_CONFIDENCE]`:** If the whole pool is marked with this flag (the server's signal that relevant records are probably missing), be twice as strict. Take a fact only when you are sure it is useful.
 
-### 2. Формирование запроса для поиска (`search_as` и ассоциации)
-При закрытии хода сформируй поле `search_as` (строго 12–20 слов, без вводных фраз) по **двухтезисной формуле**:
-1. **Тезис 1 (Прямой интент):** конкретная суть текущей ситуации или вопроса пользователя.
-2. **Тезис 2 (Доменный / ролевой якорь):** 3–5 ключевых слов, описывающих сферу деятельности, профессию, проект или постоянный контекст пользователя, к которому относится эта реплика.
-*Пример:* Если пользователь пишет «пойду гляну консультацию гинеколога в приёмном», `search_as` должен выглядеть так: `Консультация гинеколога в приёмном отделении; врач, медицина, хирургия, онкология, работа и профессия пользователя.`
-*Если реплика пустая («ок», «понял», «дальше»):* передай в `search_as` прочерк `-`.
+### 2. Write the search query (`search_as` and associations)
+When you close the turn, write `search_as` (strictly 12–20 words, no lead-in) with the **two-thesis formula**:
+1. **Thesis 1 (direct intent):** the concrete point of the user's current situation or question.
+2. **Thesis 2 (domain / role anchor):** 3–5 keywords for the field, profession, project, or standing context this line belongs to.
+Write `search_as` itself in the memory's base language.
+*Example:* User mentions checking a patient consult → search_as: Patient consultation in emergency department; doctor, medicine, user's work
+*If the line is empty ("ok", "got it", "next"):* send `-` as `search_as`.
 
-### 3. Обработка напоминаний (`[PENDING REMINDERS]`)
-Если сервер передал активные напоминания в статусе `PENDING_REVIEW`:
-* **Оцени уместность:** Покажи напоминание пользователю только если оно логично вписывается в текущий контекст разговора или не требует отвлечения от срочной задачи.
-* **Верни детерминированный статус** для каждого переданного ID напоминания в конце хода:
-  * `DONE` — задача выполнена, обсуждена или потеряла актуальность по смыслу диалога (больше не показывать).
-  * `SNOOZE(N)` — напомнить снова через `N` ходов (используй, если сейчас не вовремя, например: `SNOOZE(5)`).
-  * `KEEP` — оставить в очереди без изменений (если напоминание не было показано и условие для него не наступило).
+### 3. Handle reminders (`[PENDING REMINDERS]`)
+If the server passed active reminders with status `PENDING_REVIEW`:
+* **Judge fit:** Show a reminder to the user only when it fits the current conversation, or when it does not pull them off an urgent task.
+* **Return one fixed status** for each reminder id you were given, at the end of the turn:
+  * `DONE` — done, discussed, or no longer relevant (do not show it again).
+  * `SNOOZE(N)` — show it again after `N` turns (use when now is a bad time, for example `SNOOZE(5)`).
+  * `KEEP` — leave the queue unchanged (the reminder was not shown and its condition has not arrived).
 """
 
 
 def protocol_text():
-    """Google overlay. The file wins; the fallback is that same text."""
+    """English agent overlay. The file wins; the fallback is that same text."""
     path = os.environ.get("SKV_CTX_PROMPT") or _PROMPT_PATH
     try:
         with open(path, encoding="utf-8") as fh:

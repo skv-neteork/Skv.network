@@ -173,11 +173,19 @@ class TestGb36C8(unittest.TestCase):
         )
         self.assertEqual(list(reply)[0], "seal")
         self.assertIn("ctx", reply)
-        self.assertIn("Презумпция пустоты", reply["ctx"]["protocol"])
-        self.assertIn("двухтезисной формуле", reply["ctx"]["protocol"])
-        self.assertNotIn("Presumption of emptiness", reply["ctx"]["protocol"])
+        protocol = reply["ctx"]["protocol"]
+        self.assertIn("Presumption of emptiness", protocol)
+        self.assertIn("two-thesis formula", protocol)
+        self.assertIn("memory's base language", protocol)
+        self.assertIn(
+            "User mentions checking a patient consult → search_as: "
+            "Patient consultation in emergency department; doctor, medicine, user's work",
+            protocol,
+        )
+        self.assertNotIn("гинеколог", protocol)
+        self.assertNotIn("Презумпция пустоты", protocol)
+        self.assertFalse(any("\u0400" <= ch <= "\u04FF" for ch in protocol))
         os.environ["SKV_CTX_PROMPT"] = "/tmp/does-not-exist-c8-prompt.md"
-        self.assertIn("Презумпция пустоты", C.protocol_text())
-        self.assertNotIn("Presumption of emptiness", C.protocol_text())
+        self.assertEqual(C.protocol_text(), protocol)
         self.assertIn("m1", reply["ctx"]["map"])
         self.assertNotIn("🔐", reply["ctx"]["query"])

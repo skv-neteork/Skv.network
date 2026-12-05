@@ -8,12 +8,15 @@ List A is the top 8 of the raw message, with no cosine floor.
 List B is the top 8 of search_as plus associations, cosine at or above
 b_cos (default 0.45), plus one neighbour step: a second search on that
 text joined with the short text of the first hits. An empty search_as,
-or "-", leaves list B empty.
+or "-", leaves list B empty. A list is joined; blank pieces and "-" drop.
+The search account is the memory line of the key, not the constitution caller.
 """
 import os
 import sqlite3
 
 _SEARCH = None
+_MEMORY_USER = None
+_SEEN_USER = ""
 _STORE = "/data/skv/metadata_store"
 _MASTER = "/data/skv/metadata_store/shared_master.db"
 
@@ -24,15 +27,73 @@ def set_search(fn):
     _SEARCH = fn
 
 
+def set_memory_user(fn):
+    """Install memory_user(token) -> user_id. None restores the read-only lookup."""
+    global _MEMORY_USER
+    _MEMORY_USER = fn
+
+
+def seen_user():
+    """Account id the last for_turn searched. Empty before the first call."""
+    return _SEEN_USER
+
+
 def _account(user):
     return "".join(c for c in (user or "") if c.isalnum() or c in ("_", "-"))
 
 
-def _piece(text):
-    s = (text or "").strip()
+def _text(value):
+    """One search string. A list is joined. Blank pieces and '-' drop."""
+    if isinstance(value, (list, tuple)):
+        return " ".join(p for p in (_text(item) for item in value) if p).strip()
+    if value is None:
+        return ""
+    s = str(value).strip()
     if not s or s == "-":
         return ""
     return s
+
+
+def _piece(text):
+    return _text(text)
+
+
+def _user_from_key(token):
+    """user_id for an active key. Read-only. Empty when the key is unknown."""
+    token = str(token or "").strip()
+    if not token:
+        return ""
+    from app.api_keys import MASTER_DB, hash_key, internal_user
+    iu = internal_user(token)
+    if iu:
+        return str(iu)
+    conn = sqlite3.connect("file:%s?mode=ro" % MASTER_DB, uri=True, timeout=3)
+    try:
+        row = conn.execute(
+            "SELECT user_id FROM user_api_keys WHERE api_key IN (?, ?) AND is_active=1 "
+            "AND (expires_at IS NULL OR expires_at > datetime('now')) LIMIT 1",
+            (token, hash_key(token)),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row or not row[0]:
+        return ""
+    return str(row[0])
+
+
+def memory_user(token, fallback=""):
+    """Memory-line user for this key. Never raises. Does not write."""
+    user = ""
+    try:
+        if _MEMORY_USER is not None:
+            user = str(_MEMORY_USER(token) or "").strip()
+        else:
+            user = _user_from_key(token)
+    except Exception:
+        user = ""
+    if not user:
+        user = str(fallback or "").strip()
+    return user
 
 
 def _rows(raw):
@@ -173,6 +234,8 @@ def line_allow(user, chain_id):
 
 def for_turn(user, message, search_as="", associations="", search_fn=None, allow_ids=None):
     """Return (list_a, list_b). Never raises. Does not write."""
+    global _SEEN_USER
+    _SEEN_USER = user or ""
     try:
         return _build(user, message, search_as, associations, search_fn, allow_ids)
     except Exception:
@@ -227,18 +290,21 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
            used_ids="", reminder_status="", facts=None, allow_ids=None):
     """Set reply['ctx'] from the two lists. Flag off, or two empty lists, keeps the old path."""
     from app.ctx_v2 import enabled, maybe_attach
+    msg = message or ""
+    sa = _text(search_as)
+    assoc = _text(associations)
     if not enabled() or not isinstance(reply, dict):
         return maybe_attach(
-            reply, message=message or "", search_as=search_as or "", associations=associations or "",
+            reply, message=msg, search_as=sa, associations=assoc,
             session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
             facts=facts or [],
         )
     list_a, list_b = for_turn(
-        user, message or "", search_as=search_as or "", associations=associations or "",
+        user, msg, search_as=sa, associations=assoc,
         allow_ids=allow_ids,
     )
     kw = dict(
-        message=message or "", search_as=search_as or "", associations=associations or "",
+        message=msg, search_as=sa, associations=assoc,
         session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
         facts=facts or [],
     )

@@ -3308,21 +3308,37 @@ def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associat
     falls back to prior_facts (the hits from before the fact diet).
     """
     try:
-        from app.ctx_lists import attach, line_allow
+        from app.ctx_v2 import enabled
+        from app.ctx_lists import attach, line_allow, memory_user
         facts = prior_facts if prior_facts else (o.get("facts") if isinstance(o, dict) else None)
         try:
-            user = _caller_id() or ""
+            caller = _caller_id() or ""
         except Exception:
-            user = ""
+            caller = ""
+        info = {}
+        try:
+            got = _tr().get("room_info") or {}
+            if isinstance(got, dict):
+                info = got
+        except Exception:
+            info = {}
+        user = str(info.get("user_id") or "").strip()
+        if not user and enabled():
+            try:
+                token = _active_key()
+            except Exception:
+                token = ""
+            user = memory_user(token, fallback=caller)
+        if not user:
+            user = caller
         allow = None
         try:
-            info = _tr().get("room_info") or {}
             chain = info.get("chain_id") or ""
             if chain and (info.get("key_name") or "") != "main":
-                allow = line_allow(info.get("user_id") or user, chain)
+                allow = line_allow(user, chain)
         except Exception:
             allow = None
-        attach(o, user, message=user_message or "", search_as=search_as or "", associations=associations or "",
+        attach(o, user, message=user_message or "", search_as=search_as, associations=associations,
                session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
                facts=facts or [], allow_ids=allow)
     except Exception:

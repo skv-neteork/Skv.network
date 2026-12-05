@@ -737,6 +737,29 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     if isinstance(st, dict) and st.get("status") == 401:
         return {"ok": False, "status": 401, "error": "invalid API key"}
     user = (st.get("installed_by") if isinstance(st, dict) else "") or hashlib.sha256(key.encode()).hexdigest()[:16]
+
+    def _with_ctx(payload):
+        """Numbered block for this turn. The save account stays `user`."""
+        if not isinstance(payload, dict):
+            return payload
+        try:
+            from app.ctx_v2 import enabled
+            if not enabled():
+                return payload
+            from app.ctx_lists import attach, memory_user
+            owner = memory_user(key, fallback=user)
+            facts = payload.get("facts") if isinstance(payload.get("facts"), list) else []
+            payload = attach(
+                payload, owner, message=user_message or "", search_as=search_as, associations=associations,
+                session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
+                facts=facts,
+            )
+            from app.turn_pack import collapse_rule_echoes
+            collapse_rule_echoes(payload)
+        except Exception:
+            pass
+        return payload
+
     _ack = bool(const_ack) or (str(ack or "").strip().lower() == "const")
     _reset = bool(context_reset)
     _wrote = bool(draft)
@@ -794,11 +817,11 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         cg, cg_commit = _compact_gate(user, session_id or "rest", cubes, checklist, COMPACT_DB)
     if not draft and compact:
         c.close(); cg_commit()
-        return _stamp_user(_decorate({"mode": "context", "compact": True, "facts": facts, **cg, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, True), "next": "self-check, then turn with answer=<final> and compact=true"}, user, user_message, facts, launch_ok=False), user)
+        return _with_ctx(_stamp_user(_decorate({"mode": "context", "compact": True, "facts": facts, **cg, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, True), "next": "self-check, then turn with answer=<final> and compact=true"}, user, user_message, facts, launch_ok=False), user))
     if not draft:
         c.close()
-        return _stamp_user(_decorate({"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, False),
-                "next": "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}, user, user_message, facts, launch_ok=False), user)
+        return _with_ctx(_stamp_user(_decorate({"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, False),
+                "next": "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}, user, user_message, facts, launch_ok=False), user))
     drawn = [m.group(0) for m in re.finditer(r"🔐?\s*SKV\s*\|\s*#[^\n]*", draft)]
     clean = re.sub(r"\n?🔐?\s*SKV\s*\|\s*#[^\n]*", "", draft).rstrip()
     if same and ext_src and re.sub(r"\n?🔐?\s*SKV\s*\|\s*#[^\n]*", "", last_final or "").rstrip() != clean:
@@ -1017,16 +1040,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         r = copy_l1_error(r, saved if isinstance(saved, dict) else None)
     except Exception:
         pass
-    out = _stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty)), user)
-    try:
-        from app.ctx_lists import attach
-        out = attach(out, user, message=user_message or "", search_as=search_as or "", associations=associations or "",
-                     session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
-                     facts=out.get("facts") if isinstance(out, dict) else [])
-        from app.turn_pack import collapse_rule_echoes
-        collapse_rule_echoes(out)
-    except Exception:
-        pass
+    out = _with_ctx(_stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty)), user))
     try:
         from app.turn_pack import seal_first
         out = seal_first(out)

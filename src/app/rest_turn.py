@@ -666,7 +666,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
     if isinstance(recap, str) and not recap.strip():
         recap = None
     if not msg_ref and not recap:
-        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref))
+        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations))
     from app import turn_watch_rest as _tw
     user = ""
     try:
@@ -676,7 +676,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
     except Exception:
         user = ""
     if not user:   # no/invalid key: the inner call answers 401
-        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref))
+        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations))
     k = _tw.scope(user, agent_token or "")
     rc = {}
     if recap:
@@ -694,7 +694,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
     except Exception:
         _recap_tok = None
     try:
-        res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref)
+        res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations)
         if not isinstance(res, dict):
             return res
         try:
@@ -728,7 +728,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
                 pass
 
 
-def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref=""):
+def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations=""):
     if answer and not draft:
         draft = answer
     if not key:
@@ -1019,10 +1019,10 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         pass
     out = _stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty)), user)
     try:
-        from app.ctx_v2 import maybe_attach
-        out = maybe_attach(out, message=user_message or "", search_as=search_as or "", associations=associations or "",
-                           session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
-                           facts=out.get("facts") if isinstance(out, dict) else [])
+        from app.ctx_lists import attach
+        out = attach(out, user, message=user_message or "", search_as=search_as or "", associations=associations or "",
+                     session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
+                     facts=out.get("facts") if isinstance(out, dict) else [])
         from app.turn_pack import collapse_rule_echoes
         collapse_rule_echoes(out)
     except Exception:

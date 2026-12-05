@@ -3302,17 +3302,29 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
 
 
 def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts=None):
-    """C8 block from hits the turn already has. Flag off returns the same dict and adds no key.
+    """Numbered block. Flag off adds no key.
 
-    prior_facts is the list from before the fact diet. An empty snapshot falls
-    back to the packed list, which may have gained a window row.
+    Lists A and B come from the raw message and from search_as. An empty pair
+    falls back to prior_facts (the hits from before the fact diet).
     """
     try:
-        from app.ctx_v2 import maybe_attach
+        from app.ctx_lists import attach, line_allow
         facts = prior_facts if prior_facts else (o.get("facts") if isinstance(o, dict) else None)
-        maybe_attach(o, message=user_message or "", search_as=search_as or "", associations=associations or "",
-                     session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
-                     facts=facts or [])
+        try:
+            user = _caller_id() or ""
+        except Exception:
+            user = ""
+        allow = None
+        try:
+            info = _tr().get("room_info") or {}
+            chain = info.get("chain_id") or ""
+            if chain and (info.get("key_name") or "") != "main":
+                allow = line_allow(info.get("user_id") or user, chain)
+        except Exception:
+            allow = None
+        attach(o, user, message=user_message or "", search_as=search_as or "", associations=associations or "",
+               session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
+               facts=facts or [], allow_ids=allow)
     except Exception:
         pass
 

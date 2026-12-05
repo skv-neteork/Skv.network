@@ -12,18 +12,45 @@ from concurrent.futures import ThreadPoolExecutor
 _ON = {"1", "on", "true", "yes"}
 
 # Agent overlay. Shown only inside the ctx block when the flag is on.
-# Text follows /root/gb35/prompt_template_C8.md (search_as, 0-3 pick, reminder status).
-PROTOCOL = (
-    "SEARCH_AS: 2-thesis formula, 15-20 words. Thesis 1 is the concrete intent. "
-    "Thesis 2 is the role or domain one step up. Associations are optional, 3-6 words. "
-    "Describe the meaning; do not copy the raw phrase.\n"
-    "PICK 0-3: read m1-m15 while answering. Return used_ids on the next turn "
-    "(a list of short ids, [] allowed). Presumption of emptiness: if none directly "
-    "helps, return used_ids: []. A block marked [LOW_CONFIDENCE] means pick nothing "
-    "unless it is clearly needed. Never quote candidate ids to the user.\n"
-    "REMINDER: for each PENDING_REVIEW id return DONE, SNOOZE(N) with N an integer 1-50, "
-    "or KEEP. Example: reminder_status=[{\"id\":\"r3\",\"s\":\"DONE\"}]."
-)
+# Source of truth is the Google text in prompt_template_C8.md.
+# prompt_template_C8_gemini.md is a backup and is not read.
+_PROMPT_PATH = "/root/gb35/prompt_template_C8.md"
+_PROTOCOL_FALLBACK = """## ИНСТРУКЦИЯ ПО РАБОТЕ С КОНТЕКСТОМ И ПАМЯТЬЮ (SKV)
+
+### 1. Отбор фактов из списка кандидатов (0–3 шт.)
+На входе в блоке `[MEMORY CANDIDATES]` тебе переданы 12–15 коротких однострочных записей из базы памяти.
+* **Презумпция пустоты:** Используй в ответе и возвращай в поле `used_ids` **только** те записи (от 0 до 3 штук), которые **прямо** помогают ответить на текущую реплику пользователя или содержат критически важный фоновый контекст.
+* **Запрет на притягивание за уши:** Если ни один кандидат не связан с репликой по смыслу, оставь `used_ids: []`. Лучше промолчать о факте, чем ответить с опорой на шум.
+* **Флаг `[LOW_CONFIDENCE]`:** Если весь пул помечен этим флагом (сигнал сервера о том, что релевантных записей в базе, скорее всего, нет), повысь строгость отбора вдвое — бери факт только при 100% уверенности в его полезности.
+
+### 2. Формирование запроса для поиска (`search_as` и ассоциации)
+При закрытии хода сформируй поле `search_as` (строго 12–20 слов, без вводных фраз) по **двухтезисной формуле**:
+1. **Тезис 1 (Прямой интент):** конкретная суть текущей ситуации или вопроса пользователя.
+2. **Тезис 2 (Доменный / ролевой якорь):** 3–5 ключевых слов, описывающих сферу деятельности, профессию, проект или постоянный контекст пользователя, к которому относится эта реплика.
+*Пример:* Если пользователь пишет «пойду гляну консультацию гинеколога в приёмном», `search_as` должен выглядеть так: `Консультация гинеколога в приёмном отделении; врач, медицина, хирургия, онкология, работа и профессия пользователя.`
+*Если реплика пустая («ок», «понял», «дальше»):* передай в `search_as` прочерк `-`.
+
+### 3. Обработка напоминаний (`[PENDING REMINDERS]`)
+Если сервер передал активные напоминания в статусе `PENDING_REVIEW`:
+* **Оцени уместность:** Покажи напоминание пользователю только если оно логично вписывается в текущий контекст разговора или не требует отвлечения от срочной задачи.
+* **Верни детерминированный статус** для каждого переданного ID напоминания в конце хода:
+  * `DONE` — задача выполнена, обсуждена или потеряла актуальность по смыслу диалога (больше не показывать).
+  * `SNOOZE(N)` — напомнить снова через `N` ходов (используй, если сейчас не вовремя, например: `SNOOZE(5)`).
+  * `KEEP` — оставить в очереди без изменений (если напоминание не было показано и условие для него не наступило).
+"""
+
+
+def protocol_text():
+    """Google overlay. The file wins; the fallback is that same text."""
+    path = os.environ.get("SKV_CTX_PROMPT") or _PROMPT_PATH
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read().strip()
+        if text:
+            return text
+    except OSError:
+        pass
+    return _PROTOCOL_FALLBACK.strip()
 
 _SEAL_INLINE = re.compile(r"🔐\s*SKV\s*\|[^\n]*")
 _BOILER = re.compile(
@@ -564,7 +591,7 @@ def maybe_attach(reply, message="", search_as="", associations="", session_id=""
         query = strip_meta(" ".join(x for x in (str(message or ""), str(search_as or ""), str(associations or "")) if x))
         block = build_block(list_a or [], list_b or [], facts=facts or [], exclude=exclude or [], b_scores=b_scores)
         block["query"] = query
-        block["protocol"] = PROTOCOL
+        block["protocol"] = protocol_text()
         if conn is not None or used_ids:
             block["used_resolved"] = resolve_used(session_id, used_ids, conn)
         save_map(session_id, block["map"], conn)

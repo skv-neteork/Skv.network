@@ -173,6 +173,11 @@ class TestGb36C8(unittest.TestCase):
         )
         self.assertEqual(list(reply)[0], "seal")
         self.assertIn("ctx", reply)
-        self.assertIn("Presumption of emptiness", reply["ctx"]["protocol"])
+        self.assertIn("Презумпция пустоты", reply["ctx"]["protocol"])
+        self.assertIn("двухтезисной формуле", reply["ctx"]["protocol"])
+        self.assertNotIn("Presumption of emptiness", reply["ctx"]["protocol"])
+        os.environ["SKV_CTX_PROMPT"] = "/tmp/does-not-exist-c8-prompt.md"
+        self.assertIn("Презумпция пустоты", C.protocol_text())
+        self.assertNotIn("Presumption of emptiness", C.protocol_text())
         self.assertIn("m1", reply["ctx"]["map"])
         self.assertNotIn("🔐", reply["ctx"]["query"])

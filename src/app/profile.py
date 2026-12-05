@@ -33,6 +33,7 @@ HINTS = {
     "not_applied": "this op was valid, but another op in the same turn was rejected, so nothing was written.",
     "precheck_failed": "profile precheck failed, so the op was not written.",
     "apply_failed": "profile apply failed, so the op was not written.",
+    "dropped": "this op was not applied. It is listed so the turn does not drop it silently.",
 }
 AUTHORS = ("agent", "server_fallback", "import", "user")
 DEFAULTS = {"profile_turn_rows": 5, "profile_turn_bytes": 800, "profile_sz_bytes": 1500, "profile_sz_rows": 12,
@@ -305,6 +306,21 @@ def detect_signal(msg):
     return ""
 
 
+_AGENT_MSG = re.compile(
+    r"(?i)(instructions to build|\bduty\s*=|\bduty_reason\b|\btool recap\b|^recap\s*:|\bBUILD_PROGRESS\b)"
+)
+
+
+def agent_authored_message(text):
+    """Duty text, a tool recap, or instructions aimed at Build. Not a user reply."""
+    t = str(text or "").strip()
+    if not t:
+        return False
+    if _USER_SAID.match(t):
+        return True
+    return bool(_AGENT_MSG.search(t))
+
+
 # ─── validation ───
 def _ev_norm(c, uid, ev, cur_eid):
     e = str(ev or "").strip().replace("[", "").replace("]", "")
@@ -473,6 +489,8 @@ def profile_results(raw, ignored=None, applied=None, done=False):
             continue
         if batch_failed:
             out.append({"op_index": i, "op": op, "status": "rejected", "error": "not_applied", "hint": HINTS["not_applied"]})
+            continue
+        out.append({"op_index": i, "op": op, "status": "rejected", "error": "dropped", "hint": HINTS["dropped"]})
     return out
 
 
@@ -837,6 +855,8 @@ def _new_row(c, n, eid, author, agent_name, conf, supersedes=None):
 def _stamp_applied(row, n):
     if isinstance(n, dict) and n.get("op_index") is not None:
         row["op_index"] = int(n["op_index"])
+    if isinstance(n, dict) and n.get("origin"):
+        row["origin"] = n["origin"]
     return row
 
 
@@ -995,6 +1015,10 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
         mark = _due_mark(c, nops + nrops)
         tn = int(_st(c, "turn_n", 0) or 0) + (1 if eid else 0)
         _st_set(c, "turn_n", tn)
+        for n in nops:
+            n["origin"] = "profile"
+        for n in nrops:
+            n["origin"] = "review"
         applied = _apply_ops(c, nops + nrops, eid, author, agent_name)
         if has_l2:
             if review:
@@ -1008,7 +1032,9 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
         new_ids = [a["id"][5:] for a in applied if a.get("op") in ("add", "supersede")]
         for key in _conflicts(c, new_ids):
             _open_duty(c, "profile_conflict", eid, "rows contradict: " + key, key, tn)
-        sig = detect_signal(user_msg) if (eid and user_msg and author == "agent") else ""
+        sig = ""
+        if eid and user_msg and author == "agent" and not agent_authored_message(user_msg):
+            sig = detect_signal(user_msg)
         handled = any(eid in (n.get("ev") or []) or "__current__" in (n.get("ev") or []) for n in nops + nrops if n["op"] in ("add", "supersede", "confirm", "retract"))
         if sig and not handled and _candidate_ok(c, sig, user_msg):
             _open_duty(c, "profile_candidate", eid, sig, None, tn)
@@ -1023,7 +1049,12 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
             _st_set(c, "l2_skip_streak", 0)
             expired.append(("l2", None, "profile_review skipped for 2 L2 windows"))
         c.commit()
-        res = {"profile_applied": applied, "profile_version": version(c), "profile_results": profile_results(ops, [], applied, done=True)}
+        visible = [dict(a) for a in applied if a.get("origin") != "review"]
+        for a in applied:
+            a.pop("origin", None)
+        for a in visible:
+            a.pop("origin", None)
+        res = {"profile_applied": applied, "profile_version": version(c), "profile_results": profile_results(ops, [], visible, done=True)}
         if warns:
             res["profile_warnings"] = warns
         if mark:
@@ -1144,6 +1175,9 @@ def _fallback_run(uid, expired):
         made = []
         for did, ev, signal in expired:
             if not ev:
+                continue
+            st = c.execute("SELECT status FROM profile_duties WHERE id=?", (did,)).fetchone()
+            if not st or st[0] != "fallback":
                 continue
             text = _event_user_text(c, ev)
             for r in _fallback_rows(text, signal):

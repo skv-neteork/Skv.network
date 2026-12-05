@@ -1012,7 +1012,18 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         r["profile_results"] = list(pc.get("profile_results") or [])
     _decorate(r, user, user_message, facts, launch_ok=bool(ok), l1_new=bool((l1_summary or "").strip()), keyword=True)
     _attach_hooks(r, user, _hook_events(ok, task_done, sensitive, _reset, context_state), session_id)
-    return _stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty)), user)
+    try:
+        from app.turn_pack import copy_l1_error
+        r = copy_l1_error(r, saved if isinstance(saved, dict) else None)
+    except Exception:
+        pass
+    out = _stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty)), user)
+    try:
+        from app.turn_pack import seal_first
+        out = seal_first(out)
+    except Exception:
+        pass
+    return out
 
 
 def seal_next(key, same=False):

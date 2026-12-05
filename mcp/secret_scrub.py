@@ -11,6 +11,10 @@ def scrub(s, sensitive=None):
     for x in sorted([x for x in (sensitive or []) if isinstance(x, str) and len(x.strip()) >= 3], key=len, reverse=True):
         s = s.replace(x.strip(), "[SECRET]")
     s = _RX[0].sub(lambda m: "[SECRET]" if m.group(1) != "SECRET" else m.group(0), s)
-    s = _RX[1].sub(lambda m: m.group(1) + "[SECRET]", s)
+    def _keep_decimal(m):
+        if re.fullmatch(r"\d+\.\d+", m.group(2) or ""):
+            return m.group(0)
+        return m.group(1) + "[SECRET]"
+    s = _RX[1].sub(_keep_decimal, s)
     s = _RX[2].sub("[SECRET]", s)
     return s.replace("[SECRET] [SECRET]", "[SECRET]")

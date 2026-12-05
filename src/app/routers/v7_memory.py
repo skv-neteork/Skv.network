@@ -1453,6 +1453,8 @@ async def remember(req: RememberRequest, request: Request = None):
     import sqlite3, json, time
     from app.account_memory import queue_turn, account_db_name
     saved = []
+    _l1_cover = None
+    _l1_error = None
     name = account_db_name(req.user_id)
     _vaulted = []
     _prof_on, _prof_note = False, None
@@ -1613,23 +1615,36 @@ async def remember(req: RememberRequest, request: Request = None):
                 _mvw.on_remember(req.user_id, _ev, _l1_sid, req.l2_map or None)
         except Exception as _e:
             print(f"[memory_v2] on_remember skipped: {_e}", flush=True)
-        if req.source_event_ids:   # agent names the turns its summary covers: exact range + source links
+        if req.source_event_ids or _l1_sid:   # named sources, plus a cover through this turn's head
             try:
-                _ids = [(x if "::" in x else req.user_id + "::" + x.replace("ev:", "")) for x in req.source_event_ids][:500]
                 _sc = sqlite3.connect(path, timeout=30)
-                _rows = [r[0] for r in _sc.execute("SELECT rowid FROM event_metadata WHERE event_id IN (%s)" % ",".join("?" * len(_ids)), _ids).fetchall()]
-                from app import source_links as _sl
-                _sl.ensure(_sc)
-                if _rows and _l1_sid:
-                    _sc.execute("UPDATE summary_l1 SET from_rowid=?, to_rowid=? WHERE session_id=?", (min(_rows), max(_rows), _l1_sid))
-                    _sl._put(_sc, "l1:" + _l1_sid, "l1", _ids, "agent", force=True)
-                if _rows and req.l2_map:
-                    _b = _sc.execute("SELECT id FROM summary_l2_blocks WHERE source='agent' ORDER BY id DESC LIMIT 1").fetchone()
-                    if _b:
-                        _sc.execute("UPDATE summary_l2_blocks SET from_rowid=?, to_rowid=? WHERE id=?", (min(_rows), max(_rows), _b[0]))
-                        _sl._put(_sc, "l2:" + str(_b[0]), "l2", _ids, "agent", force=True)
+                _ids, _rows = [], []
+                if req.source_event_ids:
+                    _ids = [(x if "::" in x else req.user_id + "::" + x.replace("ev:", "")) for x in req.source_event_ids][:500]
+                    _rows = [r[0] for r in _sc.execute("SELECT rowid FROM event_metadata WHERE event_id IN (%s)" % ",".join("?" * len(_ids)), _ids).fetchall()]
+                    from app import source_links as _sl
+                    _sl.ensure(_sc)
+                    if _rows and _l1_sid:
+                        _sl._put(_sc, "l1:" + _l1_sid, "l1", _ids, "agent", force=True)
+                    if _rows and req.l2_map:
+                        _b = _sc.execute("SELECT id FROM summary_l2_blocks WHERE source='agent' ORDER BY id DESC LIMIT 1").fetchone()
+                        if _b:
+                            _sc.execute("UPDATE summary_l2_blocks SET from_rowid=?, to_rowid=? WHERE id=?", (min(_rows), max(_rows), _b[0]))
+                            _sl._put(_sc, "l2:" + str(_b[0]), "l2", _ids, "agent", force=True)
+                    saved.append("sources:%d" % len(_rows))
+                if _l1_sid:
+                    _head = (_sc.execute("SELECT MAX(rowid) FROM event_metadata").fetchone() or [0])[0] or 0
+                    _same = []
+                    _evnow = next((x for x in saved if isinstance(x, str) and x.startswith(str(req.user_id) + "::")), None)
+                    if _evnow:
+                        _rr = _sc.execute("SELECT rowid FROM event_metadata WHERE event_id=?", (_evnow,)).fetchone()
+                        if _rr and _rr[0]:
+                            _same.append(_rr[0])
+                    from app.turn_pack import apply_l1_cover
+                    _l1_cover = apply_l1_cover(_sc, req.l1_summary, _rows, _same, _l1_sid, head=_head)
+                    if not (_l1_cover or {}).get("ok"):
+                        _l1_error = (_l1_cover or {}).get("error") or "l1_summary was not accepted"
                 _sc.commit(); _sc.close()
-                saved.append("sources:%d" % len(_rows))
             except Exception as _e:
                 print(f"[source_links] agent sources skipped: {_e}", flush=True)
     _cube_info = None
@@ -1776,6 +1791,8 @@ async def remember(req: RememberRequest, request: Request = None):
     except Exception as _e:
         print(f"[cubes_v2] remember duty skipped: {_e}", flush=True)
     _out = {"status": "ok", "saved": saved}
+    if _l1_error:
+        _out["l1_error"] = _l1_error
     if _prof_note:
         _out["profile_note"] = _prof_note
     for _pk, _pv in _prof_extra.items():
@@ -1819,7 +1836,7 @@ async def remember(req: RememberRequest, request: Request = None):
         _out["vault_note"] = "Secrets were moved to the vault; memory keeps [vault:<name>] references. Use POST /api/v7/vault/use."
     _dr_ctx = {}
     try:   # L1/L2 are written by the agent; the server only reminds when they are due (and summarizes only as a fallback)
-        if (req.query or req.response) and not req.l1_summary:
+        if (req.query or req.response) and not (_l1_cover or {}).get("ok"):
             _sc = sqlite3.connect(f"/data/skv/metadata_store/{name}.db", timeout=10)
             _mx = _sc.execute("SELECT MAX(rowid) FROM event_metadata").fetchone()[0] or 0
             _l1to = _sc.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()[0] or 0

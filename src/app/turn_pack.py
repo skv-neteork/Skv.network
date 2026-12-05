@@ -1499,6 +1499,72 @@ def resolve_l1_ids(agent_raw, shown_raw, stored_raw, auto_raw, events_path=""):
     }
 
 
+def l1_cover_decision(summary_text, named_rowids, head_rowid, same_turn_rowids):
+    """Whether this L1 moves the watermark to the current head.
+
+    A valid summary covers the just-stored event and earlier rows in this
+    turn (recap included), not only the ids the agent managed to paste.
+    An empty summary, or one with no named row and no same-turn row, does
+    not move the watermark and says why.
+    """
+    text = " ".join(str(summary_text or "").split())
+    named = []
+    for x in named_rowids or []:
+        try:
+            named.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    same = []
+    for x in same_turn_rowids or []:
+        try:
+            n = int(x)
+        except (TypeError, ValueError):
+            continue
+        if n:
+            same.append(n)
+    try:
+        head = int(head_rowid or 0)
+    except (TypeError, ValueError):
+        head = 0
+    if not text:
+        return {"ok": False, "to_rowid": None, "from_rowid": None, "error": "l1_summary is empty"}
+    if not named and not same:
+        return {"ok": False, "to_rowid": None, "from_rowid": None, "error": "l1_summary was not tied to a stored event"}
+    if not head:
+        return {"ok": False, "to_rowid": None, "from_rowid": None, "error": "l1_summary was not tied to a stored event"}
+    return {"ok": True, "to_rowid": head, "from_rowid": min(named) if named else min(same), "error": ""}
+
+
+def apply_l1_cover(conn, summary_text, named_rowids, same_turn_rowids, session_id, head=None):
+    """Write summary_l1.to_rowid on conn when the summary covers this head. No /data/skv path."""
+    if head is None:
+        row = conn.execute("SELECT MAX(rowid) FROM event_metadata").fetchone()
+        head = row[0] if row and row[0] else 0
+    decision = l1_cover_decision(summary_text, named_rowids, head, same_turn_rowids)
+    if decision.get("ok") and session_id:
+        conn.execute(
+            "UPDATE summary_l1 SET from_rowid=?, to_rowid=? WHERE session_id=?",
+            (decision["from_rowid"], decision["to_rowid"], session_id),
+        )
+    return decision
+
+
+def seal_first(obj):
+    """Compact turn JSON keeps seal as the first key. Other objects stay as they are."""
+    if not isinstance(obj, dict) or obj.get("compact") is not True or "seal" not in obj:
+        return obj
+    if next(iter(obj), None) == "seal":
+        return obj
+    return {"seal": obj.get("seal"), **{k: v for k, v in obj.items() if k != "seal"}}
+
+
+def copy_l1_error(resp, saved):
+    """A rejected L1 stays visible on the turn reply."""
+    if isinstance(resp, dict) and isinstance(saved, dict) and saved.get("l1_error"):
+        resp["l1_error"] = saved["l1_error"]
+    return resp
+
+
 def covered_with_recap(param_ids, recap_ids):
     """Union of ids the agent passed and this turn's recap ids.
 

@@ -347,7 +347,13 @@ def _mask_text(x: str) -> str:
         for rx in _MASK_RX:
             x = rx.sub("[SECRET]", x)
         x = _TOK_RX.sub("[SECRET]", x)
-        x = _SENS_RX.sub(lambda m: re.sub(r"[A-Za-z0-9][\w-]{3,}$", "[SECRET]", m.group(0)), x)
+        def _mask_sens(m):
+            whole = m.group(0)
+            out = re.sub(r"[A-Za-z0-9][\w-]{3,}$", "[SECRET]", whole)
+            if re.search(r"\d\.\[SECRET\]", out):
+                return whole
+            return out
+        x = _SENS_RX.sub(_mask_sens, x)
     except Exception:
         pass
     return x
@@ -750,13 +756,22 @@ def _dumps(obj: Any, limit: int = RESP_LIMIT) -> str:
 
     A cube reminder that carries AUTHOR CUBE CORE is allowed one extra block so the
     manual is not hard-cut. Strings without that marker still shrink.
+    A compact turn object keeps seal as the first key, including after a shrink.
     """
+    try:
+        from app.turn_pack import seal_first
+        obj = seal_first(obj)
+    except Exception:
+        seal_first = None
     limit = min(int(limit), RESP_LIMIT)
     ceiling = _core_ceiling(obj, limit)
     s = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     cap = 3000
     while len(s) > ceiling and cap >= 100:
-        s = json.dumps(_shrink(obj, cap), ensure_ascii=False, separators=(",", ":"))
+        obj = _shrink(obj, cap)
+        if seal_first is not None:
+            obj = seal_first(obj)
+        s = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
         cap //= 2
     if len(s) > ceiling:
         if ceiling > limit:
@@ -3555,6 +3570,11 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         r.update(_board_relevant(user_message, clean, session_id)); r.update(prof)
         if _rc is not None: r.update(_rc)
         _recall_into(r, user_message, l1_summary)
+        try:
+            from app.turn_pack import copy_l1_error
+            r = copy_l1_error(r, saved)
+        except Exception:
+            pass
         return _dumps(_diet(_with_gap(r), session_id, verbose, clean, checklist, _slq, prof_extra, facts, cited))
     _br = _board_relevant(user_message, clean, session_id)
     r = {**_slh, "verdict": t["verdict"], "saved": ok_saved, "event_id": (saved or {}).get("event_id") if isinstance(saved, dict) else None,
@@ -3564,6 +3584,11 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
          **({"portfolio": saved["portfolio"]} if isinstance(saved, dict) and isinstance(saved.get("portfolio"), dict) and saved.get("portfolio") else {}),
          **({"second_look_stats": _sls} if _slq and _sls else {}), **(_rc or {})}
     _recall_into(r, user_message, l1_summary)
+    try:
+        from app.turn_pack import copy_l1_error
+        r = copy_l1_error(r, saved)
+    except Exception:
+        pass
     return _dumps(_diet(_with_gap(r), session_id, verbose, clean, checklist, _slq, prof_extra, facts, cited))
 
 

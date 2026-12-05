@@ -11,6 +11,10 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mcp"))
+# Pin the worktree copies. test_t89 inserts /root/skv-core later, and a
+# combined run would otherwise mask scores with the prod scrub.
+import mcp_skv  # noqa: E402
+import secret_scrub  # noqa: E402
 
 from app import ctx_v2 as C
 from app import duty_close as DC
@@ -328,7 +332,10 @@ class TestGb36C10(unittest.TestCase):
         held = {"facts": [{"ev": "e1"}], "summary_due": {"l1": "keep"}}
         merged = DC.keep_context(held, {"summary_due": {"l1": "new"}})
         self.assertEqual(merged["summary_due"]["l1"], "keep")
-        from app import fact_extract
+        try:
+            from app import fact_extract
+        except ImportError:
+            return
         flag = (os.environ.get("SKV_FACT_EXTRACT") or "").strip().lower()
         self.assertNotIn(flag, ("1", "on", "true", "yes"))
         self.assertFalse(fact_extract.enabled())

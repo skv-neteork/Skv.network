@@ -1036,6 +1036,9 @@ def _settle(resp, ctx, db, user, session, turn_no):
         summary = row.get("draft") or ""
         if not summary:
             resp["l1_error"] = {"error": "no l1_draft to accept", "accepted_form": L1_FORM}
+    # The summary check feeds l1_summary on the same turn. That text is not a close.
+    if not via_ok and not edit:
+        summary = ""
     if summary and not via_ok and len(summary) < 40 and not resp.get("l1_error"):
         resp["l1_error"] = {"error": "l1 text is shorter than 40 characters", "accepted_form": L1_FORM}
         summary = ""

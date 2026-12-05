@@ -384,6 +384,201 @@ class TestGb36C10(unittest.TestCase):
         self.assertEqual(out["ctx"]["n_b"], 0)
         self.assertEqual(len(out["ctx"]["lines"]), 3)
 
+    def test_two_lists_keep_a_low_score_and_drop_b_under_the_floor(self):
+        from app.ctx_lists import for_turn, set_search
+        message = "raw user line about the rollout"
+        search_as = "context search after the diet fix"
+        seen = []
+
+        def search(text):
+            seen.append(text)
+            if text == message:
+                return [{"event_id": "a%d" % i, "text": "baseline row %d" % i, "cos": 0.1} for i in range(8)]
+            rows = [{"event_id": "low", "text": "below the floor", "cos": 0.2}]
+            rows += [{"event_id": "b%d" % i, "text": "extended row %d" % i, "cos": 0.7} for i in range(7)]
+            return rows
+
+        set_search(search)
+        try:
+            list_a, list_b = for_turn("c13-fixture", message, search_as=search_as, associations="memory line")
+        finally:
+            set_search(None)
+        self.assertEqual([row["event_id"] for row in list_a], ["a%d" % i for i in range(8)])
+        self.assertEqual([row["event_id"] for row in list_b], ["b%d" % i for i in range(7)])
+        self.assertTrue(any(search_as in text and "memory line" in text for text in seen))
+        self.assertTrue(any(len(text) > len(search_as) + len("memory line") for text in seen))
+        empty_a, empty_b = for_turn("c13-fixture", message, search_as="-", search_fn=search)
+        self.assertEqual(len(empty_a), 8)
+        self.assertEqual(empty_b, [])
+
+        def boom(_text):
+            raise RuntimeError("search failed")
+
+        self.assertEqual(for_turn("c13-fixture", message, search_as=search_as, search_fn=boom), ([], []))
+
+    def test_missing_index_does_not_load_a_model(self):
+        from app import ctx_lists
+        ctx_lists.set_search(None)
+        sys.modules.pop("app.semantic", None)
+        list_a, list_b = ctx_lists.for_turn(
+            "c13-no-such-user", "a question about memory", search_as="context search on this account",
+        )
+        self.assertEqual(list_a, [])
+        self.assertEqual(list_b, [])
+        self.assertNotIn("app.semantic", sys.modules)
+
+    def test_turn_builds_ctx_from_the_two_lists(self):
+        # Real turn() through the diet and the ctx attach. Room, HTTP, and the
+        # vector index are stubs, so this does not open the account shelf.
+        from app.ctx_lists import set_search
+        message = "Скажи есть смысл провести тестирование на моей памяти"
+        search_as = "тестирование контекстного поиска на памяти после правки списков"
+        associations = "контекст память"
+        os.environ["SKV_CTX_V2"] = "1"
+        os.environ["SKV_BASE_LANG"] = "0"
+        os.environ["SKV_RECALL_COMPONENT"] = "0"
+        tmp = tempfile.mkdtemp()
+        os.environ["SKV_TURN_PACK_DB"] = os.path.join(tmp, "pack.db")
+        track = mcp_skv._tr()
+        old_me = track.get("me")
+        track["me"] = "c13-fixture"
+        old_room = mcp_skv._ROOM_LOCAL
+        old_due = mcp_skv._sz_auto_due
+        old_core = mcp_skv._turn_core
+        mcp_skv._ROOM_LOCAL = False
+        mcp_skv._sz_auto_due = lambda: False
+
+        def fake_core(*_a, **_k):
+            return json.dumps({"mode": "context", "compact": True, "facts": []})
+
+        mcp_skv._turn_core = fake_core
+        seen = []
+
+        def search(text):
+            seen.append(text)
+            if text == message:
+                return [{"event_id": "a%d" % i, "text": "baseline row %d stays" % i, "cos": 0.1} for i in range(8)]
+            rows = [{"event_id": "low", "text": "below the floor", "cos": 0.2}]
+            rows += [{"event_id": "b%d" % i, "text": "extended row %d stays" % i, "cos": 0.7} for i in range(7)]
+            return rows
+
+        set_search(search)
+        try:
+            raw = mcp_skv.turn(
+                message, session_id="c13-test", compact=True,
+                search_as=search_as, associations=associations,
+            )
+            out = json.loads(raw)
+        finally:
+            set_search(None)
+            mcp_skv._turn_core = old_core
+            mcp_skv._sz_auto_due = old_due
+            mcp_skv._ROOM_LOCAL = old_room
+            if old_me is None:
+                track.pop("me", None)
+            else:
+                track["me"] = old_me
+            os.environ.pop("SKV_CTX_V2", None)
+            os.environ.pop("SKV_BASE_LANG", None)
+            os.environ.pop("SKV_RECALL_COMPONENT", None)
+            os.environ.pop("SKV_TURN_PACK_DB", None)
+        ctx = out.get("ctx") or {}
+        self.assertEqual(ctx.get("n_a"), 8)
+        self.assertEqual(ctx.get("n_b"), 7)
+        self.assertNotEqual(ctx.get("source"), "turn_facts")
+        self.assertIn("b0", ctx.get("map", {}).values())
+        self.assertNotIn("low", ctx.get("map", {}).values())
+        self.assertTrue(any(search_as in text for text in seen))
+
+    def test_turn_uses_the_line_user_for_a_string_and_a_list(self):
+        # Real turn(). The constitution caller is not the memory line. A list
+        # search_as is joined, and both lists still come back.
+        from app import ctx_lists
+        message = "Скажи есть смысл провести тестирование на моей памяти"
+        associations = "контекст память"
+        os.environ["SKV_CTX_V2"] = "1"
+        os.environ["SKV_BASE_LANG"] = "0"
+        os.environ["SKV_RECALL_COMPONENT"] = "0"
+        tmp = tempfile.mkdtemp()
+        os.environ["SKV_TURN_PACK_DB"] = os.path.join(tmp, "pack.db")
+        track = mcp_skv._tr()
+        old_me = track.get("me")
+        old_info = track.get("room_info")
+        track["me"] = "installed-by-not-the-line"
+        old_room = mcp_skv._ROOM_LOCAL
+        old_due = mcp_skv._sz_auto_due
+        old_core = mcp_skv._turn_core
+        mcp_skv._ROOM_LOCAL = False
+        mcp_skv._sz_auto_due = lambda: False
+
+        def fake_core(*_a, **_k):
+            return json.dumps({"mode": "context", "compact": True, "facts": []})
+
+        mcp_skv._turn_core = fake_core
+        seen = []
+
+        def search(text):
+            seen.append(text)
+            if text == message:
+                return [{"event_id": "a%d" % i, "text": "baseline row %d stays" % i, "cos": 0.1} for i in range(8)]
+            rows = [{"event_id": "low", "text": "below the floor", "cos": 0.2}]
+            rows += [{"event_id": "b%d" % i, "text": "extended row %d stays" % i, "cos": 0.7} for i in range(7)]
+            return rows
+
+        def line_user(_token):
+            return "line-owner"
+
+        ctx_lists.set_memory_user(line_user)
+        ctx_lists.set_search(search)
+        try:
+            track["room_info"] = {"user_id": "line-owner", "chain_id": "", "key_name": "main"}
+            raw = mcp_skv.turn(
+                message, session_id="c14-test", compact=True,
+                search_as="тестирование контекстного поиска на памяти после правки списков",
+                associations=associations,
+            )
+            out = json.loads(raw)
+            ctx = out.get("ctx") or {}
+            self.assertGreater(ctx.get("n_a") or 0, 0)
+            self.assertGreater(ctx.get("n_b") or 0, 0)
+            self.assertNotEqual(ctx.get("source"), "turn_facts")
+            self.assertEqual(ctx_lists.seen_user(), "line-owner")
+
+            seen.clear()
+            track["room_info"] = {}
+            listed = ["тестирование контекстного поиска", "на памяти после правки списков"]
+            raw = mcp_skv.turn(
+                message, session_id="c14-test", compact=True,
+                search_as=listed, associations=associations,
+            )
+            out = json.loads(raw)
+            ctx = out.get("ctx") or {}
+            self.assertGreater(ctx.get("n_a") or 0, 0)
+            self.assertGreater(ctx.get("n_b") or 0, 0)
+            self.assertNotEqual(ctx.get("source"), "turn_facts")
+            self.assertEqual(ctx_lists.seen_user(), "line-owner")
+            self.assertNotEqual(ctx_lists.seen_user(), "installed-by-not-the-line")
+            self.assertTrue(any("тестирование контекстного поиска" in text for text in seen))
+            self.assertFalse(any("[" in text for text in seen))
+        finally:
+            ctx_lists.set_search(None)
+            ctx_lists.set_memory_user(None)
+            mcp_skv._turn_core = old_core
+            mcp_skv._sz_auto_due = old_due
+            mcp_skv._ROOM_LOCAL = old_room
+            if old_me is None:
+                track.pop("me", None)
+            else:
+                track["me"] = old_me
+            if old_info is None:
+                track.pop("room_info", None)
+            else:
+                track["room_info"] = old_info
+            os.environ.pop("SKV_CTX_V2", None)
+            os.environ.pop("SKV_BASE_LANG", None)
+            os.environ.pop("SKV_RECALL_COMPONENT", None)
+            os.environ.pop("SKV_TURN_PACK_DB", None)
+
 
 if __name__ == "__main__":
     unittest.main()

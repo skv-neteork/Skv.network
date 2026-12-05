@@ -221,6 +221,118 @@ class TestGb36C10(unittest.TestCase):
         self.assertGreater(rate["after"], rate["before"])
         self.assertEqual(rate["n"], 4)
 
+    def test_stored_lines_and_recap_build_the_draft(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            DC.note_line(path, "u", "drafts", "e1", "draft", "Checked the desk item and closed the board row.", ts=1, date="2026-12-01")
+            DC.note_line(path, "u", "drafts", "e2", "draft", "Moved the seal check to a temp database and left the live store alone.", ts=1 + 7 * 3600, date="2026-12-02")
+            resp = {"summary_due": {"l1": DC.l1_due_line(2), "l1_pending": 2}, "duties": []}
+            DC.settle(resp, {"source_event_ids": "e1,e2"}, path, "u", "drafts", 1)
+            self.assertIn("desk item", resp["l1_draft"])
+            self.assertIn("seal check", resp["l1_draft"])
+            self.assertIn("Stage 2:", resp["l1_draft"])
+            recap = {"summary_due": {"l1": DC.l1_due_line(1), "l1_pending": 1}, "duties": []}
+            DC.settle(recap, {"recap": [{"answer": "The recap says the board row was closed cleanly."}]}, path, "u", "rec", 1)
+            self.assertIn("board row was closed", recap["l1_draft"])
+            long_line = "Checked the desk item and wrote the outcome in the log. " * 30
+            trimmed = DC.deterministic_draft([{"text": long_line, "ts": 1}], 1, raw_chars=1000)
+            self.assertLessEqual(len(trimmed), 60)
+            self.assertGreaterEqual(len(trimmed), 40)
+        finally:
+            os.remove(path)
+
+    def test_l2_auto_write_stops_and_keeps_facts(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        rows = [
+            {"text": "Checked the desk item and closed the board row.", "ts": 1, "date": "2026-12-01"},
+            {"text": "Moved the seal check to a temp database and left the live store alone.", "ts": 2, "date": "2026-12-02"},
+        ]
+        fact = "The desk note stays on the turn."
+        try:
+            both = {
+                "summary_due": {"l1": DC.l1_due_line(3), "l2": DC.l2_due_line(3), "l1_pending": 3},
+                "duties": [],
+            }
+            original_l2 = both["summary_due"]["l2"]
+            DC.settle(both, {"draft_rows": rows}, path, "u", "both", 1)
+            self.assertTrue(both["summary_due"]["l1"].startswith("[INFO]"))
+            self.assertEqual(both["summary_due"]["l2"], original_l2)
+            self.assertEqual(DC._load(path, "u", "both", "l2")["ignored"], 0)
+            self.assertTrue(DC._load(path, "u", "both", "l2")["draft"])
+            line = DC.l2_due_line(4)
+            resp = {
+                "summary_due": {"l2": line, "l2_pending": 4},
+                "duties": [],
+                "facts": [{"fact": fact}],
+                "seal": "🔐 SKV | #4·abcd | [READ ✓]",
+            }
+            for n in range(1, 5):
+                DC.settle(resp, {"nag_limit": 5, "draft_rows": rows}, path, "u", "l2only", n)
+                if n == 3:
+                    self.assertIn("[L1 ✗]", resp["seal"])
+                    self.assertIn("ERROR: PENDING_L1_CONFIRMATION", resp["summary_due"]["l2"])
+                resp["summary_due"] = {"l2": line, "l2_pending": 4}
+                resp["seal"] = "🔐 SKV | #4·abcd | [READ ✓]"
+            DC.settle(resp, {"nag_limit": 5, "draft_rows": rows}, path, "u", "l2only", 5)
+            self.assertTrue(resp.get("l2_auto"))
+            self.assertNotIn("[L1 ✗]", resp.get("seal") or "")
+            self.assertEqual(resp["facts"][0]["fact"], fact)
+            self.assertNotIn("l2", resp.get("summary_due") or {})
+            later = {"summary_due": {"l2": line}, "duties": [], "facts": [{"fact": fact}], "seal": "🔐 SKV | #4·abcd"}
+            DC.settle(later, {}, path, "u", "l2only", 6)
+            self.assertTrue(later.get("l2_auto"))
+            self.assertNotIn("l2", later.get("summary_due") or {})
+            self.assertIn("[2026-12-01]", resp.get("l2_draft") or "")
+        finally:
+            os.remove(path)
+
+    def test_profile_fact_form_and_fixture_precision(self):
+        self.assertIn('profile_fact: "yes"|"no"|"<text>"', DC.PROFILE_FORM)
+        self.assertIsNone(DC.profile_fact_offer("always check the log"))
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            offered = {"duties": []}
+            DC.settle(offered, {"message": "I always keep the board as the task list"}, path, "u", "pf", 1)
+            blob = " ".join(d.get("do", "") if isinstance(d, dict) else str(d) for d in offered["duties"])
+            self.assertIn('profile_fact: "yes"|"no"|"<text>"', blob)
+            closed = {"duties": [{"id": "profile_fact", "do": DC.PROFILE_FORM}]}
+            DC.settle(closed, {"profile_fact": "no", "message": "I always keep the board as the task list"}, path, "u", "pf2", 1)
+            self.assertEqual(closed.get("profile_fact_result"), "no")
+            self.assertNotIn("profile_applied", closed)
+            self.assertFalse(any(isinstance(d, dict) and d.get("id") == "profile_fact" for d in closed["duties"]))
+            bad = {"duties": []}
+            DC.settle(bad, {"profile_fact": "maybe"}, path, "u", "pf3", 1)
+            self.assertIn("accepted_form", str(bad.get("profile_fact_error")))
+            self.assertEqual(bad["profile_fact_error"]["accepted_form"], DC.PROFILE_FORM)
+        finally:
+            os.remove(path)
+        lines = ["always check item %d" % i for i in range(39)]
+        lines.append("I always keep the board as the task list")
+        score = DC.profile_precision(lines, [39])
+        self.assertEqual(score["loose"], 40)
+        self.assertEqual(score["kept"], 1)
+        self.assertEqual(score["precision"], 1.0)
+        self.assertAlmostEqual(score["loose_precision"], 1 / 40)
+        self.assertEqual(score["source"], "profile_precision fixture")
+
+    def test_summary_post_keeps_facts_and_extract_stays_off(self):
+        body = {"mode": "context", "facts": [{"ev": "e1", "fact": "The desk note stays."}]}
+        saved = {"l1_error": {"error": "short"}, "summary_due": {"l1": "due"}, "facts": []}
+        out = DC.keep_context(body, saved)
+        self.assertEqual(out["facts"], body["facts"])
+        self.assertEqual(out["l1_error"]["error"], "short")
+        self.assertEqual(out["summary_due"]["l1"], "due")
+        held = {"facts": [{"ev": "e1"}], "summary_due": {"l1": "keep"}}
+        merged = DC.keep_context(held, {"summary_due": {"l1": "new"}})
+        self.assertEqual(merged["summary_due"]["l1"], "keep")
+        from app import fact_extract
+        flag = (os.environ.get("SKV_FACT_EXTRACT") or "").strip().lower()
+        self.assertNotIn(flag, ("1", "on", "true", "yes"))
+        self.assertFalse(fact_extract.enabled())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,8 @@ This module does not call a model, does not open the network, and does not
 read /data/skv. An extractive clip is only the fallback when those lines
 are absent.
 """
+import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -221,19 +223,329 @@ def _seal_mark(resp, show):
     resp["seal"] = seal.replace(" " + mark, "").replace(mark, "")
 
 
-def profile_fact_offer(user_message):
-    """One conservative line from the user message. Agent text is not scanned.
+def l2_friction_line(ignored, pending=0):
+    """Same steps as L1. The protocol error token stays PENDING_L1_CONFIRMATION."""
+    n = int(ignored or 1)
+    try:
+        pend = int(pending or 0)
+    except (TypeError, ValueError):
+        pend = 0
+    action = "Close with " + L2_FORM
+    if n <= 1:
+        return "[INFO] " + action
+    if n == 2:
+        return "[WARNING] L2 overdue (%d). " % pend + action
+    return "[WARNING] L2 overdue (%d). ERROR: PENDING_L1_CONFIRMATION. " % pend + action
 
-    The offer is not a confirmed profile row. The earlier 1/40 figure is task
-    text, not a measurement this function makes.
+
+def _our_l2_line(text):
+    s = str(text or "")
+    return "l2_action=" in s
+
+
+def _apply_l2_friction(resp, line):
+    """Rewrite only our L2 lines. A cube close line and the C6 ask stay."""
+    due = resp.get("summary_due")
+    if isinstance(due, dict) and _our_l2_line(due.get("l2")):
+        due = dict(due)
+        due["l2"] = line
+        resp["summary_due"] = due
+    out = []
+    for d in resp.get("duties") or []:
+        if isinstance(d, dict) and (d.get("id") == "l2_overdue" or _our_l2_line(d.get("do"))):
+            item = dict(d)
+            item["do"] = line
+            item["close"] = line
+            out.append(item)
+        elif isinstance(d, str) and _our_l2_line(d):
+            out.append(line)
+        else:
+            out.append(d)
+    resp["duties"] = out
+
+
+PROFILE_FORM = 'profile_fact: "yes"|"no"|"<text>"'
+_FIRST = re.compile(r"\b(i|my|i'm|i've)\b", re.I)
+_STRONG = re.compile(r"\b(i work|my business|from now on)\b", re.I)
+
+
+def profile_fact_hit(user_message):
+    """User message only. A bare 'always' is not enough.
+
+    The caller passes the user line, never the agent draft. A hit is not a
+    confirmed profile row.
     """
+    raw = str(user_message or "")
+    if "\n" in raw:
+        return False
+    text = " ".join(raw.split())
+    if not text or text.endswith("?"):
+        return False
+    if _STRONG.search(text):
+        return True
+    return bool(_MARKERS.search(text) and _FIRST.search(text))
+
+
+def loose_marker(user_message):
+    """The old marker-only check. Kept so a fixture can show its precision."""
     text = " ".join(str(user_message or "").split())
-    if not text or not _MARKERS.search(text):
+    return bool(text) and bool(_MARKERS.search(text))
+
+
+def profile_precision(lines, real_indexes):
+    """Fixture score. real_indexes are the lines that are actually rules."""
+    loose = [i for i, text in enumerate(lines or []) if loose_marker(text)]
+    kept = [i for i, text in enumerate(lines or []) if profile_fact_hit(text)]
+    real = set(real_indexes or [])
+    good = sum(1 for i in kept if i in real)
+    loose_good = sum(1 for i in loose if i in real)
+    return {
+        "loose": len(loose),
+        "kept": len(kept),
+        "real": len(real),
+        "precision": (good / len(kept)) if kept else 0.0,
+        "loose_precision": (loose_good / len(loose)) if loose else 0.0,
+        "source": "profile_precision fixture",
+    }
+
+
+def profile_fact_offer(user_message):
+    """One line: the closing form, then a short quote of the user line."""
+    if not profile_fact_hit(user_message):
         return None
-    if "\n" in str(user_message or ""):
+    clip = " ".join(str(user_message).split())[:80].replace('"', "'")
+    return {"id": "profile_fact", "do": "%s | %s" % (PROFILE_FORM, clip)}
+
+
+def keep_context(body, saved):
+    """A summary accept must not drop facts or any other context already on the turn."""
+    if not isinstance(body, dict):
+        return body
+    out = dict(body)
+    if not isinstance(saved, dict):
+        return out
+    if saved.get("l1_error"):
+        out["l1_error"] = saved["l1_error"]
+    if saved.get("summary_due") and "summary_due" not in out:
+        out["summary_due"] = saved["summary_due"]
+    return out
+
+
+def _sess(session):
+    return (session or "s")[:80]
+
+
+def _id_list(raw):
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, (list, tuple)):
+        parts = list(raw)
+    else:
+        parts = re.split(r"[,\s]+", str(raw))
+    out = []
+    for part in parts:
+        s = str(part or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def _first_line(text):
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    line = " ".join(raw.splitlines()[0].split())
+    if len(line) < 15 or _EMPTY_WORD.match(line):
+        return ""
+    return line
+
+
+def _line_id(kind, text):
+    digest = hashlib.sha1(" ".join(str(text).split()).encode("utf-8", "replace")).hexdigest()[:12]
+    return "%s-%s" % (kind, digest)
+
+
+def _num_ts(value):
+    if value in (None, ""):
         return None
-    clip = text[:120].replace('"', "'")
-    return {"id": "profile_fact", "do": 'profile_fact: "%s"' % clip}
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def note_line(db, user, session, event_id, kind, text, ts=None, date=""):
+    """Store one draft or recap line on the turn-pack sidecar. No /data/skv."""
+    if not db:
+        return
+    line = _first_line(text)
+    if not line:
+        return
+    kind = "recap" if str(kind or "") == "recap" else "draft"
+    eid = str(event_id or "").strip() or _line_id(kind, line)
+    ts_v = _num_ts(ts)
+    if ts_v is None:
+        ts_v = 0.0
+    try:
+        c = _db(db)
+        try:
+            c.execute(
+                "INSERT INTO tp_draft_line(user_key, session, event_id, ts, kind, text, date) "
+                "VALUES(?,?,?,?,?,?,?) "
+                "ON CONFLICT(user_key, session, event_id, kind) DO UPDATE SET "
+                "ts=excluded.ts, text=excluded.text, date=excluded.date",
+                (_key(user), _sess(session), eid[:120], ts_v, kind, line[:500], str(date or "")[:40]),
+            )
+            c.commit()
+        finally:
+            c.close()
+    except Exception:
+        return
+
+
+def load_lines(db, user, session, event_ids):
+    """Lines whose event id is in the frozen or named set. Empty when none match."""
+    ids = _id_list(event_ids)[:200]
+    if not db or not ids:
+        return []
+    try:
+        c = _db(db)
+        try:
+            marks = ",".join("?" * len(ids))
+            found = c.execute(
+                "SELECT event_id, ts, kind, text, date FROM tp_draft_line "
+                "WHERE user_key=? AND session=? AND event_id IN (%s) ORDER BY ts, event_id" % marks,
+                [_key(user), _sess(session)] + ids,
+            ).fetchall()
+        finally:
+            c.close()
+    except Exception:
+        return []
+    out = []
+    for eid, ts, kind, text, date in found:
+        out.append({
+            "text": text or "",
+            "ts": ts,
+            "session": _sess(session),
+            "date": date or "",
+            "event_id": eid,
+            "kind": kind or "draft",
+        })
+    return out
+
+
+def _recap_items(recap):
+    if not recap:
+        return []
+    items = recap
+    if isinstance(recap, str):
+        s = recap.strip()
+        if not s:
+            return []
+        if s[0] in "[{":
+            try:
+                items = json.loads(s)
+            except Exception:
+                items = [{"answer": s}]
+        else:
+            items = [{"answer": s}]
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        return []
+    return items
+
+
+def _recap_rows(recap):
+    rows = []
+    for item in _recap_items(recap):
+        if isinstance(item, str):
+            text, eid, ts, date = item, "", None, ""
+        elif isinstance(item, dict):
+            text = item.get("answer") or item.get("text") or ""
+            eid = item.get("ref") or item.get("event_id") or ""
+            ts = item.get("ts")
+            date = item.get("date") or ""
+        else:
+            continue
+        line = _first_line(text)
+        if not line:
+            continue
+        rows.append({
+            "text": line,
+            "ts": ts,
+            "session": "",
+            "date": str(date or ""),
+            "event_id": str(eid or ""),
+            "kind": "recap",
+        })
+    return rows
+
+
+def note_turn_lines(db, user, session, ctx):
+    """Remember this turn's draft_summary and recap first lines for a later draft."""
+    if not db or not isinstance(ctx, dict):
+        return
+    if str(ctx.get("draft_summary") or "").strip():
+        note_line(
+            db, user, session, ctx.get("note_event_id"), "draft",
+            ctx.get("draft_summary"), ts=ctx.get("ts"), date=ctx.get("date") or "",
+        )
+    for row in _recap_rows(ctx.get("recap")):
+        note_line(
+            db, user, session, row.get("event_id"), "recap", row["text"],
+            ts=row.get("ts"), date=row.get("date") or "",
+        )
+
+
+def draft_ids(resp, ctx):
+    ids = _id_list((ctx or {}).get("source_event_ids"))
+    if ids:
+        return ids
+    due = resp.get("summary_due") if isinstance(resp, dict) else None
+    if isinstance(due, dict):
+        ids = _id_list(due.get("l1_source_event_ids"))
+        if ids:
+            return ids
+    return _id_list((ctx or {}).get("frozen_ids"))
+
+
+def _current_lines(ctx, session):
+    out = []
+    line = _first_line((ctx or {}).get("draft_summary") or "")
+    if line:
+        out.append({
+            "text": line,
+            "ts": (ctx or {}).get("ts"),
+            "session": session or "",
+            "date": str((ctx or {}).get("date") or ""),
+            "event_id": str((ctx or {}).get("note_event_id") or ""),
+            "kind": "draft",
+        })
+    for row in _recap_rows((ctx or {}).get("recap")):
+        row["session"] = row.get("session") or session or ""
+        out.append(row)
+    return out
+
+
+def rows_for_draft(resp, ctx, db, user, session):
+    """Stored lines for the frozen ids, else this turn's draft_summary and recap.
+
+    ctx draft_rows still win when nothing is stored, so older tests keep their draft.
+    The current draft_summary is not added twice when its event id was just stored.
+    """
+    ctx = ctx or {}
+    note_turn_lines(db, user, session, ctx)
+    rows = list(ctx.get("draft_rows") or [])
+    ids = draft_ids(resp, ctx)
+    stored = load_lines(db, user, session, ids) if db and ids else []
+    if stored:
+        seen = {_row_text(r) for r in stored}
+        extra = [r for r in rows if _row_text(r) and _row_text(r) not in seen]
+        return stored + extra
+    if rows:
+        return rows
+    return _current_lines(ctx, session)
 
 
 def _parse_action(raw):
@@ -254,6 +566,11 @@ def _db(path):
         "CREATE TABLE IF NOT EXISTS tp_duty_nag("
         "user_key TEXT, session TEXT, kind TEXT, ignored INT, last_shown INT, "
         "snooze_until INT, draft TEXT, auto INT, PRIMARY KEY(user_key, session, kind))"
+    )
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS tp_draft_line("
+        "user_key TEXT, session TEXT, event_id TEXT, ts REAL, kind TEXT, text TEXT, "
+        "date TEXT, PRIMARY KEY(user_key, session, event_id, kind))"
     )
     return c
 
@@ -546,6 +863,8 @@ def _pending_n(resp):
 
 
 def _offer_profile(resp, ctx):
+    if ctx.get("_profile_closed"):
+        return
     offer = profile_fact_offer(ctx.get("message") or "")
     if not offer:
         return
@@ -554,6 +873,123 @@ def _offer_profile(resp, ctx):
         return
     duties.append(offer)
     resp["duties"] = duties
+
+
+def _take_profile(resp, ctx):
+    """Accept profile_fact yes, no, or text. Does not write a profile row."""
+    if not isinstance(ctx, dict) or "profile_fact" not in ctx:
+        return
+    raw = ctx.get("profile_fact")
+    if raw is None or str(raw).strip() == "":
+        return
+    if "\n" in str(raw):
+        resp["profile_fact_error"] = {"error": "profile_fact must be one line", "accepted_form": PROFILE_FORM}
+        return
+    text = " ".join(str(raw).split())
+    low = text.lower()
+    if low in ("yes", "no") or len(text) >= 8:
+        resp["profile_fact_result"] = low if low in ("yes", "no") else "text"
+        ctx["_profile_closed"] = True
+        resp["duties"] = [
+            d for d in (resp.get("duties") or [])
+            if not (isinstance(d, dict) and d.get("id") == "profile_fact")
+        ]
+        return
+    resp["profile_fact_error"] = {
+        "error": "profile_fact was not yes, no, or text",
+        "accepted_form": PROFILE_FORM,
+    }
+
+
+def _clear_l2(resp, auto=False):
+    resp["duties"] = [d for d in (resp.get("duties") or []) if not _l2_only(d)]
+    due = resp.get("summary_due")
+    if not isinstance(due, dict):
+        return
+    due = dict(due)
+    due.pop("l2", None)
+    due.pop("l2_pending", None)
+    if auto:
+        due["l2_auto"] = True
+    if any(due.get(k) for k in ("l1", "l1_pending", "l1_auto", "l2_auto")):
+        resp["summary_due"] = due
+    else:
+        resp.pop("summary_due", None)
+
+
+def _pending_n2(resp):
+    due = resp.get("summary_due") if isinstance(resp, dict) else None
+    if not isinstance(due, dict):
+        return 0
+    for key in ("l2_pending", "l1_pending"):
+        try:
+            n = int(due.get(key) or 0)
+        except (TypeError, ValueError):
+            n = 0
+        if n:
+            return n
+    return 0
+
+
+def _present(resp, ctx):
+    _offer_profile(resp, ctx)
+    resp["duties"] = present_one(resp.get("duties") or [])
+    return resp
+
+
+def _quiet_l2(resp, ctx, db, user, session, rows):
+    """Store an L2 draft while L1 is the line on screen. Do not count an ignore."""
+    if not _l2_due(resp) or resp.get("l2_closed"):
+        return
+    row = _load(db, user, session, "l2")
+    if row.get("draft") or row.get("auto"):
+        return
+    draft = draft_text(_texts(resp, ctx), 2, rows=rows, raw_chars=ctx.get("raw_chars"))
+    if not draft:
+        return
+    row["draft"] = draft
+    _save(db, user, session, "l2", row)
+    resp["l2_draft"] = draft
+
+
+def _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, rows=None):
+    """Shown only when L1 is not the pending line. Auto-write uses the same draft."""
+    row = _load(db, user, session, "l2")
+    if row.get("auto"):
+        _clear_l2(resp, auto=True)
+        resp["l2_auto"] = True
+        _seal_mark(resp, False)
+        return _present(resp, ctx)
+    if row.get("snooze_until") and turn_no < int(row["snooze_until"]):
+        _clear_l2(resp, auto=False)
+        return _present(resp, ctx)
+    if rows is None:
+        rows = rows_for_draft(resp, ctx, db, user, session)
+    draft = draft_text(_texts(resp, ctx), 2, rows=rows, raw_chars=ctx.get("raw_chars"))
+    if draft:
+        row["draft"] = draft
+        resp["l2_draft"] = draft
+    row["ignored"] = int(row.get("ignored") or 0) + 1
+    show = row["ignored"] <= 3 or (turn_no - int(row.get("last_shown") or 0)) >= cooldown
+    if row["ignored"] >= limit and row.get("draft"):
+        row["last_shown"] = turn_no
+        row["auto"] = 1
+        resp["l2_auto"] = True
+        resp["l2_closed"] = True
+        resp["l2_draft"] = row["draft"]
+        _clear_l2(resp, auto=True)
+        _seal_mark(resp, False)
+        _save(db, user, session, "l2", row)
+        return _present(resp, ctx)
+    row["last_shown"] = turn_no if show else row.get("last_shown") or 0
+    _save(db, user, session, "l2", row)
+    if show:
+        _apply_l2_friction(resp, l2_friction_line(row["ignored"], _pending_n2(resp)))
+        _seal_mark(resp, int(row["ignored"]) >= 3)
+    else:
+        _clear_l2(resp, auto=False)
+        _seal_mark(resp, False)
+    return _present(resp, ctx)
 
 
 def settle(resp, ctx, db, user, session, turn_no):
@@ -573,14 +1009,15 @@ def _settle(resp, ctx, db, user, session, turn_no):
         resp["l1_error"] = ctx["l1_reject"]
     if ctx.get("l2_reject"):
         resp["l2_error"] = ctx["l2_reject"]
+    _take_profile(resp, ctx)
     row = _load(db, user, session, "l1")
     if row.get("auto"):
         _clear_l1(resp, auto=True)
         resp["l1_auto"] = True
         _seal_mark(resp, False)
-        _offer_profile(resp, ctx)
-        resp["duties"] = present_one(resp.get("duties") or [])
-        return resp
+        if _l2_due(resp) and not resp.get("l2_closed"):
+            return _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit)
+        return _present(resp, ctx)
     summary = str(ctx.get("l1_summary") or "").strip()
     edit = str(ctx.get("l1_edit") or "").strip()
     via_ok = _yes(ctx.get("l1_ok"))
@@ -646,12 +1083,18 @@ def _settle(resp, ctx, db, user, session, turn_no):
                 "accepted_form": L1_FORM,
             }
     if status["action"] == "snooze" and not accepted:
+        if kind == "l2":
+            row2 = _load(db, user, session, "l2")
+            row2["snooze_until"] = turn_no + status["n"]
+            _save(db, user, session, "l2", row2)
+            _clear_l2(resp, auto=False)
+            resp["l2_snoozed"] = status["n"]
+            return _present(resp, ctx)
         row["snooze_until"] = turn_no + status["n"]
         _save(db, user, session, "l1", row)
         _clear_l1(resp, auto=False)
         resp["l1_snoozed"] = status["n"]
-        resp["duties"] = present_one(resp.get("duties") or [])
-        return resp
+        return _present(resp, ctx)
     if status["action"] == "done" and not _l1_due(resp):
         resp["duty_closed"] = "DONE"
     if accepted:
@@ -659,19 +1102,18 @@ def _settle(resp, ctx, db, user, session, turn_no):
         if isinstance(built, dict) and not built.get("ok") and resp.get("next_step") == built.get("ready_call"):
             resp["next_step"] = "L1 accepted."
         _seal_mark(resp, False)
-        _offer_profile(resp, ctx)
-        resp["duties"] = present_one(resp.get("duties") or [])
-        return resp
+        return _present(resp, ctx)
     if not _l1_due(resp):
-        _offer_profile(resp, ctx)
-        resp["duties"] = present_one(resp.get("duties") or [])
-        return resp
+        if _l2_due(resp) and not resp.get("l2_closed"):
+            return _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit)
+        return _present(resp, ctx)
     if row.get("snooze_until") and turn_no < int(row["snooze_until"]):
         _clear_l1(resp, auto=False)
-        resp["duties"] = present_one(resp.get("duties") or [])
-        return resp
+        return _present(resp, ctx)
     texts = _texts(resp, ctx)
-    draft = draft_text(texts, 1, rows=ctx.get("draft_rows"), raw_chars=ctx.get("raw_chars"))
+    rows = rows_for_draft(resp, ctx, db, user, session)
+    _quiet_l2(resp, ctx, db, user, session, rows)
+    draft = draft_text(texts, 1, rows=rows, raw_chars=ctx.get("raw_chars"))
     if draft:
         row["draft"] = draft
         resp["l1_draft"] = draft
@@ -691,8 +1133,7 @@ def _settle(resp, ctx, db, user, session, turn_no):
         else:
             resp["l1_error"] = {"error": "auto L1 was not tied to a stored event", "accepted_form": L1_FORM}
         _save(db, user, session, "l1", row)
-        resp["duties"] = present_one(resp.get("duties") or [])
-        return resp
+        return _present(resp, ctx)
     row["last_shown"] = turn_no if show else row.get("last_shown") or 0
     _save(db, user, session, "l1", row)
     if show:
@@ -701,9 +1142,7 @@ def _settle(resp, ctx, db, user, session, turn_no):
     else:
         _clear_l1(resp, auto=False)
         _seal_mark(resp, False)
-    _offer_profile(resp, ctx)
-    resp["duties"] = present_one(resp.get("duties") or [])
-    return resp
+    return _present(resp, ctx)
 
 
 def replay_close_rate():

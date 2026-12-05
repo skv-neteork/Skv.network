@@ -3224,11 +3224,11 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         _fin = _room_finish_turn(res, agent_token, session_id, context_state, kind, _gsrc, recap, duty)
     else:
         _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty)
-    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary)
+    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap)
     return _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
 
 
-def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary=""):
+def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap=""):
     """Fact diet, window, duties, desk and next_step. After _bl_add so the language rule is visible. Never fails the turn."""
     try:
         o = json.loads(res) if isinstance(res, str) else res
@@ -3261,7 +3261,9 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "l2_action": l2_action or "",
             "l1_reject": l1_reject,
             "l2_reject": l2_reject,
-            "draft_rows": [{"text": draft_summary, "session": session_id or "mcp"}] if str(draft_summary or "").strip() else [],
+            "draft_summary": str(draft_summary or ""),
+            "recap": recap or "",
+            "note_event_id": _sid(_tr().get("last_eid") or ""),
             "load_portfolio": True,
             "actor": actor or "",
             "harvest": bool(actor),
@@ -3371,6 +3373,33 @@ def profile_pass_fields(pc, saved):
     return out
 
 
+def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_event_ids):
+    """POST a summary without a new dialogue line. Facts already on the turn stay.
+
+    Empty query and response: remember skips queue_turn, then still applies the cover.
+    A failed POST leaves the context body as it was.
+    """
+    if not isinstance(body, dict):
+        return body
+    if not (str(l1_summary or "").strip() or str(l2_summary or "").strip()):
+        return body
+    try:
+        from app.duty_close import keep_context
+        saved = _req("POST", "/remember", _uid_body({
+            "query": "",
+            "response": "",
+            "session_id": session_id or "mcp",
+            "l1_summary": l1_summary or "",
+            "l2_map": l2_summary or "",
+            "source_event_ids": [_sid(x.strip()) for x in re.split(r"[,\s]+", source_event_ids or "") if x.strip()],
+            "topic": "summary",
+            "client_key": "t-" + uuid.uuid4().hex,
+        }))
+        return keep_context(body, saved if isinstance(saved, dict) else {})
+    except Exception:
+        return body
+
+
 def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: str = "mcp", event_id: str = "",
          duty: str = "", duty_reason: str = "", task_done: bool = False, critical: str = "", lines: str = "",
          l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "",
@@ -3405,7 +3434,9 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         return _ensure_gap_counts(d, agent_token)
 
     if _rc is not None and not (draft or answer) and not _single:
-        return _dumps(_with_gap({"mode": "recap", **_rc, "next": "recaps saved; call turn(user_message, answer=<final>) for the current answer"}))
+        _recap_body = _with_gap({"mode": "recap", **_rc, "next": "recaps saved; call turn(user_message, answer=<final>) for the current answer"})
+        _recap_body = _accept_summary_on_context(_recap_body, session_id, l1_summary, l2_summary, source_event_ids)
+        return _dumps(_recap_body)
     _rsx = {}
     if _single:
         _rdu, _rpr, _rn = _rc.pop("_duties", None), _rc.pop("_prof", None) or {}, _rc.pop("_n_sealed", 0)
@@ -3475,10 +3506,13 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
             _DIET.log_context(COMPACT_DB, _caller_id() or "env", session_id or "mcp", _cres, "context_seal" if _rsx else "context")
         except Exception:
             pass
+        _cres = _accept_summary_on_context(_cres, session_id, l1_summary, l2_summary, source_event_ids)
         return _dumps(_cres)
     if not draft:
-        return _dumps(_with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
-                       **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx}))
+        _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
+                       **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx})
+        _plain = _accept_summary_on_context(_plain, session_id, l1_summary, l2_summary, source_event_ids)
+        return _dumps(_plain)
     clean = re.sub(r"\n?🔐 SKV \|[^\n]*", "", draft).rstrip()
     # deterministic check: cited ids must exist in THIS account
     cited = _real_cites(clean + "\n" + (draft_summary or ""))

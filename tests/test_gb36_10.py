@@ -2,6 +2,7 @@
 
 Temp sqlite only. No /data/skv, no network, no model.
 """
+import json
 import os
 import sqlite3
 import sys
@@ -339,6 +340,49 @@ class TestGb36C10(unittest.TestCase):
         flag = (os.environ.get("SKV_FACT_EXTRACT") or "").strip().lower()
         self.assertNotIn(flag, ("1", "on", "true", "yes"))
         self.assertFalse(fact_extract.enabled())
+
+    def test_ctx_keeps_a_block_when_the_self_diet_drops_facts(self):
+        # The caller's own room rows are dropped from facts. The numbered block
+        # still lists the hits the turn already retrieved. No cosine floor.
+        facts = []
+        for i, text in enumerate((
+            "deploy of C10 is on the server and the seal was saved",
+            "C11 draft check is not an L1 close and the id list stays",
+            "the next step after the rollout is the memory search",
+        )):
+            facts.append({
+                "ev": "e%d" % i,
+                "fact": text,
+                "score": 1.0 - i * 0.1,
+                "cos": 0.2,
+                "is_self": True,
+                "pack_soft": True,
+            })
+        os.environ["SKV_CTX_V2"] = "1"
+        tmp = tempfile.mkdtemp()
+        os.environ["SKV_TURN_PACK_DB"] = os.path.join(tmp, "pack.db")
+        track = mcp_skv._tr()
+        old_me = track.get("me")
+        track["me"] = "c12-fixture"
+        try:
+            raw = mcp_skv._t84_pack(
+                json.dumps({"mode": "context", "compact": True, "facts": facts}),
+                "статус после выката C10 C11 на прод; что дальше SKV",
+                "mcp", "", "", "", "", False, "", "", "",
+            )
+            out = json.loads(raw)
+        finally:
+            if old_me is None:
+                track.pop("me", None)
+            else:
+                track["me"] = old_me
+            os.environ.pop("SKV_CTX_V2", None)
+            os.environ.pop("SKV_TURN_PACK_DB", None)
+        self.assertEqual(out.get("facts"), [])
+        self.assertEqual(out["ctx"]["n_a"], 3)
+        self.assertEqual(out["ctx"]["n"], 3)
+        self.assertEqual(out["ctx"]["n_b"], 0)
+        self.assertEqual(len(out["ctx"]["lines"]), 3)
 
 
 if __name__ == "__main__":

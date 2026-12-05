@@ -3281,6 +3281,11 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
                 o["mini_step_zero"] = _mini
         except Exception:
             pass
+        # The diet may drop every row (this actor's own room events, the session tail).
+        # The numbered block is the baseline of hits already retrieved, before that drop.
+        prior_facts = []
+        if isinstance(o.get("facts"), list):
+            prior_facts = [dict(x) if isinstance(x, dict) else x for x in o["facts"]]
         _tp.finish(o, _ctx)
     except Exception as exc:
         print("[turn] pack skipped: %s" % type(exc).__name__, flush=True)
@@ -3292,15 +3297,19 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         _tc_plan.attach_gloss(o, _tc_plan.current_plan(), actor)
     except Exception:
         pass
-    _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as)
+    _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts)
     return _dumps(o)
 
 
-def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as):
-    """C8 block from hits the turn already has. Flag off returns the same dict and adds no key."""
+def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts=None):
+    """C8 block from hits the turn already has. Flag off returns the same dict and adds no key.
+
+    prior_facts is the list from before the fact diet. An empty snapshot falls
+    back to the packed list, which may have gained a window row.
+    """
     try:
         from app.ctx_v2 import maybe_attach
-        facts = o.get("facts") if isinstance(o, dict) else None
+        facts = prior_facts if prior_facts else (o.get("facts") if isinstance(o, dict) else None)
         maybe_attach(o, message=user_message or "", search_as=search_as or "", associations=associations or "",
                      session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
                      facts=facts or [])

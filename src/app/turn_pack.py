@@ -765,8 +765,14 @@ def _echoes_rule(text, rules):
         r = (rule or "").strip()
         if not r:
             continue
-        if s == r:
+        if s == r or s.startswith("duty_rules_unchanged"):
             return True
+        try:
+            from app.duty_rules import diet_line
+            if s == diet_line(r):
+                return True
+        except Exception:
+            pass
         if "\n" in s:
             head, tail = s.split("\n", 1)
             if tail.strip() == r and _CLOSE_HEAD.match(head.strip()):
@@ -775,34 +781,48 @@ def _echoes_rule(text, rules):
 
 
 def collapse_rule_echoes(resp):
-    """Keep each duty_rules sentence on the duty_rules object. Drop string copies."""
+    """Keep one duty_rules object. Drop later copies and string echoes of its rules."""
     if not isinstance(resp, dict):
         return
+    flat = []
+    for d in resp.get("duties") or []:
+        if isinstance(d, list):
+            flat.extend(d)
+        else:
+            flat.append(d)
     seen = set()
     rules = []
-    for d in resp.get("duties") or []:
+    merged = None
+    for d in flat:
         if not (isinstance(d, dict) and d.get("id") == "duty_rules"):
             continue
-        kept = []
+        if merged is None:
+            merged = dict(d)
+            merged["rules"] = []
         for r in d.get("rules") or []:
             if not isinstance(r, str):
-                kept.append(r)
+                merged["rules"].append(r)
                 continue
             s = r.strip()
             if not s or s in seen:
                 continue
             seen.add(s)
-            kept.append(r)
             rules.append(s)
-        d["rules"] = kept
+            merged["rules"].append(r)
     out = []
-    for d in resp.get("duties") or []:
-        if isinstance(d, dict) and d.get("id") == "duty_rules" and not d.get("rules"):
+    placed = False
+    for d in flat:
+        if isinstance(d, dict) and d.get("id") == "duty_rules":
+            if not placed and merged and merged.get("rules"):
+                out.append(merged)
+                placed = True
             continue
         if isinstance(d, str) and _echoes_rule(d, rules):
             continue
         out.append(d)
     resp["duties"] = out
+    if placed and "duty_rules" in resp:
+        resp.pop("duty_rules", None)
 
 
 def dedupe_summary_due(resp):
@@ -871,9 +891,11 @@ def _close_line(duty, n):
     if kind == "vote":
         return "vote: cube_vote или vote_nothing, висит %d хода" % n
     if kind == "l1":
-        return "L1: пришли l1_summary и source_event_ids, висит %d хода" % n
+        from app.duty_close import L1_FORM
+        return "L1: close with " + L1_FORM
     if kind == "l2":
-        return "L2: пришли l2_summary, висит %d хода" % n
+        from app.duty_close import L2_FORM
+        return "L2: close with " + L2_FORM
     if kind == "missed":
         return "missed: пришли recap по каждому ref, висит %d хода" % n
     if kind == "unsealed":
@@ -1533,6 +1555,67 @@ def l1_cover_decision(summary_text, named_rowids, head_rowid, same_turn_rowids):
     if not head:
         return {"ok": False, "to_rowid": None, "from_rowid": None, "error": "l1_summary was not tied to a stored event"}
     return {"ok": True, "to_rowid": head, "from_rowid": min(named) if named else min(same), "error": ""}
+
+
+def load_frozen_ids(db, user, session):
+    """Frozen reminder ids. An empty path returns nothing and does not open a default db."""
+    if not db:
+        return []
+    return _l1_freeze_load(db, user, session)
+
+
+def pack_db_for_server():
+    """Server-only pack path. Unit tests pass an explicit path instead of calling this."""
+    env = (os.environ.get("SKV_TURN_PACK_DB") or "").strip()
+    if env:
+        return env
+    parent = os.path.dirname(_DEFAULT_DB)
+    if parent and os.path.isdir(parent):
+        return _DEFAULT_DB
+    return ""
+
+
+def l1_cover_rowids(conn, explicit_ids, user_id, frozen_ids):
+    """Rowids for an L1 cover.
+
+    A non-empty explicit id list is used as given. Zero resolved rows stay empty.
+    An empty explicit list uses the frozen set, then the uncovered window.
+    """
+    def rows_for(ids):
+        norm = []
+        for raw in ids or []:
+            s = str(raw or "").strip()
+            if not s:
+                continue
+            if "::" not in s and user_id:
+                s = str(user_id) + "::" + s.replace("ev:", "")
+            norm.append(s)
+        if not norm:
+            return []
+        q = "SELECT rowid FROM event_metadata WHERE event_id IN (%s)" % ",".join("?" * len(norm))
+        return [r[0] for r in conn.execute(q, norm).fetchall()]
+
+    if isinstance(explicit_ids, str):
+        explicit = [x.strip() for x in explicit_ids.replace(",", " ").split() if x.strip()]
+    else:
+        explicit = [str(x).strip() for x in (explicit_ids or []) if str(x or "").strip()]
+    if explicit:
+        return rows_for(explicit)
+    if isinstance(frozen_ids, str):
+        frozen = [x.strip() for x in frozen_ids.replace(",", " ").split() if x.strip()]
+    else:
+        frozen = [str(x).strip() for x in (frozen_ids or []) if str(x or "").strip()]
+    found = rows_for(frozen) if frozen else []
+    if found:
+        return found
+    try:
+        to = conn.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()
+        watermark = int(to[0] or 0) if to else 0
+    except Exception:
+        watermark = 0
+    return [r[0] for r in conn.execute(
+        "SELECT rowid FROM event_metadata WHERE rowid>? ORDER BY rowid", (watermark,)
+    ).fetchall()]
 
 
 def apply_l1_cover(conn, summary_text, named_rowids, same_turn_rowids, session_id, head=None):
@@ -2233,6 +2316,11 @@ def _finish(resp, ctx):
         if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
             from app.signal_log import flush as _sig_flush
             _sig_flush()
+    except Exception:
+        pass
+    try:
+        from app.duty_close import settle
+        settle(resp, ctx, db, user, session, turn_no)
     except Exception:
         pass
     return resp

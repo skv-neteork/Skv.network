@@ -327,6 +327,11 @@ def observe(user, agent_token, items, duty="", duty_reason=""):
         if c is None:
             return out
         try:
+            cutoff = int(time.time()) - 48 * 3600
+            c.execute(
+                "update unsealed_gap set closed=1 where scope=? and closed=0 and t is not null and t<?",
+                (scope_key, cutoff),
+            )
             pre = {r[0] for r in _open_rows(c, scope_key)}
             opened_now = set()
             new_n = 0

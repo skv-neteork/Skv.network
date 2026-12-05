@@ -228,7 +228,7 @@ async def agent_feedback_get(k: str = "", key: str = "", text: str = "", kind: s
     def _mask(s):
         s = _re.sub(r"sk_[A-Za-z0-9_\-]{8,}", "[SECRET]", s or "")
         s = _re.sub(r"(?i)(password|passwd|pwd|token|secret|api[_-]?key|пароль)(\s*[:=]\s*)\S+", r"\1\2[SECRET]", s)
-        s = _re.sub(r"\b(?:\d[ -]?){13,19}\b", "[SECRET]", s)
+        s = _re.sub(r"(?<!\d\.)\b(?:\d[ -]?){13,19}\b", "[SECRET]", s)
         try:
             from app import memory_v2 as _mv
             s = _mv.mask_text(s)

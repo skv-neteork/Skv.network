@@ -338,22 +338,40 @@ def _tw_turn(saved: bool, seal_n: int = 0, ref=0) -> dict:
 _MASK_TOOLS = {"memory_search", "memory_event", "memory_dig", "memory_consult", "memory_start", "memory_bootstrap", "turn", "board_list"}
 _MASK_RX = [re.compile(r"\bsk_[A-Za-z0-9]{16,}"), re.compile(r"\b(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}"),
             re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"), re.compile(r"\b(?:AKIA|xox[bpa]-)[A-Za-z0-9-]{12,}"),
-            re.compile(r"\b(?:\d[ -]?){13,19}\b(?<=\d)")]
+            re.compile(r"(?<!\d\.)\b(?:\d[ -]?){13,19}\b(?<=\d)")]
 
 
 def _mask_text(x: str) -> str:
-    """Mask secret-like values in memory read results, the same way they are masked on save ([SECRET])."""
+    """Mask secret-like values in memory read results, the same way they are masked on save ([SECRET]).
+
+    A plain decimal (a score such as 0.4600123456789012) is not a secret. Integer pins still are.
+    """
+    saved = []
+    try:
+        x, saved = _SCRUB.shield_decimals(x)
+    except Exception:
+        saved = []
     try:
         for rx in _MASK_RX:
             x = rx.sub("[SECRET]", x)
         x = _TOK_RX.sub("[SECRET]", x)
         def _mask_sens(m):
             whole = m.group(0)
-            out = re.sub(r"[A-Za-z0-9][\w-]{3,}$", "[SECRET]", whole)
+            def _tail(tm):
+                start = tm.start()
+                if tm.group(0).isdigit() and start > 0 and whole[start - 1] == ".":
+                    return tm.group(0)
+                return "[SECRET]"
+            out = re.sub(r"[A-Za-z0-9][\w-]{3,}$", _tail, whole)
             if re.search(r"\d\.\[SECRET\]", out):
                 return whole
             return out
         x = _SENS_RX.sub(_mask_sens, x)
+    except Exception:
+        pass
+    try:
+        if saved:
+            x = _SCRUB.unshield_decimals(x, saved)
     except Exception:
         pass
     return x
@@ -423,7 +441,11 @@ def _post(name, r):
             d = json.loads(r)
             def walk(o, k=""):
                 if isinstance(o, str):
-                    return o if k in ("seal", "next_seal", "event_id", "ev", "id") else _mask_text(o)
+                    if k in ("seal", "next_seal", "event_id", "ev", "id", "score", "cos", "z"):
+                        return o
+                    if re.fullmatch(r"\d+\.\d+", o.strip()):
+                        return o
+                    return _mask_text(o)
                 if isinstance(o, list):
                     return [walk(v, k) for v in o]
                 if isinstance(o, dict):
@@ -2519,6 +2541,21 @@ def _seal_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_toke
     return out
 
 
+def _append_rules_once(duties, saved):
+    """One duty_rules object. A later copy of the same key is not appended."""
+    if not isinstance(duties, list) or not isinstance(saved, dict):
+        return duties
+    obj = saved.get("duty_rules")
+    if not isinstance(obj, dict) or not obj.get("rules"):
+        return duties
+    if any(isinstance(d, dict) and d.get("id") == "duty_rules" for d in duties):
+        return duties
+    item = dict(obj)
+    item["id"] = "duty_rules"
+    duties.append(item)
+    return duties
+
+
 def _recap_duties(resps: list, mts: list):
     """Duties of recap-sealed turns, built exactly like the draft path (each sealed recap = one /remember turn: L1/L2
     summary_due, cube duty / RATE / CUBE NUDGE, cube_harvest, duty_errors, profile duties, l1_overdue, missed_turns).
@@ -2532,10 +2569,11 @@ def _recap_duties(resps: list, mts: list):
         duties.insert(0, x) if front else duties.append(x)
     last = resps[-1] if resps else {}
     for d in resps:
-        for k in ("summary_due", "cube_duty", "duties", "duty_errors", "reminders", "duty_rules", "task_cube"):
+        for k in ("summary_due", "cube_duty", "duties", "duty_errors", "reminders", "task_cube"):
             if k == "summary_due" and d is not last: continue
             if d.get(k): add(_shrink(d.get(k), 300))
         for pd in d.get("profile_duties") or []: add(pd)
+    _append_rules_once(duties, last)
     for d in resps:
         if d.get("cube_harvest"): add(d["cube_harvest"], front=True)
     sd = last.get("summary_due")
@@ -3075,7 +3113,9 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          const_ack: bool = False, ack: str = "", context_reset: bool = False,
          context_compressed_at: str = "", compressed: bool = False, used_fact_ids: str = "",
          context_compacted: bool = False, last_seal: str = "", when: Union[dict, str] = "",
-         used_ids: str = "", reminder_status: str = "", associations: str = "") -> str:
+         used_ids: str = "", reminder_status: str = "", associations: str = "",
+         l1_ok: bool = False, l1_edit: str = "", l2_ok: bool = False, l2_edit: str = "",
+         duty_status: str = "", l1_action: str = "", l2_action: str = "") -> str:
     """ONE CALL PER TURN: self-check context + save + seal. Write your draft privately, then call
     turn(user_message=<exact user text>, draft=<draft>) BEFORE the user sees it.
     The server does NOT judge the meaning of the draft. It returns: memory facts with [ev:id] (deduped, latest only),
@@ -3086,8 +3126,8 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     (it replaces the saved version, same seal). Without draft: context only (facts, cubes, checklist), nothing saved.
     duty=cube_nothing|vote_nothing + duty_reason; task_done=true at task end; critical=<lasting fact; several: separate with " | ">; sensitive=<exact secret strings in this turn, "|"-separated: masked as [SECRET] before saving>. YOU write L1/L2/critical/sensitive; the server is only a late fallback (source=server_fallback).
     L1/L2 are YOUR job (the server only fills gaps you leave): when summary_due says so (about every 15 turns) or a topic
-    closes, send l1_summary=<stages: done / decided / outcome> and source_event_ids="<ev ids it covers, comma-separated>";
-    after about 10 L1, l2_summary=<one headline per stage + open items>.
+    closes, send l1_action="ok" to accept l1_draft, or l1_action="edit: <stages>". l1_ok=true and l1_edit= also work.
+    Omit source_event_ids and the server uses the frozen set. l2_action="ok" or l2_edit= closes L2 the same way.
     COMPACT MODE (opt-in, compact=true): self-check FIRST, then send the FINAL answer once as answer=<final text>
     (draft= stays a backward-compatible alias). It is saved verbatim and sealed but never echoed back. Optional
     draft_summary=<5-8 words: what you checked, changed or decided, and the result> is stored on the previous event. search_as=<3-8 words of what the user MEANS, or exactly -. A short line without it is saved and comes back status=revise with no facts and no seal; resend only search_as. facts: max 3, only strong hits (>=0.7 of best score), each
@@ -3155,6 +3195,23 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         })
     except Exception as _exc:
         print("[17c] meta skipped: %s" % type(_exc).__name__, flush=True)
+    _l1_reject = _l2_reject = None
+    try:
+        from app.duty_close import resolve_summaries
+        _rs = resolve_summaries(
+            l1_summary, l2_summary, l1_ok, l1_edit, l2_ok, l2_edit,
+            l1_action=l1_action, l2_action=l2_action,
+            user=_caller_id() or "", session=session_id or "mcp",
+            db=os.environ.get("SKV_TURN_PACK_DB") or "",
+        )
+        if _rs.get("l1_summary"):
+            l1_summary = _rs["l1_summary"]
+        if _rs.get("l2_summary"):
+            l2_summary = _rs["l2_summary"]
+        _l1_reject = _rs.get("l1_error")
+        _l2_reject = _rs.get("l2_error")
+    except Exception:
+        pass
     res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, second_look=second_look, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)))
     _gsrc = answer or draft or ""
     if not _gsrc and recap:
@@ -3167,11 +3224,11 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         _fin = _room_finish_turn(res, agent_token, session_id, context_state, kind, _gsrc, recap, duty)
     else:
         _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty)
-    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as)
+    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary)
     return _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
 
 
-def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as=""):
+def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary=""):
     """Fact diet, window, duties, desk and next_step. After _bl_add so the language rule is visible. Never fails the turn."""
     try:
         o = json.loads(res) if isinstance(res, str) else res
@@ -3195,6 +3252,16 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "l1_just_saved": bool(str(l1_summary or "").strip()),
             "l1_summary": l1_summary or "",
             "l2_summary": l2_summary or "",
+            "l1_ok": l1_ok,
+            "l1_edit": l1_edit or "",
+            "l2_ok": l2_ok,
+            "l2_edit": l2_edit or "",
+            "duty_status": duty_status or "",
+            "l1_action": l1_action or "",
+            "l2_action": l2_action or "",
+            "l1_reject": l1_reject,
+            "l2_reject": l2_reject,
+            "draft_rows": [{"text": draft_summary, "session": session_id or "mcp"}] if str(draft_summary or "").strip() else [],
             "load_portfolio": True,
             "actor": actor or "",
             "harvest": bool(actor),
@@ -3228,11 +3295,13 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
 
 
 def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as):
-    """C8 block. Flag off returns the same dict and adds no key."""
+    """C8 block from hits the turn already has. Flag off returns the same dict and adds no key."""
     try:
         from app.ctx_v2 import maybe_attach
+        facts = o.get("facts") if isinstance(o, dict) else None
         maybe_attach(o, message=user_message or "", search_as=search_as or "", associations=associations or "",
-                     session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "")
+                     session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
+                     facts=facts or [])
     except Exception:
         pass
 
@@ -3536,9 +3605,10 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         t["verdict"] = "revise"
     duties = []
     if isinstance(saved, dict):
-        for k in ("summary_due", "cube_duty", "duties", "duty_errors", "reminders", "duty_rules", "task_cube"):
+        for k in ("summary_due", "cube_duty", "duties", "duty_errors", "reminders", "task_cube"):
             if saved.get(k):
                 duties.append(_shrink(saved.get(k), 300))
+        _append_rules_once(duties, saved)
         if saved.get("cube_harvest"):
             duties.insert(0, saved["cube_harvest"])
         if saved.get("status") == "revise" and saved.get("profile_errors"):
@@ -3864,7 +3934,7 @@ _SLOT_RX = [
     ("codeword/password", re.compile(r"(?:code ?word|secret (?:code|word|phrase)|password|passcode|passphrase|pin|пароль|кодов\w* слов\w*|секретн\w* (?:код|слово)\w*)[^.\n]{0,20}?(?:is|=|:|—|-|это)?\s*[\"«']?([A-Za-z0-9][\w-]{2,})", re.I)),
 ]
 _SENS_RX = re.compile(r"(?:code ?word|secret (?:word|code|phrase)|password|passcode|passphrase|\bpin\b|api key|token|пароль|кодов\w* слов\w*|секретн\w* (?:код|слово))\s*(?:is|was|=|:|—|-|это|теперь|now)\s*[\"«']?(?=[^\s\"«']*[\d-])[A-Za-z0-9][\w-]{3,}"
-                      r"|\bsk_[A-Za-z0-9]{16,}|\b[a-f0-9]{32,}\b|\bgh[pous]_[A-Za-z0-9]{20,}|\bAKIA[A-Z0-9]{12,}", re.I)
+                      r"|\bsk_[A-Za-z0-9]{16,}|(?<!\.)\b[a-f0-9]{32,}\b|\bgh[pous]_[A-Za-z0-9]{20,}|\bAKIA[A-Z0-9]{12,}", re.I)
 
 _TOK_RX = re.compile(r"\b[A-Z]{3,}-[A-Z]{3,}-\d{2,}\b")
 SENS_NOTE = "sensitive: secret-like value; do not repeat it unless the user asks for it"

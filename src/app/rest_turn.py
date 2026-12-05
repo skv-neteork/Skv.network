@@ -972,11 +972,11 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     if isinstance(saved, dict) and isinstance(saved.get("task_cube"), dict) and saved["task_cube"].get("note") and not ext:
         duties = ["TASK CUBE: " + str(saved["task_cube"]["note"])] + duties   # T71
     if isinstance(saved, dict) and isinstance(saved.get("duty_rules"), dict) and saved["duty_rules"].get("rules") and not ext:
-        try:
-            from app.duty_rules import diet_block
-            duties = diet_block(saved["duty_rules"]["rules"], user, session_id or "rest", COMPACT_DB) + duties
-        except Exception:
-            duties = [str(x)[:180] for x in saved["duty_rules"]["rules"]] + duties
+        _has_rules = any(isinstance(d, dict) and d.get("id") == "duty_rules" for d in duties)
+        if not _has_rules:
+            _obj = dict(saved["duty_rules"])
+            _obj["id"] = "duty_rules"
+            duties = [_obj] + duties
     prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties", "profile_ignored", "profile_results", "profile_note")
             if isinstance(saved, dict) and saved.get(k)}
     prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, compact).items() if k not in prof})
@@ -1021,7 +1021,10 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     try:
         from app.ctx_v2 import maybe_attach
         out = maybe_attach(out, message=user_message or "", search_as=search_as or "", associations=associations or "",
-                           session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "")
+                           session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
+                           facts=out.get("facts") if isinstance(out, dict) else [])
+        from app.turn_pack import collapse_rule_echoes
+        collapse_rule_echoes(out)
     except Exception:
         pass
     try:

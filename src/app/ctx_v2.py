@@ -226,19 +226,70 @@ def fetch_lists(fn_a, fn_b):
         return fa.result(), fb.result()
 
 
+_SUMMARY_MARK = re.compile(r"\[l[12]\]", re.I)
+_SUMMARY_KIND = {"l1", "l2", "summary", "summary_l1", "summary_l2"}
+
+
+def _is_summary_row(raw):
+    if not isinstance(raw, dict):
+        return False
+    kind = str(raw.get("kind") or raw.get("layer") or "").lower()
+    if kind in _SUMMARY_KIND:
+        return True
+    text = str(raw.get("text") or raw.get("fact") or raw.get("summary") or "")
+    return bool(_SUMMARY_MARK.search(text))
+
+
+def downrank(items):
+    """Q/A rows first. Summary rows stay, after the Q/A rows, in their own order."""
+    qa, summ = [], []
+    for raw in items or []:
+        (summ if _is_summary_row(raw) else qa).append(raw)
+    return qa + summ
+
+
 def _as_item(raw):
     if not isinstance(raw, dict):
         return None
-    eid = str(raw.get("event_id") or "").strip()
+    eid = str(raw.get("event_id") or raw.get("ev") or "").strip()
+    if eid.startswith("ev:"):
+        eid = eid[3:]
     if not eid:
         return None
+    text = str(raw.get("text") or raw.get("fact") or raw.get("summary") or "")
+    cos = raw.get("cos")
+    if cos is None and raw.get("score") is not None:
+        cos = raw.get("score")
     item = {
         "event_id": eid,
-        "text": str(raw.get("text") or ""),
-        "cos": raw.get("cos"),
+        "text": text,
+        "cos": cos,
         "vec": raw.get("vec"),
     }
     return item
+
+
+def from_facts(facts, cap=15):
+    """Split already-retrieved hits into list A and list B. No new vector search.
+
+    The first eight stay in A. The rest go to B with cos 1.0 so a cosine floor
+    does not drop a hit the turn already has. source for the block is turn_facts.
+    """
+    rows = downrank(facts or [])
+    a, b = [], []
+    for i, raw in enumerate(rows):
+        if i >= cap:
+            break
+        item = _as_item(raw)
+        if not item:
+            continue
+        if len(a) < 8:
+            a.append(item)
+        else:
+            item = dict(item)
+            item["cos"] = 1.0
+            b.append(item)
+    return a, b
 
 
 def _top(items, n, skip, pred=None):
@@ -286,6 +337,9 @@ def build_block(list_a, list_b, facts=None, exclude=None, b_scores=None, cos_b=N
     if dup is None:
         dup = dup_cos()
     skip = set(exclude or [])
+    list_a = downrank(list_a)
+    list_b = downrank(list_b)
+    facts = downrank(facts)
     chosen_a = _top(list_a, 8, skip)
     stats = z_stats(b_scores if b_scores is not None else [it.get("cos") for it in (list_b or []) if isinstance(it, dict)], z, z_low_value)
     if zcut:
@@ -591,7 +645,17 @@ def maybe_attach(reply, message="", search_as="", associations="", session_id=""
         return reply
     try:
         query = strip_meta(" ".join(x for x in (str(message or ""), str(search_as or ""), str(associations or "")) if x))
-        block = build_block(list_a or [], list_b or [], facts=facts or [], exclude=exclude or [], b_scores=b_scores)
+        source = ""
+        use_facts = list(facts or [])
+        use_a = list(list_a or [])
+        use_b = list(list_b or [])
+        if not use_a and not use_b and use_facts:
+            use_a, use_b = from_facts(use_facts)
+            use_facts = []
+            source = "turn_facts"
+        block = build_block(use_a, use_b, facts=use_facts, exclude=exclude or [], b_scores=b_scores)
+        if source:
+            block["source"] = source
         block["query"] = query
         block["protocol"] = protocol_text()
         if conn is not None or used_ids:

@@ -1640,10 +1640,18 @@ async def remember(req: RememberRequest, request: Request = None):
                         _rr = _sc.execute("SELECT rowid FROM event_metadata WHERE event_id=?", (_evnow,)).fetchone()
                         if _rr and _rr[0]:
                             _same.append(_rr[0])
+                    if not req.source_event_ids:
+                        from app.turn_pack import l1_cover_rowids, load_frozen_ids, pack_db_for_server
+                        _pack = pack_db_for_server()
+                        _frozen = load_frozen_ids(_pack, req.user_id, req.session_id or "") if _pack else []
+                        _rows = l1_cover_rowids(_sc, [], req.user_id, _frozen)
                     from app.turn_pack import apply_l1_cover
                     _l1_cover = apply_l1_cover(_sc, req.l1_summary, _rows, _same, _l1_sid, head=_head)
                     if not (_l1_cover or {}).get("ok"):
                         _l1_error = (_l1_cover or {}).get("error") or "l1_summary was not accepted"
+                        from app.duty_close import L1_FORM
+                        if L1_FORM not in str(_l1_error):
+                            _l1_error = (str(_l1_error) + " Accepted form: " + L1_FORM).strip()
                 _sc.commit(); _sc.close()
             except Exception as _e:
                 print(f"[source_links] agent sources skipped: {_e}", flush=True)
@@ -1841,21 +1849,19 @@ async def remember(req: RememberRequest, request: Request = None):
             _mx = _sc.execute("SELECT MAX(rowid) FROM event_metadata").fetchone()[0] or 0
             _l1to = _sc.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()[0] or 0
             _due = {}
+            from app.duty_close import l1_due_line, l2_due_line
             if _mx - _l1to >= 15:
-                _f = _sc.execute("SELECT event_id FROM event_metadata WHERE rowid>? ORDER BY rowid LIMIT 1", (_l1to,)).fetchone()
-                _due["l1"] = ("%d turns since the last L1 (from ev:%s): in your next turn send l1_summary (chronological stages: done / decided / outcome, about 5-8%% of the raw text) "
-                              "and source_event_ids = the ev ids it covers. Also send it when a topic closes. The server summarizes only what you leave uncovered." % (_mx - _l1to, (_f[0] if _f else "").split("::")[-1]))
+                _due["l1"] = l1_due_line(_mx - _l1to, overdue=False)
                 _ids = [r[0].split("::")[-1] for r in _sc.execute("SELECT event_id FROM event_metadata WHERE rowid>? ORDER BY rowid LIMIT 40", (_l1to,)).fetchall()]
                 _due["l1_source_event_ids"] = ",".join(_ids)   # ready to paste: the agent only writes the text
                 _due["l1_pending"] = _mx - _l1to
                 if _mx - _l1to >= 20:   # escalation wording (reminder, never a block)
-                    _due["l1"] = ("L1 OVERDUE (%d turns uncovered, the server fallback will soon write it for you): in THIS turn add "
-                                  "l1_summary='<stages: done / decided / outcome>' and source_event_ids=l1_source_event_ids from this field." % (_mx - _l1to))
+                    _due["l1"] = l1_due_line(_mx - _l1to, overdue=True)
             _l2to = _sc.execute("SELECT MAX(to_rowid) FROM summary_l2_blocks WHERE source IN ('agent')").fetchone()[0] or 0
             _nl1 = _sc.execute("SELECT COUNT(*) FROM summary_l1 WHERE to_rowid > ?", (_l2to,)).fetchone()[0] or 0
             _dr_ctx.update(l1_pending=_mx - _l1to, nl1=_nl1)
             if _nl1 >= 10:
-                _due["l2"] = "%d L1 summaries since the last L2: send l2_summary (one headline per stage + open items, about 5%% of those L1) with source_event_ids." % _nl1
+                _due["l2"] = l2_due_line(_nl1)
             _sc.close()
             if _due:
                 _out["summary_due"] = _due

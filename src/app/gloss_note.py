@@ -8,6 +8,8 @@ import os
 import re
 import sqlite3
 
+from app import digest_check
+
 _TOKENIZER = os.environ.get(
     "SKV_MML_TOKENIZER",
     "/data/skv/models/models--Qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx-Q"
@@ -44,7 +46,7 @@ def essence_prepend(old, search_as):
 
 def essence_outcome(old, draft_summary):
     """Second line of the note. The earlier essence text stays under it."""
-    note = re.sub(r"\s+", " ", (draft_summary or "").strip())[:160]
+    note = re.sub(r"\s+", " ", (draft_summary or "").strip())[:220]   # digest + [keys: ...]
     if not note:
         return old or ""
     line = "→ " + note
@@ -197,7 +199,10 @@ def refresh_fts(conn, event_id):
 
 def _apply_essence(conn, event_id, new_essence):
     conn.execute("UPDATE event_metadata SET essence=? WHERE event_id=?", (new_essence, event_id))
-    refresh_fts(conn, event_id)
+    try:
+        refresh_fts(conn, event_id)
+    except Exception:
+        pass
 
 
 def stamp_search_as(path, event_id, search_as):
@@ -233,10 +238,17 @@ def stamp_outcome(path, event_id, draft_summary, reembed=True):
         ).fetchone()
         if not row:
             return ""
-        updated = essence_outcome(row[0], draft_summary)
+        raw = row[1]
+        try:
+            draft = digest_check.prepare(draft_summary, raw)
+        except Exception:
+            draft = draft_summary
+        if not draft:
+            print("[gloss_note] digest rejected", flush=True)
+            return ""
+        updated = essence_outcome(row[0], draft)
         _apply_essence(conn, event_id, updated)
         conn.commit()
-        raw = row[1]
     except sqlite3.Error:
         return ""
     finally:

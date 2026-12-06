@@ -85,7 +85,15 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
             essence = essence_prepend(essence, kept[0])
         on_this = str(draft_summary or "").strip() and (not note_event_id or note_event_id == event_id)
         if on_this:
-            essence = essence_outcome(essence, draft_summary)
+            try:
+                from app import digest_check
+                prepared = digest_check.prepare(draft_summary, dialogue)
+            except Exception:
+                prepared = draft_summary
+            if not prepared:
+                print("[memory] digest rejected", flush=True)
+            else:
+                essence = essence_outcome(essence, prepared)
         if headline(essence):
             embed_text = vector_text(essence, dialogue)
     except Exception as exc:

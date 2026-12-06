@@ -167,5 +167,13 @@ class TestDigestCheck(unittest.TestCase):
             conn.close()
 
 
+class TitleRealCases(unittest.TestCase):
+    def test_spec_examples(self):
+        from app import digest_check as D
+        self.assertEqual(D.title_from_l1("28.11 вечер. Сделано: step_zero один раз на сервере и тесты"), "step_zero один раз на сервере и")
+        self.assertEqual(D.title_from_l1("Сделано: step_zero один раз"), "step_zero один раз")
+        self.assertEqual(D.title_from_l1("Title: Сборка C16 на копии\nСделано: всё"), "Сборка C16 на копии")
+
+
 if __name__ == "__main__":
     unittest.main()

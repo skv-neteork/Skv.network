@@ -14,6 +14,8 @@ The search account is the memory line of the key, not the constitution caller.
 import os
 import sqlite3
 
+from app import ctx_label
+
 _SEARCH = None
 _MEMORY_USER = None
 _SEEN_USER = ""
@@ -248,6 +250,21 @@ def _build(user, message, search_as, associations, search_fn, allow_ids):
     if fn is None:
         fn = _default_search(user)
     raw_message = strip_meta(message or "").strip()
+
+    # Status/recent shortcut.  If the turn is a short status-style line and the
+    # flag is on, recent dialogue rows are the whole context block.  The helper
+    # never raises; a failure simply falls through to the normal path.
+    try:
+        status_recent_flag = (os.environ.get("SKV_CTX_STATUS_RECENT", "1") or "1").strip().lower()
+        status_recent_on = status_recent_flag in ("1", "on", "true", "yes")
+        if status_recent_on and ctx_label.is_status(message, search_as):
+            path = os.path.join(_STORE, _account(user) + ".db")
+            recent = ctx_label.recent_rows(path, 5)
+            if recent:
+                return recent, []
+    except Exception:
+        pass
+
     b_text = " ".join(p for p in (_piece(search_as), _piece(associations)) if p).strip()
 
     def run_a():
@@ -303,6 +320,25 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
         user, msg, search_as=sa, associations=assoc,
         allow_ids=allow_ids,
     )
+
+    # Label candidates and optionally append a couple of L1 candidates to list B.
+    try:
+        if list_a or list_b:
+            path = os.path.join(_STORE, _account(user) + ".db")
+            list_a = ctx_label.label_rows(path, list_a)
+            list_b = ctx_label.label_rows(path, list_b)
+            query = " ".join(p for p in (msg, sa, assoc) if p).strip()
+            extra = ctx_label.l1_candidates(path, query, k=2)
+            if extra:
+                existing = {row["event_id"] for row in list_b if isinstance(row, dict) and row.get("event_id")}
+                for row in extra:
+                    eid = row.get("event_id")
+                    if eid and eid not in existing:
+                        list_b.append(row)
+                        existing.add(eid)
+    except Exception:
+        pass
+
     kw = dict(
         message=msg, search_as=sa, associations=assoc,
         session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
@@ -311,4 +347,28 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
     if list_a or list_b:
         kw["list_a"] = list_a
         kw["list_b"] = list_b
-    return maybe_attach(reply, **kw)
+    out = maybe_attach(reply, **kw)
+    _note_access(user, out)
+    return out
+
+
+def _note_access(user, reply):
+    """Used or expanded ctx events count as accessed: the cold archive keeps them hot (C16 item 11)."""
+    try:
+        ctx = reply.get("ctx") if isinstance(reply, dict) else None
+        if not isinstance(ctx, dict):
+            return 0
+        ids = []
+        for x in list(ctx.get("used_resolved") or []) + list(ctx.get("expand") or []):
+            eid = x.get("event_id") if isinstance(x, dict) else x
+            if isinstance(eid, str) and eid:
+                ids.append(eid)
+        if not ids:
+            return 0
+        path = os.path.join(_STORE, _account(user) + ".db")
+        if not os.path.isfile(path):
+            return 0
+        from app import archive_store
+        return archive_store.note_access(path, ids)
+    except Exception:
+        return 0

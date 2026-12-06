@@ -141,7 +141,7 @@ def check_l1_title(title: str):
 def _strip_bullets_and_words(line: str) -> str:
     line = line.strip()
     line = re.sub(r"^(?:[-*•]|\d+[.)])\s*", "", line)
-    line = re.sub(r"^(?i)(?:сделано|решено|итог|done|stage\s*1)\s*:\s*", "", line)
+    line = re.sub(r"(?i)^(?:сделано|решено|итог|done|stage\s*1)\s*:\s*", "", line)
     return line.strip()
 
 
@@ -172,9 +172,13 @@ def title_from_l1(summary_text: str) -> str:
                     return rest[:60]
 
         line = first_nonempty
-        line = _strip_leading_date_time(line)
-        line = _strip_bullets_and_words(line)
-        line = _strip_leading_date_time(line)
+        for _ in range(3):   # "28.11 вечер. Сделано: ..." -> "..."
+            prev = line
+            line = _strip_leading_date_time(line)
+            line = re.sub(r"(?i)^(?:утро|утром|день|днём|днем|вечер|вечером|ночь|ночью|morning|afternoon|evening|night)\b[.,:;]?\s*", "", line)
+            line = _strip_bullets_and_words(line)
+            if line == prev:
+                break
 
         words = line.split()
         if words:

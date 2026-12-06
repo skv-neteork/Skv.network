@@ -317,13 +317,15 @@ def _near_dup(kept, item, limit):
 
 
 def build_block(list_a, list_b, facts=None, exclude=None, b_scores=None, cos_b=None, fact_min=None,
-                zcut=None, z=None, z_low_value=None, dup=None, cap=15, words=25):
+                zcut=None, z=None, z_low_value=None, dup=None, cap=15, words=None):
     """Two lists, not one blended rank. A is baseline top-8 with no cosine floor.
 
     B is top-8 after its own floor: fixed cos, or z-score when zcut is on.
     Union keeps A then new B rows. Near-duplicates need a vec; without one the
     row stays. Facts that are not already in the block are f1.. and share the cap.
     """
+    if words is None:
+        words = _iparam("SKV_CTX_WORDS", 38)
     if cos_b is None:
         cos_b = b_cos()
     if fact_min is None:

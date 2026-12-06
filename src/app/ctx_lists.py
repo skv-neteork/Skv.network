@@ -315,6 +315,7 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
             reply, message=msg, search_as=sa, associations=assoc,
             session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
             facts=facts or [],
+            db_path="",
         )
     list_a, list_b = for_turn(
         user, msg, search_as=sa, associations=assoc,
@@ -343,6 +344,7 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
         message=msg, search_as=sa, associations=assoc,
         session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
         facts=facts or [],
+        db_path=os.path.join(_STORE, _account(user) + ".db"),
     )
     if list_a or list_b:
         kw["list_a"] = list_a

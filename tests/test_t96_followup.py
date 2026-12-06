@@ -176,7 +176,11 @@ class Note(unittest.TestCase):
             conn.execute("CREATE VIRTUAL TABLE events_fts_stem USING fts5(event_id UNINDEXED, body)")
             conn.commit()
             conn.close()
-            got = gloss_note.stamp_outcome(path, "u::remember_1", "saved the outcome line", reembed=False)
+            os.environ["SKV_DIGEST_CHECK"] = "0"   # this test covers FTS/embedding, not the C16 digest validators
+            try:
+                got = gloss_note.stamp_outcome(path, "u::remember_1", "saved the outcome line", reembed=False)
+            finally:
+                os.environ.pop("SKV_DIGEST_CHECK", None)
             self.assertTrue(got.startswith("→ saved the outcome line") or "→ saved the outcome line" in got)
             conn = sqlite3.connect(path)
             essence, raw = conn.execute("SELECT essence, raw_dialogue FROM event_metadata").fetchone()

@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 _ON = {"1", "on", "true", "yes"}
@@ -54,12 +55,22 @@ def protocol_text():
         pass
     return _PROTOCOL_FALLBACK.strip()
 
+EXPAND_HINT = "Need more than a line? Put +mN in used_ids on your next turn (e.g. used_ids=\"m2,+m3\"); that turn returns ctx.expand with the L1 chunk and raw text. Use it only when the one-liner is not enough."
+
 _SEAL_INLINE = re.compile(r"🔐\s*SKV\s*\|[^\n]*")
 _BOILER = re.compile(
     r"(?im)^[ \t]*(?:recap\s*:|tool recap\b|duty\s*=|duty_reason\b|reminder_status\b|"
     r"PENDING_REVIEW\b|\[LOW_CONFIDENCE\]|instructions to build\b|BUILD_PROGRESS\b).*$"
 )
 _STATUS = re.compile(r"(?im)^[ \t]*(?:verdict|status)\s*[:=].*$")
+_SERVICE = re.compile(
+    r"(?i)^\s*(?:q:\s*)?"
+    r"(?:\[?(?:tool|tool_call|tool result|function_call)\b|"
+    r"build[_ ](?:done|report)|BUILD_DONE|turn diagnostics|"
+    r"diag(?:nostics)?:|verdict\s*[:=]|"
+    r'\{\s*"(?:verdict|tool|seal|duties)")'
+)
+_SERVICE_KIND = {"tool", "tool_call", "build_report", "diagnostic", "diag", "system", "hook", "service"}
 _SNOOZE = re.compile(r"^SNOOZE\((\d+)\)$")
 _WS = re.compile(r"\s+")
 _DIGITS = re.compile(r"\d+")
@@ -240,8 +251,35 @@ def _is_summary_row(raw):
     return bool(_SUMMARY_MARK.search(text))
 
 
+def _is_service_row(raw):
+    if not isinstance(raw, dict):
+        return False
+    kind = str(raw.get("kind") or raw.get("layer") or "").lower()
+    if kind in _SERVICE_KIND:
+        return True
+    src = str(raw.get("source") or raw.get("src") or "").lower()
+    if src.startswith(("hook", "server_fallback", "tool")):
+        return True
+    text = str(raw.get("text") or raw.get("fact") or raw.get("summary") or "")
+    return bool(_SERVICE.search(text))
+
+
 def downrank(items):
-    """Q/A rows first. Summary rows stay, after the Q/A rows, in their own order."""
+    """Q/A rows first. Service rows move after normal rows, then summaries last.
+
+    SKV_CTX_SERVICE_DOWN defaults to 1. Turning it off restores the old
+    two-way order: non-summary rows in original order, then summary rows.
+    """
+    if (os.environ.get("SKV_CTX_SERVICE_DOWN", "1") or "1").strip().lower() in _ON:
+        qa, service, summ = [], [], []
+        for raw in items or []:
+            if _is_summary_row(raw):
+                summ.append(raw)
+            elif _is_service_row(raw):
+                service.append(raw)
+            else:
+                qa.append(raw)
+        return qa + service + summ
     qa, summ = [], []
     for raw in items or []:
         (summ if _is_summary_row(raw) else qa).append(raw)
@@ -448,7 +486,7 @@ def load_map(session, conn=None):
     return {r[0]: r[1] for r in rows}
 
 
-def parse_short_ids(raw):
+def _parse_short_pairs(raw):
     if raw is None or raw == "" or raw == []:
         return []
     if isinstance(raw, (list, tuple)):
@@ -463,12 +501,184 @@ def parse_short_ids(raw):
                 return []
         else:
             items = re.split(r"[\s,]+", text)
-    out = []
+    pairs = []
+    seen = {}
+    order = []
     for one in items or []:
-        sid = str(one or "").strip()
-        if sid and sid not in out:
-            out.append(sid)
-    return out
+        token = str(one or "").strip()
+        expand = False
+        if token.startswith("+"):
+            expand = True
+            token = token[1:].strip()
+        sid = token
+        if not sid:
+            continue
+        if sid not in seen:
+            seen[sid] = expand
+            order.append(sid)
+        elif expand and not seen[sid]:
+            seen[sid] = True
+    return [(sid, seen[sid]) for sid in order]
+
+
+def parse_short_ids(raw):
+    return [sid for sid, _ in _parse_short_pairs(raw)]
+
+
+def parse_expand_ids(raw):
+    return [sid for sid, expand in _parse_short_pairs(raw) if expand][:3]
+
+
+def expand_items(session, sids, db_path, conn=None):
+    """Resolve +ids with the previous-turn map and fetch L1 chunk plus raw text."""
+    try:
+        if not sids or not db_path or not os.path.isfile(db_path):
+            return []
+        mapping = load_map(session, conn)
+        if not mapping:
+            return []
+        conn_db = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=3)
+        try:
+            out = []
+            for sid in sids:
+                eid = mapping.get(sid)
+                if not eid:
+                    continue
+                if eid.startswith("l1:"):
+                    try:
+                        n = int(eid.split(":", 1)[1])
+                    except ValueError:
+                        continue
+                    row = conn_db.execute(
+                        "SELECT summary_text FROM summary_l1 WHERE rowid=?",
+                        (n,),
+                    ).fetchone()
+                    l1 = (str(row[0]) if row and row[0] else "")[:1200]
+                    raw = ""
+                else:
+                    row = conn_db.execute("SELECT rowid, raw_dialogue FROM event_metadata WHERE event_id=?", (eid,)).fetchone()
+                    if row is None:
+                        continue
+                    rid, raw = row[0], row[1] or ""
+                    if raw.startswith("[archived] "):
+                        try:
+                            from app import archive_store
+                            z = conn_db.execute("SELECT raw_dialogue, body_z FROM event_archive WHERE event_id=?", (eid,)).fetchone()
+                            if z:
+                                raw = archive_store.text_of(z[0], z[1]) or raw
+                        except Exception:
+                            pass   # keep the archive marker
+                    raw = raw[:1200]
+                    l1 = ""
+                    try:
+                        lrow = conn_db.execute(
+                            "SELECT summary_text FROM summary_l1 WHERE from_rowid <= ? AND to_rowid >= ? ORDER BY rowid DESC LIMIT 1",
+                            (rid, rid),
+                        ).fetchone()
+                        if lrow and lrow[0]:
+                            l1 = str(lrow[0])[:600]
+                    except Exception:
+                        l1 = ""
+                out.append({"id": sid, "event_id": eid, "l1": l1, "raw": raw})
+            total = sum(len(it["l1"]) + len(it["raw"]) for it in out)
+            if total > 3000:
+                for it in reversed(out):
+                    if total <= 3000:
+                        break
+                    over = total - 3000
+                    cur_raw_len = len(it["raw"])
+                    if cur_raw_len >= over:
+                        it["raw"] = it["raw"][:cur_raw_len - over]
+                        total -= over
+                        break
+                    else:
+                        total -= cur_raw_len
+                        it["raw"] = ""
+            return out
+        finally:
+            conn_db.close()
+    except Exception:
+        return []
+
+
+def _metrics_path(db=None):
+    if db:
+        return str(db)
+    return os.environ.get("SKV_CTX_METRICS_DB") or "/data/skv/metadata_store/ctx_metrics.db"
+
+
+def record_expand(session, items, db=None):
+    try:
+        path = _metrics_path(db)
+        conn = sqlite3.connect(path, timeout=3)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS ctx_expand (session TEXT, ts REAL, sid TEXT, event_id TEXT, used_later INTEGER DEFAULT 0)"
+            )
+            now = time.time()
+            conn.executemany(
+                "INSERT INTO ctx_expand(session, ts, sid, event_id, used_later) VALUES (?,?,?,?,0)",
+                [(session or "", now, it["id"], it["event_id"]) for it in items],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def mark_used(session, event_ids, db=None):
+    if not event_ids:
+        return
+    try:
+        path = _metrics_path(db)
+        conn = sqlite3.connect(path, timeout=3)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS ctx_expand (session TEXT, ts REAL, sid TEXT, event_id TEXT, used_later INTEGER DEFAULT 0)"
+            )
+            now = time.time()
+            cutoff = now - 6 * 3600
+            uniq = list(set(event_ids))
+            for eid in uniq:
+                conn.execute(
+                    "UPDATE ctx_expand SET used_later=1 WHERE session=? AND used_later=0 AND ts >= ? AND event_id=?",
+                    (session or "", cutoff, eid),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def expand_stats(db=None, since_ts=0):
+    try:
+        path = _metrics_path(db)
+        if not os.path.isfile(path):
+            return {"expanded": 0, "used_after": 0, "rate": 0.0}
+        conn = sqlite3.connect(path, timeout=3)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS ctx_expand (session TEXT, ts REAL, sid TEXT, event_id TEXT, used_later INTEGER DEFAULT 0)"
+            )
+            if since_ts:
+                row = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(used_later),0) FROM ctx_expand WHERE ts >= ?",
+                    (since_ts,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(used_later),0) FROM ctx_expand"
+                ).fetchone()
+        finally:
+            conn.close()
+        n = int(row[0] or 0)
+        m = int(row[1] or 0)
+        rate = round(m / n, 3) if n else 0.0
+        return {"expanded": n, "used_after": m, "rate": rate}
+    except Exception:
+        return {"expanded": 0, "used_after": 0, "rate": 0.0}
 
 
 def resolve_used(session, raw, conn=None):
@@ -641,7 +851,7 @@ def strip_fts(conn):
 
 def maybe_attach(reply, message="", search_as="", associations="", session_id="", used_ids=None,
                  reminder_status=None, turn_n=0, user="", conn=None, list_a=None, list_b=None,
-                 facts=None, b_scores=None, exclude=None):
+                 facts=None, b_scores=None, exclude=None, db_path=""):
     """Add reply['ctx'] only when the flag is on. Otherwise return the same object."""
     if not enabled() or not isinstance(reply, dict):
         return reply
@@ -660,6 +870,26 @@ def maybe_attach(reply, message="", search_as="", associations="", session_id=""
             block["source"] = source
         block["query"] = query
         block["protocol"] = protocol_text()
+
+        if block.get("lines"):
+            block["expand_hint"] = EXPAND_HINT
+
+        old_map = load_map(session_id, conn)
+        expand_sids = parse_expand_ids(used_ids)
+        used_sids = parse_short_ids(used_ids)
+        mark_event_ids = []
+        for sid in used_sids:
+            if sid not in expand_sids:
+                eid = old_map.get(sid)
+                if eid:
+                    mark_event_ids.append(eid)
+        if mark_event_ids:
+            mark_used(session_id, mark_event_ids)
+        if db_path and expand_sids:
+            block["expand"] = expand_items(session_id, expand_sids, db_path, conn)
+            if block["expand"]:
+                record_expand(session_id, block["expand"])
+
         if conn is not None or used_ids:
             block["used_resolved"] = resolve_used(session_id, used_ids, conn)
         save_map(session_id, block["map"], conn)

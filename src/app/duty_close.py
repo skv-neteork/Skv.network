@@ -997,9 +997,16 @@ def settle(resp, ctx, db, user, session, turn_no):
     if not isinstance(resp, dict):
         return resp
     try:
-        return _settle(resp, ctx or {}, db, user, session, int(turn_no or 0))
+        out = _settle(resp, ctx or {}, db, user, session, int(turn_no or 0))
     except Exception:
         return resp
+    try:   # an L2 closed here (agent text, accepted draft or server auto-write) must reset the duty_rules counters too
+        if isinstance(out, dict) and out.get("l2_closed") and user:
+            from app import duty_rules
+            duty_rules.note_closed(user, session, "l2")
+    except Exception:
+        pass
+    return out
 
 
 def _settle(resp, ctx, db, user, session, turn_no):

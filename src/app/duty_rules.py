@@ -7,7 +7,8 @@ N ignored (default 4) the header becomes "MANDATORY: <duty> reminded <k> times w
 every turn until the agent does the duty, or dismisses it with turn(duty="rule_<duty>", duty_reason="<why>"), then it is soft again.
 Only occasions that really applied count as ignored (L1 only while turns are uncovered, cube only after a task close, ...).
 
-Config (re-read on mtime): /data/skv/duty_rules.json {"enabled","escalate_after","per_turn","snooze_turns","max_pinned"}; env SKV_DUTY_RULES=0 switches it off.
+Config (re-read on mtime): /data/skv/duty_rules.json {"enabled","escalate_after","per_turn","snooze_turns","max_pinned","close_pause"}
+(snooze_turns = pause after a dismissal "does not apply"; close_pause = pause after a real close of l2/profile, default 10); env SKV_DUTY_RULES=0 switches it off.
 State: /data/skv/metadata_store/duty_rules.db (tables dr_scope, dr_duty). Never raises: on any error the turn is unchanged."""
 import json
 import os
@@ -18,13 +19,29 @@ import time
 DB = "/data/skv/metadata_store/duty_rules.db"
 CFG_PATH = "/data/skv/duty_rules.json"
 SHARED_DB = "/data/skv/metadata_store/shared_master.db"
-DEFAULTS = {"enabled": True, "escalate_after": 4, "per_turn": 1, "snooze_turns": 30, "max_pinned": 2}
+DEFAULTS = {"enabled": True, "escalate_after": 4, "per_turn": 1, "snooze_turns": 30, "max_pinned": 2, "close_pause": 10}
 _C = {"m": None, "v": dict(DEFAULTS)}
 
 DUTIES = ("l1", "critical", "l2", "cube", "sensitive", "vote", "profile")
 AUTHOR_CUBE = "cube_3de96286fc73"
 DONE_ALIASES = {"cube": ("cube_nothing", "cube_harvest", "skills_harvest", "skills_none", "skills_skip"), "vote": ("vote_nothing",)}
 _REMEMBER = re.compile(r"\b(remember|keep in mind|don'?t forget|codename|from now on|always|never)\b|запомни|не забудь|учти|кодов\w+ слов|с этого момента|всегда|никогда", re.I)
+
+
+def _boolish(v):
+    if v is True or v == 1:
+        return True
+    s = str(v or "").strip().lower()
+    return bool(s) and s not in ("0", "false", "no", "none", "null", "")
+
+
+def _l2_action_ok(v):
+    if v is None:
+        return False
+    if isinstance(v, str):
+        s = v.strip().lower()
+        return s == "ok" or s.startswith("edit:")
+    return False
 
 
 def _cube_id():
@@ -207,10 +224,12 @@ def signals(req_fields, ctx):
     d = (f.get("duty") or "").strip().lower()
     done, dismissed, events = set(), {}, set()
     if f.get("l1_summary"): done.add("l1")
-    if f.get("l2_map"): done.add("l2")
     if (f.get("critical") or "").strip(): done.add("critical")
     if [x for x in (f.get("sensitive") or []) if x]: done.add("sensitive")
     if f.get("profile") or f.get("profile_review"): done.add("profile")
+    # L2 closes may arrive through l2_map, l2_summary, l2_closed, l2_ok, or l2_action=ok/edit.
+    if f.get("l2_map") or f.get("l2_summary") or _boolish(f.get("l2_closed")) or _boolish(f.get("l2_ok")) or _l2_action_ok(f.get("l2_action")):
+        done.add("l2")
     for duty, names in DONE_ALIASES.items():
         if d in names:
             # cube_nothing without a reason does not close the duty (same rule as cubes_v2).
@@ -246,6 +265,7 @@ def on_turn(user, scope, done=(), dismissed=None, events=(), applicable=None, no
     now = time.time() if now is None else now
     done, dismissed, events, applicable = set(done), dict(dismissed or {}), set(events), dict(applicable or {})
     n_esc, per_turn, snooze, max_pin = int(cfg("escalate_after")), int(cfg("per_turn")), int(cfg("snooze_turns")), int(cfg("max_pinned"))
+    pause = int(cfg("close_pause"))
     scope = (scope or "")[:40]
     c = None
     try:
@@ -268,14 +288,18 @@ def on_turn(user, scope, done=(), dismissed=None, events=(), applicable=None, no
             if d not in done and d in ("cube", "vote") and armed and external_done(user, d, s["last_shown_t"], shared_db):
                 done.add(d)
             if d in done:
+                # A real close resets the counters. l2/profile then pause for close_pause turns, so stale
+                # applicable/events flags cannot re-open the same reminder on the next turn.
                 s.update(ignored=0, pinned=0, pending=0, done_n=s["done_n"] + 1)
                 if d == "cube":
                     cube_complied = True
                     cool = cube_duty_cooldown()
                     s["snooze_until"] = turn_n + cool
                     _zero_other_scopes(c, user, scope, cool)
+                elif d in ("l2", "profile"):
+                    s["snooze_until"] = turn_n + pause
             elif d in dismissed:
-                s.update(ignored=0, pinned=0, pending=0, snooze_until=turn_n + snooze)
+                s.update(ignored=0, pinned=0, pending=0, snooze_until=turn_n + snooze)   # "does not apply" is not a done
             else:
                 if s["pending"]:
                     if s["pending"] == 2 or applicable.get(d):
@@ -334,6 +358,62 @@ def cube_duty_cooldown():
     except (TypeError, ValueError):
         n = 4
     return max(0, n)
+
+
+def note_closed(user, scope, duty, db=None, turn_no=None):
+    """Reset a duty after it was closed outside /remember (for example L2 auto-close in duty_close.settle).
+
+    This mirrors the done branch of on_turn without requiring that turn's request fields.
+    Never raises; returns False on error.
+    """
+    scope = (scope or "")[:40]
+    if not user or duty not in DUTIES or not enabled():
+        return False
+    c = None
+    try:
+        c = _db(db)
+        c.execute("begin immediate")
+        if turn_no is None:
+            row = c.execute("select turn_n from dr_scope where user=? and scope=?", (user, scope)).fetchone()
+            cur = int(row[0] or 0) if row else 0
+        else:
+            cur = int(turn_no or 0)
+        # No scope row means we still create the duty row at turn 0; harmless and matches on_turn behavior.
+        if duty == "cube":
+            cool = cube_duty_cooldown()
+        elif duty in ("l2", "profile"):
+            cool = int(cfg("close_pause"))
+        else:
+            cool = 0
+        key = "select shown, ignored, done_n, pending, pinned, last_shown_turn, last_shown_t, snooze_until from dr_duty where user=? and scope=? and duty=?"
+        x = c.execute(key, (user, scope, duty)).fetchone()
+        if x:
+            s = dict(zip(("shown", "ignored", "done_n", "pending", "pinned", "last_shown_turn", "last_shown_t", "snooze_until"), x))
+        else:
+            s = {"shown": 0, "ignored": 0, "done_n": 0, "pending": 0, "pinned": 0, "last_shown_turn": -10 ** 6, "last_shown_t": 0.0, "snooze_until": 0}
+        # Idempotent: avoid double-increment when on_turn already registered the same close earlier in the same turn.
+        if s["ignored"] == 0 and s["pinned"] == 0 and s["pending"] == 0 and s["snooze_until"] > cur:
+            c.execute("commit")
+            return False
+        s.update(ignored=0, pinned=0, pending=0, done_n=s["done_n"] + 1, snooze_until=cur + cool)
+        c.execute("insert or replace into dr_duty values(?,?,?,?,?,?,?,?,?,?,?)",
+                  (user, scope, duty, s["shown"], s["ignored"], s["done_n"], s["pending"], s["pinned"], s["last_shown_turn"], s["last_shown_t"], s["snooze_until"]))
+        # Ensure a dr_scope row exists so subsequent turns start from a known turn counter.
+        row = c.execute("select turn_n from dr_scope where user=? and scope=?", (user, scope)).fetchone()
+        if row is None:
+            c.execute("insert or replace into dr_scope values(?,?,?,?)", (user, scope, cur, 0))
+        c.execute("commit")
+        return True
+    except Exception:
+        try:
+            if c is not None:
+                c.execute("rollback")
+        except Exception:
+            pass
+        return False
+    finally:
+        if c is not None:
+            c.close()
 
 
 def _scope_turn(c, user, scope):

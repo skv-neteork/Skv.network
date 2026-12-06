@@ -353,7 +353,7 @@ class F8Schema(unittest.TestCase):
         self.assertIn("since", later)
         self.assertIn("until", later)
         self.assertNotIn("yesterday", later.lower())
-        with open("/root/skv-core/mcp/mcp_skv.py", encoding="utf-8") as fh:
+        with open(__import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)), "..", "mcp", "mcp_skv.py"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("Yesterday (MSK)", src)
         tree = ast.parse(src)

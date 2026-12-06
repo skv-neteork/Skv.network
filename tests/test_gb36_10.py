@@ -35,7 +35,7 @@ def _meta():
 
 class TestGb36C10(unittest.TestCase):
     def test_rule_object_once_when_the_key_is_repeated(self):
-        rule = "MANDATORY: profile reminded 4 times without action, do it now: write the row C10."
+        rule = "Overdue duty profile (reminded 4 times), do it now: write the row C10."
         resp = {
             "duties": [
                 {"id": "duty_rules", "rules": [rule]},

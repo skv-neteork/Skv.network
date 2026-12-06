@@ -142,7 +142,7 @@ class DutyResetTests(unittest.TestCase):
         last = []
         for _ in range(8):
             last = DR.on_turn("u@x", scope, db=self.db, shared_db=self.nosh, events={"cube"}, applicable={"cube": True}).get("rules") or []
-        self.assertTrue(any(x.startswith("MANDATORY: cube ") for x in last), last)
+        self.assertTrue(any(x.startswith("Overdue duty cube ") for x in last), last)
         return last
 
     def test_publish_resets_mandatory_on_every_scope(self):
@@ -150,12 +150,12 @@ class DutyResetTests(unittest.TestCase):
         self._pin("s2")
         self.assertTrue(DR.note_cube_published("u@x", db=self.db))
         nxt = DR.on_turn("u@x", "s1", db=self.db, shared_db=self.nosh, events={"cube"}, applicable={"cube": True}).get("rules") or []
-        self.assertFalse(any(x.startswith("MANDATORY: cube ") for x in nxt))
+        self.assertFalse(any(x.startswith("Overdue duty cube ") for x in nxt))
         self.assertFalse(any(x.startswith("RULE experience cube") for x in nxt))
         shown = False
         for _ in range(6):
             nxt = DR.on_turn("u@x", "s1", db=self.db, shared_db=self.nosh, events={"cube"}, applicable={"cube": True}).get("rules") or []
-            self.assertFalse(any(x.startswith("MANDATORY: cube ") for x in nxt))
+            self.assertFalse(any(x.startswith("Overdue duty cube ") for x in nxt))
             if any(x.startswith("RULE experience cube") for x in nxt):
                 shown = True
                 break
@@ -182,7 +182,7 @@ class DutyResetTests(unittest.TestCase):
             rules = DR.on_turn("u@x", "s1", db=self.db, shared_db=sh).get("rules") or []
         finally:
             os.remove(sh)
-        self.assertFalse(any(x.startswith("MANDATORY: cube ") for x in rules))
+        self.assertFalse(any(x.startswith("Overdue duty cube ") for x in rules))
         st = {r["duty"]: r for r in DR.stats("u@x", "s1", db=self.db)}
         self.assertEqual(st["cube"]["ignored"], 0)
         self.assertEqual(st["cube"]["pinned"], 0)
@@ -192,21 +192,21 @@ class DutyResetTests(unittest.TestCase):
         done, *_ = DR.signals({"duty": "cube_nothing", "duty_reason": ""}, {})
         self.assertNotIn("cube", done)
         rules = DR.on_turn("u@x", "s1", db=self.db, shared_db=self.nosh, done=done, events={"cube"}, applicable={"cube": True}).get("rules") or []
-        self.assertTrue(any(x.startswith("MANDATORY: cube ") for x in rules))
+        self.assertTrue(any(x.startswith("Overdue duty cube ") for x in rules))
         done, *_ = DR.signals({"duty": "cube_nothing", "duty_reason": "nothing worth sharing"}, {})
         self.assertIn("cube", done)
         # harvest aliases still close without that reason rule
         done_h, *_ = DR.signals({"duty": "skills_none"}, {})
         self.assertIn("cube", done_h)
         rules = DR.on_turn("u@x", "s1", db=self.db, shared_db=self.nosh, done=done, events={"cube"}, applicable={"cube": True}).get("rules") or []
-        self.assertFalse(any(x.startswith("MANDATORY: cube ") for x in rules))
+        self.assertFalse(any(x.startswith("Overdue duty cube ") for x in rules))
         nxt = DR.on_turn("u@x", "s1", db=self.db, shared_db=self.nosh, events={"cube"}, applicable={"cube": True}).get("rules") or []
-        self.assertFalse(any(x.startswith("MANDATORY: cube ") for x in nxt))
+        self.assertFalse(any(x.startswith("Overdue duty cube ") for x in nxt))
         self.assertFalse(any(x.startswith("RULE experience cube") for x in nxt))
         shown = False
         for _ in range(6):
             nxt = DR.on_turn("u@x", "s1", db=self.db, shared_db=self.nosh, events={"cube"}, applicable={"cube": True}).get("rules") or []
-            self.assertFalse(any(x.startswith("MANDATORY: cube ") for x in nxt))
+            self.assertFalse(any(x.startswith("Overdue duty cube ") for x in nxt))
             if any(x.startswith("RULE experience cube") for x in nxt):
                 shown = True
                 break

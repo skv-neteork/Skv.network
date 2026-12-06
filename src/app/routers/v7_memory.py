@@ -1887,8 +1887,8 @@ async def remember(req: RememberRequest, request: Request = None):
                 if _dres and isinstance(_sdd, dict) and _sdd.get("l1"):   # one L1 ask: summary_due / l1_overdue already carries it
                     _keep = []
                     for _r in _dres.get("rules") or []:
-                        if _r.startswith("MANDATORY: l1 "):
-                            _sdd["l1"] = _r.split(" do it now", 1)[0] + " do it now. " + str(_sdd["l1"])
+                        if _r.startswith("Overdue duty l1 "):
+                            _sdd["l1"] = _r.split(", do it now", 1)[0] + ", do it now. " + str(_sdd["l1"])
                         elif not _r.startswith("RULE L1"):
                             _keep.append(_r)
                     _dres = dict(_dres, rules=_keep) if _keep else {}

@@ -44,7 +44,7 @@ class CloseResetTests(unittest.TestCase):
         self.assertGreaterEqual(r["ignored"], 4)
 
     def mandatory(self, out, duty):
-        return any(x.startswith("MANDATORY: %s " % duty) for x in out.get("rules", []))
+        return any(x.startswith("Overdue duty %s " % duty) for x in out.get("rules", []))
 
     def test_note_closed_resets_pinned_l2(self):
         self.pin("l2")
@@ -55,7 +55,7 @@ class CloseResetTests(unittest.TestCase):
         self.assertEqual(r["snooze"], n + 10)
         for _ in range(9):   # stale applicable/events flags do not bring the reminder back inside the pause
             out = self.t(events={"l2"}, applicable={"l2": True})
-            self.assertFalse(any(x.startswith(("RULE L2:", "MANDATORY: l2 ")) for x in out.get("rules", [])), out)
+            self.assertFalse(any(x.startswith(("RULE L2:", "Overdue duty l2 ")) for x in out.get("rules", [])), out)
             self.assertEqual(self.row("l2")[0]["ignored"], 0)
 
     def test_note_closed_is_idempotent_after_on_turn_close(self):
@@ -89,7 +89,7 @@ class CloseResetTests(unittest.TestCase):
         self.assertEqual(r["done"], 0)             # a rejected/dismissed reminder is not a done
         self.assertEqual(r["snooze"], n + 30)
         for _ in range(5):
-            self.assertFalse(any(x.startswith(("RULE profile:", "MANDATORY: profile ")) for x in self.t(events={"profile"}, applicable={"profile": True}).get("rules", [])))
+            self.assertFalse(any(x.startswith(("RULE profile:", "Overdue duty profile ")) for x in self.t(events={"profile"}, applicable={"profile": True}).get("rules", [])))
 
     def test_signals_dismissal_needs_reason(self):
         _d, dis, _e, _a = DR.signals({"duty": "rule_profile", "duty_reason": "ok"}, {})

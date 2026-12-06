@@ -876,7 +876,7 @@ def _is_l2_due(duty):
 
 def _is_textbook(duty):
     b = _blob(duty).strip()
-    return b.startswith("RULE ") and "MANDATORY" not in b
+    return b.startswith("RULE ")
 
 
 def _is_cube_duty(duty):

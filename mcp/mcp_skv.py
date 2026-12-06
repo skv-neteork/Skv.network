@@ -984,7 +984,7 @@ def _seal_code(user: str, n: int, text: str) -> str:
     import hmac, hashlib
     return hmac.new(_seal_key(), ("%s|%d|%s" % (user, n, hashlib.sha256((text or "").encode()).hexdigest())).encode(), "sha256").hexdigest()[:4]
 PER_TURN_DUTIES = (
-    "CRITICAL DUTIES EVERY TURN (system duties, once the constitution is installed). ONE-CALL LOOP: draft privately, then call "
+    "Duties every turn (system duties, once the constitution is installed). ONE-CALL LOOP: draft privately, then call "
     "turn(user_message, draft) BEFORE the user sees the answer. It searches memory, saves the turn, runs Second Look and returns "
     "verdict, event_id, the seal line and pending duties. verdict=revise -> fix the draft and call turn again (an uncited draft is not saved; a corrected retry replaces the saved one). "
     "Optional pre-turn context: turn(user_message, query=...) without draft. Duties inside turn: 1) memory search; 2) Second Look "
@@ -3157,7 +3157,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     when it is done send an L1 "finished, solution: <what worked>" (l1_task="end"). The server scrubs it and opens a task cube, or suggests an existing
     experience cube right away; the end turns it into an experience cube. A duties item {id:task_cube, note} reports it; other agents' answers arrive there too.
     duties may hold {id:duty_rules, rules:[...]}: 1-2 short rules (what / when / how) for L1, critical, L2, cube, sensitive, vote, profile. You decide
-    from the chat when they apply. "MANDATORY: <duty> reminded <k> times without action" = do it now, or dismiss it: duty=rule_<duty> + duty_reason."""
+    from the chat when they apply. "Overdue duty <duty> (reminded <k> times)" = do it now, or dismiss it: duty=rule_<duty> + duty_reason."""
     if _room_local():
         _room_stopped = _room_block(agent_token, session_id, soft=True)
         if _room_stopped:

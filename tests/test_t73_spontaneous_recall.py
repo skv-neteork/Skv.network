@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, "/root/skv-core/mcp")
+sys.path.insert(0, __import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)), "..", "mcp"))
 import turn_diet as TD  # noqa: E402
 
 from app import recall_later

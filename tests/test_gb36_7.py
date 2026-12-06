@@ -17,7 +17,7 @@ from app import turn_pack as tp
 
 
 RULE = (
-    "MANDATORY: profile reminded 4 times without action, do it now: "
+    "Overdue duty profile (reminded 4 times), do it now: "
     "write the user's lasting rule in this same turn C6."
 )
 ASK = "L1 OVERDUE marker C6 uncovered turns need a summary"

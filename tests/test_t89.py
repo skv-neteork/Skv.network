@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, __import__("os").path.abspath(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "src")))
-sys.path.insert(0, "/root/skv-core/mcp")
+sys.path.insert(0, __import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)), "..", "mcp"))
 
 from app import const_bind, t89_rules as t89
 from app import turn_pack as tp
@@ -219,7 +219,7 @@ class Cubes(unittest.TestCase):
         self.assertEqual(rec["cube_id"], "cube_const_05_v24")
         self.assertEqual(rec["supersedes"], "cube_const_05_v23")
         self.assertFalse(rec["edit_in_place"])
-        with open("/root/skv-core/src/app/constitution_compact_v2.md", encoding="utf-8") as fh:
+        with open(__import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)), "..", "src", "app", "constitution_compact_v2.md"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("don't publish", src)
         self.assertNotIn("publish needs yes", src)

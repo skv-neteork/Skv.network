@@ -30,7 +30,7 @@ def is_cube_reminder(text):
     t = text or ""
     return (
         t.startswith("RULE experience cube")
-        or t.startswith("MANDATORY: cube ")
+        or t.startswith("Overdue duty cube ")
         or "CUBE NUDGE:" in t
         or t.startswith("• CUBE DUTY:")
     )

@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, "/root/skv-core/mcp")
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "mcp")))
 import turn_diet as TD  # noqa: E402
 
 
@@ -56,7 +56,7 @@ class GateTests(unittest.TestCase):
         self.assertGreater(shown, 30)   # still a steady reminder, not silence
 
     def test_escalated_l1_overdue_every_turn(self):
-        shown = sum(1 for t in range(1, 21) if self.gate(t, [{"id": "l1_overdue", "do": "MANDATORY: l1 reminded 6 times without action, do it now. L1 OVERDUE (30 turns)"}])[0])
+        shown = sum(1 for t in range(1, 21) if self.gate(t, [{"id": "l1_overdue", "do": "Overdue duty l1 (reminded 6 times), do it now. L1 OVERDUE (30 turns)"}])[0])
         self.assertEqual(shown, 20)
 
     def test_other_critical_every_turn(self):

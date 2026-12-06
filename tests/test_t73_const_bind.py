@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, __import__("os").path.abspath(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "src")))
-sys.path.insert(0, "/root/skv-core/mcp")
+sys.path.insert(0, __import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)), "..", "mcp"))
 os.environ.pop("SKV_CONST_BIND", None)
 os.environ.setdefault("SKV_API_KEY", "x")
 from app import const_bind as CB  # noqa: E402
@@ -71,7 +71,7 @@ class RegistryTests(Base):
         self.assertIn("constitution_get", m)
         self.assertIn("const_ack", m)
         self.assertLessEqual(len(CB.manifest_text(mandatory_k=4)), 720)
-        self.assertTrue(CB.manifest_text(mandatory_k=4).startswith("MANDATORY"))
+        self.assertTrue(CB.manifest_text(mandatory_k=4).startswith("Manifest not acknowledged"))
 
 
 class ToolMapTests(Base):
@@ -176,10 +176,10 @@ class HeartbeatTests(Base):
             out[n] = self.turn(n)
         man = {n: r["constitution_manifest"] for n, r in out.items() if "constitution_manifest" in r}
         # manifests at 1, 11, 21, 31 (3 ignored) and 41 (4th ignored -> becomes MANDATORY) and then every turn
-        self.assertTrue(all(not man[n].startswith("MANDATORY") for n in (1, 11, 21, 31)))
-        self.assertTrue(man[41].startswith("MANDATORY"))
+        self.assertTrue(all(not man[n].startswith("Manifest not acknowledged") for n in (1, 11, 21, 31)))
+        self.assertTrue(man[41].startswith("Manifest not acknowledged"))
         self.assertIn(42, man); self.assertIn(69, man)
-        self.assertTrue(all(man[n].startswith("MANDATORY") for n in range(41, 70)))
+        self.assertTrue(all(man[n].startswith("Manifest not acknowledged") for n in range(41, 70)))
         r = self.turn(70, ack=True)
         self.assertNotIn("constitution_manifest", r)
         self.assertFalse(r["constitution"]["stale"])

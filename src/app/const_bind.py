@@ -159,7 +159,7 @@ def manifest_text(reg=None, mandatory_k=0):
         reg["ver"], "; ".join("%s %s" % (a[0], a[2]) for a in ATOMS))
     body = body[:MANIFEST_MAX]
     if mandatory_k:
-        return "MANDATORY (manifest ignored %d times; acknowledge it now): %s" % (mandatory_k, body)
+        return "Manifest not acknowledged (%d times): %s" % (mandatory_k, body)
     return body
 
 

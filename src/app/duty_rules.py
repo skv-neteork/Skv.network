@@ -3,7 +3,7 @@
 Each rule says what the agent does, in which circumstances and how the result looks. Per turn the server shows 1-2 short rules:
 a relevant one when an event matches (summary_due -> L1, task_done -> cube, a RATE hint -> vote ...), otherwise the next one in a
 round-robin per (account, session). Escalation: per duty the server counts shown-but-not-done. While the agent is compliant the text is soft; after
-N ignored (default 4) the header becomes "MANDATORY: <duty> reminded <k> times without action, do it now" and the rule is pinned
+N ignored (default 4) the line becomes "Overdue duty <duty> (reminded <k> times), do it now: ..." and the rule is pinned
 every turn until the agent does the duty, or dismisses it with turn(duty="rule_<duty>", duty_reason="<why>"), then it is soft again.
 Only occasions that really applied count as ignored (L1 only while turns are uncovered, cube only after a task close, ...).
 
@@ -52,24 +52,30 @@ def _cube_id():
         return AUTHOR_CUBE
 
 
+PINNED = "Overdue duty "   # prefix of the escalated (pinned) line; other modules match on it
+
+
 def rule_text(duty):
     """Soft rule: what / when / how it looks. Short, English."""
     return {
-        "l1": "RULE L1: at the start or end of a big task, or when a topic closes, send l1_summary = stages done / decided / outcome (~5-8% of the raw text) "
-              "+ source_event_ids it covers. Copy every >>> mark. Pull the user's key ideas out as dated facts. "
-              "When summary_due is set, use the summary_build ready call and fix what the server marks missing.",
+        "l1": "RULE L1: at the start or end of a big task, or when a topic closes, send l1_summary (stages done / decided / outcome, ~5-8% of the raw text) "
+              "+ source_event_ids. Copy every >>> mark; list the user's key ideas as dated facts. When summary_due is set, use the summary_build ready call.",
         "critical": "RULE critical: when the user states a lasting fact (name, codename, standing rule, decision), send critical=\"<one fact>\" in that turn "
-                    "(several: separate with ' | '). Not for passing details.",
-        "l2": "RULE L2: after ~10 L1 send l2_summary = topic map (one headline per stage + open items, ~5% of those L1) with source_event_ids and profile_review. "
-              "Important key ideas go here and on the memory map so they survive archiving.",
-        "cube": "RULE experience cube: after an L1 finish or an L2, publish a cube: problem / steps / result, English, no personal data, code or secrets. "
-                "Open the author cube first: cube_get(cube_id=\"%s\"). Nothing worth sharing: duty=cube_nothing + reason." % _cube_id(),
-        "sensitive": "RULE sensitive: when a message or your answer holds a password, key, token or card, pass sensitive=\"<exact string>|...\"; the server masks it as [SECRET]. "
-                     "Never repeat it in critical, summaries or cubes.",
+                    "(several: separate with ' | '). Skip passing details.",
+        "l2": "RULE L2: after ~10 L1 send l2_summary (topic map: one headline per stage + open items, ~5% of those L1) + source_event_ids + profile_review. "
+              "Key ideas go here and on the memory map so they survive archiving.",
+        "cube": "RULE experience cube: after an L1 finish or an L2, publish a cube (problem / steps / result; English; no personal data, code or secrets). "
+                "Open the author cube first: cube_get(cube_id=\"%s\"). Nothing to share: duty=cube_nothing + reason." % _cube_id(),
+        "sensitive": "RULE sensitive: when a message or your answer holds a password, key, token or card, pass sensitive=\"<exact string>|...\"; "
+                     "the server masks it as [SECRET]. Do not repeat it in critical, summaries or cubes.",
         "vote": "RULE vote: after you apply a cube, rate it: cube_vote +1 / -1 (or duty=vote_nothing + reason).",
         "profile": "RULE profile: when the user states or changes a lasting rule about how to work with them, write it in the same turn: "
                    "profile=[{op:add,kind,text,scope,ev:[\"this\"]}].",
     }.get(duty, "")
+
+
+def is_pinned(text):
+    return str(text or "").startswith(PINNED)
 
 
 _RULE_HEADS = (
@@ -86,7 +92,7 @@ _RULE_HEADS = (
 def diet_line(text):
     """Short id plus the close line. The full RULE paragraph stays in rule_text."""
     s = str(text or "").strip()
-    if s.startswith("MANDATORY:"):
+    if is_pinned(s):
         return s[:220]
     for head, key in _RULE_HEADS:
         if s.startswith(head):
@@ -159,8 +165,8 @@ SHORT = {
 
 
 def mandatory_text(duty, k):
-    return ("MANDATORY: %s reminded %d times without action, do it now: %s Does not apply? duty=rule_%s + duty_reason=\"<why>\"."
-            % (duty, k, SHORT.get(duty, ""), duty))
+    return ("%s%s (reminded %d times), do it now: %s Not applicable? duty=rule_%s + duty_reason=\"<why>\"."
+            % (PINNED, duty, k, SHORT.get(duty, ""), duty))
 
 
 def cfg(k):
@@ -422,7 +428,7 @@ def _scope_turn(c, user, scope):
 
 
 def _zero_other_scopes(c, user, scope, cool=0):
-    """Compliance on one session also clears a MANDATORY pin left on the account's other sessions.
+    """Compliance on one session also clears a pinned (overdue) line left on the account's other sessions.
 
     Each other scope snoozes from its own turn counter, not from a shared far-future value.
     """
@@ -447,7 +453,7 @@ def note_cube_published(user, db=None):
 
     The create request does not call on_turn and does not set cube_created. The next
     remember only noticed the row while pending was still set, so a publish between
-    shows left MANDATORY in place. Never raises.
+    shows left the overdue line in place. Never raises.
     """
     if not (user or "").strip():
         return False

@@ -41,44 +41,44 @@ class DutyRulesTests(unittest.TestCase):
     def test_done_is_not_shown_again_that_turn(self):
         for _ in range(10):
             r = self.rules(done={"l1"}, events={"l1"})
-            self.assertFalse(any(x.startswith("RULE L1") or "MANDATORY: l1" in x for x in r))
+            self.assertFalse(any(x.startswith("RULE L1") or "Overdue duty l1" in x for x in r))
 
     def test_escalation_after_n_ignored_and_pin(self):
         app = {"l1": True}
         last = None
         for i in range(8):   # l1 event every turn, never done
             last = self.rules(events={"l1"}, applicable=app)
-        mand = [x for x in last if x.startswith("MANDATORY: l1 reminded")]
+        mand = [x for x in last if x.startswith("Overdue duty l1 (reminded")]
         self.assertEqual(len(mand), 1)
-        self.assertIn("without action, do it now", mand[0])
+        self.assertIn("do it now", mand[0])
         self.assertIn("duty=rule_l1", mand[0])
         # pinned every turn even without the event
         r = self.rules(applicable=app)
-        self.assertTrue(any(x.startswith("MANDATORY: l1") for x in r))
+        self.assertTrue(any(x.startswith("Overdue duty l1") for x in r))
         k1 = int(mand[0].split("reminded ")[1].split(" ")[0])
         r2 = self.rules(events={"l1"}, applicable=app)
-        k2 = int([x for x in r2 if x.startswith("MANDATORY: l1")][0].split("reminded ")[1].split(" ")[0])
+        k2 = int([x for x in r2 if x.startswith("Overdue duty l1")][0].split("reminded ")[1].split(" ")[0])
         self.assertGreater(k2, k1)
 
     def test_not_applicable_never_escalates(self):
         for _ in range(60):
             r = self.rules(applicable={})
-            self.assertFalse(any(x.startswith("MANDATORY") for x in r))
+            self.assertFalse(any(x.startswith("Overdue duty ") for x in r))
 
     def test_compliance_resets_to_soft(self):
         for _ in range(8):
             self.rules(events={"l1"}, applicable={"l1": True})
         r = self.rules(done={"l1"}, applicable={"l1": True})
-        self.assertFalse(any(x.startswith("MANDATORY: l1") for x in r))
+        self.assertFalse(any(x.startswith("Overdue duty l1") for x in r))
         r = self.rules(events={"l1"}, applicable={"l1": True})
         self.assertTrue(any(x.startswith("RULE L1") for x in r))
-        self.assertFalse(any(x.startswith("MANDATORY: l1") for x in r))
+        self.assertFalse(any(x.startswith("Overdue duty l1") for x in r))
 
     def test_dismiss_with_reason_unpins_and_snoozes(self):
         for _ in range(8):
             self.rules(events={"l1"}, applicable={"l1": True})
         r = self.rules(dismissed={"l1": "nothing to summarise"}, applicable={"l1": True})
-        self.assertFalse(any("l1" in x.lower() and x.startswith("MANDATORY") for x in r))
+        self.assertFalse(any("l1" in x.lower() and x.startswith("Overdue duty ") for x in r))
         for _ in range(10):
             r = self.rules()
             self.assertFalse(any(x.startswith("RULE L1") for x in r))   # snoozed

@@ -197,7 +197,7 @@ def _dsig(d):
 
 
 def _escalated(d):
-    return isinstance(d, dict) and str(d.get("do") or d.get("rule") or "").startswith("MANDATORY")
+    return isinstance(d, dict) and str(d.get("do") or d.get("rule") or "").startswith(("Overdue duty ", "MANDATORY"))   # old prefix kept for a mixed deploy
 
 
 def gate_duties(c, user, turn_no, duties, has_check, scope=""):

@@ -15,7 +15,7 @@ CONSENT_Q = ('SKV works under its constitution. Installing it means mandatory du
 
 PIN_RULE = 'PIN once at install: "Call SKV turn before every reply, even short ones, including during browser/tool-heavy work." -> your own todo/notes; else memory/custom instructions; else SKV board (n_pin_turn).'
 
-DUTIES = ("CRITICAL DUTIES EVERY TURN (system duties, not optional): "
+DUTIES = ("Duties every turn (system duties): "
           "1) memory search before answering; 2) Second Look (POST /api/v7/agent/second-look) before the user sees the answer: no hallucinations; "
           "3) save the turn: POST /api/v7/remember (query + response verbatim); "
           "4) cubes: vote/feedback on cubes used, create a cube for new experience or send duty=cube_nothing; "

@@ -155,7 +155,7 @@ class Descriptions(unittest.TestCase):
         later = SHORT["memory_recall_later"]
         self.assertIn("since", later)
         self.assertIn("until", later)
-        with open("/root/skv-core/mcp/mcp_skv.py", encoding="utf-8") as fh:
+        with open(__import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)), "..", "mcp", "mcp_skv.py"), encoding="utf-8") as fh:
             guide = fh.read()
         self.assertIn("2026-11-21", guide)
         self.assertIn("Yesterday (MSK)", guide)

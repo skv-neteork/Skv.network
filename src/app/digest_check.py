@@ -285,15 +285,29 @@ def with_keys(digest: str, source: str, limit: int = 4) -> str:
         return digest
 
 
+def mode() -> str:
+    """SKV_DIGEST_CHECK: "warn" (default: log what would be rejected, keep the digest), "1"/"on"/"enforce" (reject), "0"/"off"/"false" (off)."""
+    v = (os.environ.get("SKV_DIGEST_CHECK", "warn") or "warn").strip().lower()
+    if v in ("0", "off", "false", "no"):
+        return "off"
+    if v in ("1", "on", "true", "yes", "enforce"):
+        return "enforce"
+    return "warn"
+
+
 def prepare(digest: str, source: str) -> str:
-    """Apply digest checks and key enrichment unless disabled by env var."""
+    """Apply digest checks and key enrichment. Dry-run on prod data: 52 of 70 real digests failed the strict rules, so the default only warns."""
     try:
-        env = os.environ.get("SKV_DIGEST_CHECK", "1").lower()
-        if env in ("0", "off", "false"):
+        m = mode()
+        if m == "off":
             return digest
-        ok, _ = check_digest(digest, source)
+        ok, reason = check_digest(digest, source)
         if not ok:
-            return ""
+            if m == "enforce":
+                return ""
+            if not " ".join(str(digest or "").split()):
+                return ""
+            print("[digest_check] warn only: would reject (%s)" % reason, flush=True)
         return with_keys(digest, source)
     except Exception:
         return digest

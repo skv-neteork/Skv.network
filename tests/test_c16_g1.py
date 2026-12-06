@@ -134,6 +134,8 @@ class TestDigestCheck(unittest.TestCase):
         os.environ.pop("SKV_DIGEST_CHECK", None)
 
     def test_prepare_reject_and_append(self):
+        os.environ["SKV_DIGEST_CHECK"] = "enforce"
+        self.addCleanup(os.environ.pop, "SKV_DIGEST_CHECK", None)
         source = "deploy script documentation project"
         good = "Deploy script and documentation project updated"
         out = digest_check.prepare(good, source)
@@ -143,6 +145,8 @@ class TestDigestCheck(unittest.TestCase):
         self.assertEqual(digest_check.prepare(filler, "hello world"), "")
 
     def test_stamp_outcome_writes_good_and_refuses_filler(self):
+        os.environ["SKV_DIGEST_CHECK"] = "enforce"
+        self.addCleanup(os.environ.pop, "SKV_DIGEST_CHECK", None)
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "test.db")
             conn = sqlite3.connect(path)
@@ -173,6 +177,23 @@ class TitleRealCases(unittest.TestCase):
         self.assertEqual(D.title_from_l1("28.11 вечер. Сделано: step_zero один раз на сервере и тесты"), "step_zero один раз на сервере и")
         self.assertEqual(D.title_from_l1("Сделано: step_zero один раз"), "step_zero один раз")
         self.assertEqual(D.title_from_l1("Title: Сборка C16 на копии\nСделано: всё"), "Сборка C16 на копии")
+
+
+class WarnMode(unittest.TestCase):
+    def tearDown(self):
+        os.environ.pop("SKV_DIGEST_CHECK", None)
+
+    def test_default_is_warn_and_keeps_digest(self):
+        os.environ.pop("SKV_DIGEST_CHECK", None)
+        self.assertEqual(digest_check.mode(), "warn")
+        filler = "Обсудили вопрос и продолжили работу вчера вечером"
+        self.assertEqual(digest_check.prepare(filler, "hello world"), filler)
+        self.assertEqual(digest_check.prepare("", "hello world"), "")
+
+    def test_modes(self):
+        for v, m in (("0", "off"), ("off", "off"), ("1", "enforce"), ("enforce", "enforce"), ("warn", "warn"), ("", "warn")):
+            os.environ["SKV_DIGEST_CHECK"] = v
+            self.assertEqual(digest_check.mode(), m, v)
 
 
 if __name__ == "__main__":

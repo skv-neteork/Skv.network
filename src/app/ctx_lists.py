@@ -17,6 +17,7 @@ import sqlite3
 from app import ctx_label
 
 _SEARCH = None
+_LAST_VEC = None   # query vector of the last list-A search; reused for the L1 index (C16 item 16)
 _MEMORY_USER = None
 _SEEN_USER = ""
 _STORE = "/data/skv/metadata_store"
@@ -199,7 +200,9 @@ def _event_texts(user, ids):
 def _vector_hits(user, text):
     from app import semantic as sem
     from app.search_line import take
+    global _LAST_VEC
     hits, _vec = sem.semantic_events(user, text, k=40)
+    _LAST_VEC = _vec
     hits = take(list(hits or []), 24)
     texts = _event_texts(user, [e for e, _s in hits])
     return [{"event_id": e, "cos": c, "text": texts.get(e, "")} for e, c in hits]
@@ -236,8 +239,9 @@ def line_allow(user, chain_id):
 
 def for_turn(user, message, search_as="", associations="", search_fn=None, allow_ids=None):
     """Return (list_a, list_b). Never raises. Does not write."""
-    global _SEEN_USER
+    global _SEEN_USER, _LAST_VEC
     _SEEN_USER = user or ""
+    _LAST_VEC = None
     try:
         return _build(user, message, search_as, associations, search_fn, allow_ids)
     except Exception:
@@ -329,7 +333,17 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
             list_a = ctx_label.label_rows(path, list_a)
             list_b = ctx_label.label_rows(path, list_b)
             query = " ".join(p for p in (msg, sa, assoc) if p).strip()
-            extra = ctx_label.l1_candidates(path, query, k=2)
+            extra = ctx_label.l1_candidates(path, query, k=2) + ctx_label.l2_candidates(path, query, k=1)
+            try:   # L1 index: vector hits on the same query vector (flag SKV_CTX_L1_VEC, default on)
+                if (os.environ.get("SKV_CTX_L1_VEC", "1") or "1").strip().lower() in ("1", "on", "true", "yes") and _LAST_VEC is not None and _index_ready(user):
+                    from app import semantic
+                    for eid, score in semantic.search_l1(user, _LAST_VEC, k=2) or []:
+                        if str(eid).startswith("l1:") and float(score) >= 0.45:
+                            r1 = ctx_label.l1_row_by_id(path, eid, float(score))
+                            if r1:
+                                extra.append(r1)
+            except Exception:
+                pass
             if extra:
                 existing = {row["event_id"] for row in list_b if isinstance(row, dict) and row.get("event_id")}
                 for row in extra:

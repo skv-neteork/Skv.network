@@ -77,6 +77,7 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
     dialogue = f"Q: {query}\nA: {response}"
     essence = (topic or query)[:200]
     embed_text = None
+    prepared = ""
     try:
         from app.turn_context import forms as _forms, gloss_good as _gloss_good
         from app.gloss_note import essence_outcome, essence_prepend, headline, vector_text
@@ -119,6 +120,12 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
             (event_id, time_str or time.strftime("%Y-%m-%d %H:%M"), essence, dialogue, 2, "[]", json.dumps([source]), "pending_vector"),
         )
         _fts_insert(conn.cursor(), event_id, dialogue)
+        if prepared:
+            try:
+                from app.gloss_note import store_draft_field
+                store_draft_field(conn, event_id, prepared)
+            except Exception:
+                pass
         try:
             from app.gloss_note import refresh_fts
             refresh_fts(conn, event_id)

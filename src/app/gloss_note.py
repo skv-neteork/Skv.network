@@ -205,6 +205,22 @@ def _apply_essence(conn, event_id, new_essence):
         pass
 
 
+def store_draft_field(conn, event_id, digest):
+    """Keep the digest as its own column too (event_metadata.draft_summary). Never raises."""
+    try:
+        if not digest or not event_id:
+            return False
+        if not any(r[1] == "draft_summary" for r in conn.execute("PRAGMA table_info(event_metadata)")):
+            try:
+                conn.execute("ALTER TABLE event_metadata ADD COLUMN draft_summary TEXT")
+            except sqlite3.Error:
+                pass
+        conn.execute("UPDATE event_metadata SET draft_summary=? WHERE event_id=?", (str(digest)[:220], event_id))
+        return True
+    except Exception:
+        return False
+
+
 def stamp_search_as(path, event_id, search_as):
     """Prepend a good retelling onto one event. Raw dialogue is not rewritten."""
     if not path or not event_id or not (search_as or "").strip():
@@ -248,6 +264,7 @@ def stamp_outcome(path, event_id, draft_summary, reembed=True):
             return ""
         updated = essence_outcome(row[0], draft)
         _apply_essence(conn, event_id, updated)
+        store_draft_field(conn, event_id, draft)
         conn.commit()
     except sqlite3.Error:
         return ""

@@ -73,9 +73,11 @@ def age_label(time_str, now=None):
         return ""
 
 
-def digest_for(essence, raw):
+def digest_for(essence, raw, draft=""):
     """Outcome line (→) first, then the retelling (»), then the first answer line, then the raw start. Max 160 chars."""
     try:
+        if _collapse(draft):
+            return _collapse(draft)[:160]
         lines = [ln.strip() for ln in str(essence or "").split("\n")]
         for mark in ("→ ", "» "):
             for ln in lines:
@@ -146,15 +148,18 @@ def label_rows(db_path, rows, now=None):
         conn = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=3)
         try:
             marks = ",".join("?" * len(ids))
-            q = "SELECT rowid, event_id, time_str, essence, raw_dialogue, kind FROM event_metadata WHERE event_id IN (%s)" % marks
-            cur = conn.execute(q, ids)
+            has_draft = any(r[1] == "draft_summary" for r in conn.execute("PRAGMA table_info(event_metadata)"))
+            q = "SELECT rowid, event_id, time_str, essence, raw_dialogue, %s FROM event_metadata WHERE event_id IN (%s)" % (
+                "draft_summary" if has_draft else "NULL", marks)
             found = {}
-            for rowid, event_id, time_str, essence, raw_dialogue, kind in cur.fetchall():
+            for rowid, event_id, time_str, essence, raw_dialogue, draft in conn.execute(q, ids).fetchall():
+                try:
+                    title = l1_title(conn, rowid)
+                except Exception:
+                    title = ""
                 found[str(event_id)] = {
-                    "rowid": rowid,
-                    "time_str": time_str or "",
-                    "essence": essence or "",
-                    "raw_dialogue": raw_dialogue or "",
+                    "rowid": rowid, "time_str": time_str or "", "essence": essence or "",
+                    "raw_dialogue": raw_dialogue or "", "draft": draft or "", "title": title,
                 }
         finally:
             conn.close()
@@ -170,13 +175,10 @@ def label_rows(db_path, rows, now=None):
                 out.append(item)
                 continue
             try:
-                digest = digest_for(rec.get("essence") or "", rec.get("raw_dialogue") or "")
+                digest = digest_for(rec.get("essence") or "", rec.get("raw_dialogue") or "", rec.get("draft") or "")
             except Exception:
                 digest = ""
-            try:
-                title = l1_title(conn, rec.get("rowid"))
-            except Exception:
-                title = ""
+            title = rec.get("title") or ""
             try:
                 age = age_label(rec.get("time_str") or "", now)
             except Exception:
@@ -198,6 +200,70 @@ def label_rows(db_path, rows, now=None):
         return out
     except Exception:
         return rows
+
+
+def _l1_line(summary_text, summary_json, created_at, now=None):
+    """'[L1 | <age>] <title>: <first stage>'"""
+    try:
+        title = _l1_title_from_summary(summary_text, summary_json)
+        age = age_label(created_at or "", now)
+        lines = [ln.strip() for ln in str(summary_text or "").splitlines() if ln.strip()]
+        stage = _collapse(lines[1])[:90] if len(lines) > 1 else ""
+        text = "[%s]" % ("L1 | " + age if age else "L1")
+        if title:
+            text += " " + title
+        if stage:
+            text += ": " + stage
+        return text
+    except Exception:
+        return ""
+
+
+def l1_row_by_id(db_path, eid, cos=1.0, now=None):
+    """Candidate row for an 'l1:<rowid>' id (vector hit on the L1 index), or None."""
+    try:
+        if not str(eid).startswith("l1:") or not os.path.isfile(db_path):
+            return None
+        n = int(str(eid).split(":", 1)[1])
+        conn = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=3)
+        try:
+            r = conn.execute("SELECT summary_text, summary_json, created_at FROM summary_l1 WHERE rowid=?", (n,)).fetchone()
+        finally:
+            conn.close()
+        if not r or not r[0]:
+            return None
+        return {"event_id": "l1:%d" % n, "cos": cos, "text": _l1_line(r[0], r[1], r[2], now)}
+    except Exception:
+        return None
+
+
+def l2_candidates(db_path, query, k=1, now=None):
+    """L2 blocks that share >= 2 rare tokens with the query: '[L2 | <age>] <first line>'. Flag SKV_CTX_L2 (default on)."""
+    try:
+        if not _env_flag("SKV_CTX_L2", "1"):
+            return []
+        q = digest_check.rare_tokens(query or "")
+        if len(q) < 2 or not os.path.isfile(db_path):
+            return []
+        conn = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=3)
+        try:
+            rows = conn.execute("SELECT id, text, created_at FROM summary_l2_blocks ORDER BY id DESC LIMIT 200").fetchall()
+        finally:
+            conn.close()
+        scored = []
+        for rid, text, created in rows:
+            score = len(q & digest_check.rare_tokens(text or ""))
+            if text and score >= 2:
+                scored.append((score, rid, text, created))
+        scored.sort(key=lambda x: (-x[0], -x[1]))
+        out = []
+        for score, rid, text, created in scored[:k]:
+            first = next((ln for ln in str(text).splitlines() if ln.strip()), "")
+            age = age_label(created or "", now)
+            out.append({"event_id": "l2:%d" % rid, "cos": 1.0, "text": "[%s] %s" % ("L2 | " + age if age else "L2", _collapse(first)[:120])})
+        return out
+    except Exception:
+        return []
 
 
 def l1_candidates(db_path, query, k=2, now=None):
@@ -239,32 +305,7 @@ def l1_candidates(db_path, query, k=2, now=None):
         scored.sort(key=lambda x: (-x[0], -x[1]))
         out = []
         for score, rowid, summary_text, summary_json, created_at in scored[:k]:
-            try:
-                title = l1_title_for_summary(conn=None, summary_text=summary_text, summary_json=summary_json)
-            except Exception:
-                title = ""
-            try:
-                age = age_label(created_at or "", now)
-            except Exception:
-                age = ""
-            # first stage = first non-empty line after the title line
-            stage = ""
-            lines = [ln.strip() for ln in str(summary_text or "").splitlines() if ln.strip()]
-            if len(lines) > 1:
-                stage = _collapse(lines[1])[:90]
-            text = ""
-            prefix = ""
-            if age:
-                prefix = "L1 | " + age
-            else:
-                prefix = "L1"
-            if title:
-                text = "[%s] %s" % (prefix, title)
-            else:
-                text = "[%s]" % prefix
-            if stage:
-                text += ": " + stage
-            out.append({"event_id": "l1:%d" % rowid, "cos": 1.0, "text": text})
+            out.append({"event_id": "l1:%d" % rowid, "cos": 1.0, "text": _l1_line(summary_text, summary_json, created_at, now)})
         return out
     except Exception:
         return []

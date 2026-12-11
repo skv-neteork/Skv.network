@@ -1094,7 +1094,7 @@ def duties(c, tn=None):
         elif kind == "profile_conflict":
             d["do"] = "supersede one row or narrow the scopes"
         else:
-            d["do"] = "server_fallback row: confirm (op:confirm) or retract it"
+            d["do"] = "server_fallback row: confirm (op:confirm, id) or retract (op:retract, id, reason>=5)"
         out.append(d)
     return out[:6]
 
@@ -1169,31 +1169,16 @@ def _fallback_rows(text, signal):
 
 
 def _fallback_run(uid, expired):
+    """Aged candidates stay status=fallback. Do not insert a profile row or open profile_unconfirmed."""
     try:
         c = _db(uid)
-        tn = int(_st(c, "turn_n", 0) or 0)
         made = []
-        for did, ev, signal in expired:
+        for did, ev, _signal in expired:
             if not ev:
                 continue
             st = c.execute("SELECT status FROM profile_duties WHERE id=?", (did,)).fetchone()
             if not st or st[0] != "fallback":
                 continue
-            text = _event_user_text(c, ev)
-            for r in _fallback_rows(text, signal):
-                kind = str(r.get("kind") or "rule").lower()
-                t = re.sub(r"\s+", " ", str(r.get("text") or "")).strip()[:cfg("profile_text_max")]
-                if kind not in KINDS or kind == "fact" or not t or secret_hit(t) or is_rule_junk(t) or is_rule_junk(text):
-                    continue
-                if kind in ("rule", "prohibition", "decision") and is_rule_junk(t):
-                    continue
-                if any(_jacc(a["text"], t) >= cfg("profile_dup_jaccard") for a in _active(c)):
-                    continue
-                n = {"kind": kind, "text": t, "scope": "global", "priority": 1 if kind == "prohibition" else 2, "ev": [ev], "reason": "server_fallback for " + did}
-                pid, _ = _new_row(c, n, ev, "server_fallback", "server", 0.55)
-                _log(c, pid, "fallback_add", None, _row(c, pid), ev, "server_fallback")
-                _open_duty(c, "profile_unconfirmed", ev, "server_fallback wrote prof:%s: confirm or retract" % pid, json.dumps([pid]), tn)
-                made.append(pid)
         c.commit(); c.close()
         with open("/var/log/skv_selfcheck.log", "a") as fh:
             fh.write(json.dumps({"t": int(time.time()), "user": uid, "profile_fallback": [d for d, _, _ in expired], "rows": made}) + "\n")

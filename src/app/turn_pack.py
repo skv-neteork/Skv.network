@@ -1415,8 +1415,10 @@ def _step_close_action(kind, raw_kind, item, hang, resp):
                 )
             if pkind == "profile_unconfirmed":
                 extra = ',"duty_id":"%s"' % did if did else ""
-                return 'close duty profile: call turn(profile=[{"op":"confirm","id":"%s"%s}]) or op="retract" %s' % (
-                    pid0, extra, tag
+                return (
+                    'close duty profile: call turn(profile=[{"op":"confirm","id":"%s"%s}]) '
+                    'or profile=[{"op":"retract","id":"%s","reason":">=5 chars"%s}] %s'
+                    % (pid0, extra, pid0, extra, tag)
                 )
             if pkind == "profile_candidate" or did.startswith("pd_"):
                 return (

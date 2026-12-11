@@ -116,7 +116,7 @@ class TestGb36C7(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM profile_rows").fetchone()[0], 0)
         self.assertEqual(self._status("pd_old"), "resolved")
 
-    def test_fallback_still_writes_an_undismissed_candidate(self):
+    def test_fallback_does_not_write_an_undismissed_candidate(self):
         self.conn.execute(
             "INSERT INTO event_metadata (event_id, raw_dialogue) VALUES (?, ?)",
             ("u1::e8", "Q: From now on always write the seal first."),
@@ -124,10 +124,12 @@ class TestGb36C7(unittest.TestCase):
         self._duty("pd_due", status="fallback", opened=0, event="u1::e8")
         self.P._fallback_rows = lambda text, signal: [{"kind": "rule", "text": "Always write the seal first for this user"}]
         self.P._fallback_run("u1", [("pd_due", "u1::e8", "always")])
-        row = self.conn.execute("SELECT text, author FROM profile_rows").fetchone()
-        self.assertIsNotNone(row)
-        self.assertEqual(row[1], "server_fallback")
-        self.assertIn("seal", row[0])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM profile_rows").fetchone()[0], 0)
+        n_open = self.conn.execute(
+            "SELECT COUNT(*) FROM profile_duties WHERE kind='profile_unconfirmed' AND status='open'"
+        ).fetchone()[0]
+        self.assertEqual(n_open, 0)
+        self.assertEqual(self._status("pd_due"), "fallback")
 
     def test_same_turn_dismiss_of_an_aged_candidate_is_not_queued(self):
         self.conn.execute(

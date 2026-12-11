@@ -8,7 +8,8 @@ The v7 code is split by domain; this file glues the parts back into one router w
   v7_agent.py    site chat, agent run/step/pack/start, owner shell
   v7_account.py  profile, keys, auth
 Vault (vault_router.py) and system-file permissions (sysperm_router.py) are separate routers.
-Every name from every part is visible in every part (as when this was one file), and setting an attribute on this
+Parts import v7_core themselves. The two names v7_agent calls from v7_memory are imported there.
+This module re-exports the combined namespace for existing callers, and setting an attribute on this
 module (tests patch e.g. SHARED_DB) is passed on to the parts that use it."""
 import gc as _gc
 import importlib as _il
@@ -23,10 +24,6 @@ _parts = [_il.import_module("app.routers." + _n) for _n in _PART_NAMES]
 _merged = {}
 for _m in _parts:
     _merged.update({_k: _v for _k, _v in vars(_m).items() if not _k.startswith("__")})
-for _m in _parts:                      # one shared namespace, as before the split
-    for _k, _v in _merged.items():
-        if _k not in _m.__dict__:
-            _m.__dict__[_k] = _v
 globals().update(_merged)
 
 # keep the original route order (matters for overlapping paths)

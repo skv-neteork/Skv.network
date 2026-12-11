@@ -2,6 +2,7 @@
 Split from v7_router.py with behavior unchanged; shared helpers and state come from v7_core."""
 from app.routers import v7_core as _core
 globals().update({k: v for k, v in vars(_core).items() if not k.startswith("__")})
+from app.routers.v7_memory import guardian_l1_memory, memory_dig
 
 
 @router.post("/agent/shell")

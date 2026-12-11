@@ -325,6 +325,23 @@ def _tw_turn(saved: bool, seal_n: int = 0, ref=0) -> dict:
         now = _time.time(); k = _tw_key(); c = _tw_db()
         lt, lc, b, n, ls = _tw_step(c, k, now)
         missed = max(0, b - 1) if lt else 0
+        try:
+            from app.duty_now import request as _duty_req, _yes as _duty_yes
+            if _duty_yes((_duty_req() or {}).get("unsealed_ack")):
+                lo = ref[0] if isinstance(ref, tuple) else ref
+                cc = _tw_cov_db()
+                try:
+                    row = cc.execute("select last_ref from tw_ref where k=?", (k,)).fetchone()
+                finally:
+                    cc.close()
+                prev_ack = int(row[0]) if row and row[0] else 0
+                if prev_ack and lo and lo > prev_ack + 1:
+                    start = prev_ack + 1
+                    if lo - start > 500:
+                        start = lo - 500
+                    _tw_cover(range(start, lo))
+        except Exception:
+            pass
         prev, gap, miss = _tw_ref(k, ref, saved)
         ref = (ref[1] if isinstance(ref, tuple) else ref) or 0
         if gap:
@@ -3140,7 +3157,8 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          context_compacted: bool = False, last_seal: str = "", when: Union[dict, str] = "",
          used_ids: str = "", reminder_status: str = "", associations: str = "",
          l1_ok: bool = False, l1_edit: str = "", l2_ok: bool = False, l2_edit: str = "",
-         duty_status: str = "", l1_action: str = "", l2_action: str = "") -> str:
+         duty_status: str = "", l1_action: str = "", l2_action: str = "",
+         duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "") -> str:
     """ONE CALL PER TURN: self-check context + save + seal. Write your draft privately, then call
     turn(user_message=<exact user text>, draft=<draft>) BEFORE the user sees it.
     The server does NOT judge the meaning of the draft. It returns: memory facts with [ev:id] (deduped, latest only),
@@ -3182,7 +3200,37 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     when it is done send an L1 "finished, solution: <what worked>" (l1_task="end"). The server scrubs it and opens a task cube, or suggests an existing
     experience cube right away; the end turns it into an experience cube. A duties item {id:task_cube, note} reports it; other agents' answers arrive there too.
     duties may hold {id:duty_rules, rules:[...]}: 1-2 short rules (what / when / how) for L1, critical, L2, cube, sensitive, vote, profile. You decide
-    from the chat when they apply. "Overdue duty <duty> (reminded <k> times)" = do it now, or dismiss it: duty=rule_<duty> + duty_reason."""
+    from the chat when they apply. "Overdue duty <duty> (reminded <k> times)" = do it now, or dismiss it: duty=rule_<duty> + duty_reason.
+    Close one debt with l2_edit or l1_summary (the server stitches every >>> mark; there is no server draft). duty_ack closes a non-summary debt (cube and vote need duty_reason of at least 5 characters). unsealed_ack=all covers the open gap. urgent_context=1 returns full facts once per 10 turns."""
+    _dn_tok = None
+    try:
+        from app import duty_now as _dn
+        _dn_tok = _dn.set_request(
+            l1_edit=l1_edit or "",
+            l2_edit=l2_edit or "",
+            duty_ack=duty_ack or "",
+            unsealed_ack=unsealed_ack or "",
+            urgent_context=urgent_context or "",
+            profile_sent=profile not in (None, "", [], {}),
+            duty_reason=duty_reason or "",
+            message=user_message or "",
+        )
+        _dn.store_stitched("", "")
+        if _dn._yes(unsealed_ack) and not str(duty or "").strip():
+            duty = "unsealed_gap_nothing"
+    except Exception:
+        _dn_tok = None
+    try:
+        return _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, second_look, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action)
+    finally:
+        try:
+            from app.duty_now import reset_request as _reset_duty
+            _reset_duty(_dn_tok)
+        except Exception:
+            pass
+
+
+def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, second_look, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action):
     if _room_local():
         _room_stopped = _room_block(agent_token, session_id, soft=True)
         if _room_stopped:
@@ -3235,6 +3283,17 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
             l2_summary = _rs["l2_summary"]
         _l1_reject = _rs.get("l1_error")
         _l2_reject = _rs.get("l2_error")
+    except Exception:
+        pass
+    try:
+        from app.duty_now import prepare_summaries as _prep_sum, request as _duty_req, store_stitched as _store_sum
+        _bag = _duty_req() or {}
+        if (
+            str(l1_summary or "").strip() or str(l2_summary or "").strip()
+            or str(_bag.get("l1_edit") or "").strip() or str(_bag.get("l2_edit") or "").strip()
+        ):
+            l1_summary, l2_summary = _prep_sum(_caller_id() or "", l1_summary, l2_summary, source_event_ids)
+            _store_sum(l1_summary, l2_summary)
     except Exception:
         pass
     res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, second_look=second_look, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)))
@@ -3321,6 +3380,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         print("[turn] pack skipped: %s" % type(exc).__name__, flush=True)
         if isinstance(o, dict):
             _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as)
+            o = _duty_shape(o, user_message, session_id, duty_reason)
         return res if isinstance(res, str) else _dumps(o)
     _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts)
     try:
@@ -3328,7 +3388,32 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         _pin_last(o, "next_step")
     except Exception:
         pass
+    o = _duty_shape(o, user_message, session_id, duty_reason)
     return _dumps(o)
+
+
+def _duty_shape(obj, user_message, session_id, duty_reason):
+    """One duty_now and the context gate. A failure leaves the packed object as it was."""
+    if not isinstance(obj, dict):
+        return obj
+    try:
+        from app.duty_now import apply as _duty_apply
+        verbose = False
+        try:
+            from app.turn_diet17 import get_meta as _diet_meta
+            verbose = bool((_diet_meta() or {}).get("verbose"))
+        except Exception:
+            verbose = False
+        return _duty_apply(obj, {
+            "state_db": COMPACT_DB,
+            "user": _caller_id() or "",
+            "session": session_id or "mcp",
+            "verbose": verbose,
+            "message": user_message or "",
+            "duty_reason": duty_reason or "",
+        })
+    except Exception:
+        return obj
 
 
 def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts=None):

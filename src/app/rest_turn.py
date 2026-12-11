@@ -533,6 +533,17 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
         return res
     source_event_ids = _norm_ids(source_event_ids)
     user = res.pop("_tp_user", "") or ""
+    try:
+        from app.duty_now import take_stitched as _take_stitched
+        got = _take_stitched()
+        if got:
+            s1, s2 = got
+            if s1:
+                l1_summary = s1
+            if s2:
+                l2_summary = s2
+    except Exception:
+        pass
     topic_query = str(res.pop("_topic_query", "") or "") or _TOPIC_Q.get()
     try:
         from app import turn_pack as _tp
@@ -572,6 +583,24 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
         _tp.finish(res, _ctx)
     except Exception as exc:
         print("[rest_turn] turn pack skipped: %s" % type(exc).__name__, flush=True)
+    try:
+        from app.duty_now import apply as _duty_apply
+        verbose = False
+        try:
+            from app.turn_diet17 import get_meta as _diet_meta
+            verbose = bool((_diet_meta() or {}).get("verbose"))
+        except Exception:
+            verbose = False
+        res = _duty_apply(res, {
+            "state_db": COMPACT_DB,
+            "user": user,
+            "session": session or "rest",
+            "verbose": verbose,
+            "message": message or "",
+            "duty_reason": duty_reason or "",
+        })
+    except Exception:
+        pass
     return res
 
 
@@ -609,8 +638,39 @@ def _apply_seal_gaps(res, user, agent_token, source, draft, answer, recap, msg_r
     return res
 
 
-def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations=""):
-    """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn)."""
+def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit=""):
+    """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn).
+    l2_edit / l1_summary is the agent's own text (the server stitches >>> marks). duty_ack closes a non-summary debt. unsealed_ack=all covers the open gap. urgent_context=1 returns full context once per 10 turns."""
+    tok = None
+    try:
+        from app import duty_now as _dn
+        tok = _dn.set_request(
+            l1_edit=l1_edit or "",
+            l2_edit=l2_edit or "",
+            duty_ack=duty_ack or "",
+            unsealed_ack=unsealed_ack or "",
+            urgent_context=urgent_context or "",
+            profile_sent=profile not in (None, "", [], {}),
+            duty_reason=duty_reason or "",
+            message=user_message or "",
+        )
+        _dn.store_stitched("", "")
+        if _dn._yes(unsealed_ack) and not str(duty or "").strip():
+            duty = "unsealed_gap_nothing"
+    except Exception:
+        tok = None
+    try:
+        return _turn_main(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, msg_ref, recap, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations)
+    finally:
+        try:
+            from app.duty_now import reset_request as _reset_duty
+            _reset_duty(tok)
+        except Exception:
+            pass
+
+
+def _turn_main(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations=""):
+    """Body of turn(). Close fields arrive through the duty_now request context."""
     _TOPIC_Q.set("")
     try:
         if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
@@ -705,6 +765,12 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
                 _tw.cover(k, _skip(recap))
             except Exception:
                 pass
+            try:
+                from app.duty_now import request as _duty_req, _yes as _duty_yes
+                if _duty_yes((_duty_req() or {}).get("unsealed_ack")):
+                    _tw.ack_all(k, ref)
+            except Exception:
+                pass
             missing = _tw.check(k, ref, saved_now)
             if missing:
                 res["duties"] = [_tw.duty(missing)] + list(res.get("duties") or [])
@@ -737,6 +803,17 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     if isinstance(st, dict) and st.get("status") == 401:
         return {"ok": False, "status": 401, "error": "invalid API key"}
     user = (st.get("installed_by") if isinstance(st, dict) else "") or hashlib.sha256(key.encode()).hexdigest()[:16]
+    try:
+        from app.duty_now import prepare_summaries as _prep_sum, request as _duty_req, store_stitched as _store_sum
+        _bag = _duty_req() or {}
+        if (
+            str(l1_summary or "").strip() or str(l2_summary or "").strip()
+            or str(_bag.get("l1_edit") or "").strip() or str(_bag.get("l2_edit") or "").strip()
+        ):
+            l1_summary, l2_summary = _prep_sum(user, l1_summary, l2_summary, source_event_ids)
+            _store_sum(l1_summary, l2_summary)
+    except Exception:
+        pass
 
     def _with_ctx(payload):
         """Numbered block for this turn. The save account stays `user`."""

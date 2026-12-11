@@ -9,6 +9,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         TW.DB = os.path.join(self.tmp, "w.db")
+        self._old_compact = RT.COMPACT_DB
+        RT.COMPACT_DB = os.path.join(self.tmp, "compact.db")
         self.calls, self.remembered = [], []
         self.inner_saved = True
 
@@ -28,25 +30,32 @@ class Base(unittest.TestCase):
         RT._req = fake_req
         RT._turn_inner = fake_inner
 
+    def tearDown(self):
+        RT.COMPACT_DB = self._old_compact
+
     def t(self, um, ref="", recap=None, draft="a", token=""):
         return RT.turn("sk_x", um, draft, msg_ref=ref, recap=recap, agent_token=token)
 
 
 class Watch(Base):
+    def _one(self, r):
+        self.assertNotIn("duties", r)
+        return r.get("duty_now") or {}
+
     def test_no_msg_ref_is_untouched(self):
         r = self.t("hi")
-        self.assertEqual(r["duties"], [{"id": "d0"}])
+        self.assertEqual(self._one(r)["id"], "d0")
         self.assertNotIn("recap_saved", r)
         r = self.t("hi [t5u] tagged in the text only")           # tags in the text are not parsed on REST
-        self.assertEqual(r["duties"], [{"id": "d0"}])
+        self.assertEqual(self._one(r)["id"], "d0")
 
     def test_gap_gives_missed_turns_then_recap_covers(self):
-        self.assertEqual(self.t("m1", "t10u")["duties"], [{"id": "d0"}])
+        self.assertEqual(self._one(self.t("m1", "t10u"))["id"], "d0")
         r = self.t("m5", "t14u")                                  # t11u..t13u went out without turn
-        d = r["duties"][0]
+        d = self._one(r)
         self.assertEqual(d["id"], "missed_turns"); self.assertEqual(d["n"], 3)
         self.assertIn("t11u–t13u", d["do"]); self.assertEqual(d["refs"], "t11u..t13u")
-        self.assertEqual(r["duties"][1], {"id": "d0"})
+        self.assertGreaterEqual(d.get("queued") or 0, 1)
         # same gap, now with a recap for two of the three: only one is still missing
         TW_prev = TW.last_ref(TW.scope("u1"))
         self.assertEqual(TW_prev, 14)
@@ -55,7 +64,7 @@ class Watch(Base):
         self.t("m1", "t10u")
         rc = [{"ref": "t11u", "user": "q11", "answer": "a11"}, {"ref": "t12u", "user": "q12", "answer": "a12"}, {"ref": "t13u", "user": "q13", "answer": "a13"}]
         r = self.t("m14", "t14u", recap=rc)
-        self.assertEqual(r["duties"], [{"id": "d0"}])             # gap resolved by the recap
+        self.assertEqual(self._one(r)["id"], "d0")             # gap resolved by the recap
         self.assertEqual(r["recap_saved"], 3)
         self.assertEqual([b["topic"] for b in self.remembered], ["recap"] * 3)
         self.assertTrue(self.remembered[0]["query"].startswith("[recap t11u]"))
@@ -63,14 +72,14 @@ class Watch(Base):
     def test_partial_recap_leaves_rest_missing(self):
         self.t("m1", "t10u")
         r = self.t("m14", "t14u", recap="t11u: q => a\nt13u: q => a")
-        d = r["duties"][0]
+        d = self._one(r)
         self.assertEqual((d["id"], d["n"], d["refs"]), ("missed_turns", 1, "t12u"))
         self.assertEqual(r["recap_saved"], 2)
 
     def test_context_call_reports_gap_but_does_not_advance(self):
         self.t("m1", "t10u")
         r = RT.turn("sk_x", "m4", "", msg_ref="t13u")             # context mode (no draft)
-        self.assertEqual(r["mode"], "context"); self.assertEqual(r["duties"][0]["n"], 2)
+        self.assertEqual(r["mode"], "context"); self.assertEqual(self._one(r)["n"], 2)
         self.assertEqual(TW.last_ref(TW.scope("u1")), 10)
 
     def test_revise_does_not_advance_and_retry_is_not_a_gap(self):
@@ -80,16 +89,16 @@ class Watch(Base):
         self.assertEqual(TW.last_ref(TW.scope("u1")), 10)
         self.inner_saved = True
         r = self.t("m2", "t11u")
-        self.assertEqual(r["duties"], [{"id": "d0"}])
+        self.assertEqual(self._one(r)["id"], "d0")
         r = self.t("m2", "t11u")                                   # identical retry: no gap
-        self.assertEqual(r["duties"], [{"id": "d0"}])
+        self.assertEqual(self._one(r)["id"], "d0")
 
     def test_agents_have_separate_sequences(self):
         self.t("a", "t10u", token="tokA")
         r = self.t("b", "t50u", token="tokB")                      # first message of another agent: no gap
-        self.assertEqual(r["duties"], [{"id": "d0"}])
+        self.assertEqual(self._one(r)["id"], "d0")
         r = self.t("a2", "t14u", token="tokA")
-        self.assertEqual(r["duties"][0]["n"], 3)
+        self.assertEqual(self._one(r)["n"], 3)
 
     def test_recap_dedupe_and_bad_recap(self):
         self.t("m1", "t10u")

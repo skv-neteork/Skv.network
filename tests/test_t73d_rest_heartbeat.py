@@ -211,18 +211,17 @@ class TurnInnerWiring(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_saved_turn_has_heartbeat_and_l1_both_places(self):
-        r = RT.turn("sk_x", "hello", "Hello back.")
+        r = RT.turn("sk_x", "hello", "Hello back.", search_as="-")
         self.assertEqual(r["verdict"], "pass")
         self.assertTrue(r["saved"])
         self.assertIn("constitution", r)
         self.assertIn("constitution_manifest", r)
         self.assertEqual(set(r["constitution"]), {"v", "hash", "rule", "stale"})
         self.assertLessEqual(len(json.dumps(r["constitution"], separators=(",", ":"))), 120)
-        self.assertEqual(r["summary_due"], self.due)
-        self.assertTrue(any(self.due == d or str(d) == str(self.due) for d in r["duties"]))
-        self.assertTrue(any(self.reminders in str(d) for d in r["duties"]))
-        # no fields removed
-        for k in ("verdict", "saved", "event_id", "seal", "facts", "cubes", "self_check", "duties", "summary_due"):
+        self.assertEqual(r["duty_now"]["kind"], "l1")
+        self.assertNotIn("summary_due", r)
+        self.assertNotIn("duties", r)
+        for k in ("verdict", "saved", "event_id", "seal", "facts", "cubes", "self_check", "duty_now"):
             self.assertIn(k, r)
 
     def test_context_mode_has_no_heartbeat(self):
@@ -233,25 +232,25 @@ class TurnInnerWiring(unittest.TestCase):
         self.assertNotIn("constitution_manifest", r)
 
     def test_ack_const_and_const_ack_and_reset(self):
-        RT.turn("sk_x", "m1", "a1", session_id="sessA")
-        r2 = RT.turn("sk_x", "m2", "a2", session_id="sessA")
+        RT.turn("sk_x", "m1", "a1", session_id="sessA", search_as="-")
+        r2 = RT.turn("sk_x", "m2", "a2", session_id="sessA", search_as="-")
         self.assertNotIn("constitution_manifest", r2)
-        r3 = RT.turn("sk_x", "m3", "a3", session_id="sessA", context_reset=True)
+        r3 = RT.turn("sk_x", "m3", "a3", session_id="sessA", context_reset=True, search_as="-")
         self.assertIn("constitution_manifest", r3)
-        r4 = RT.turn("sk_x", "m4", "a4", session_id="sessA", const_ack=True)
+        r4 = RT.turn("sk_x", "m4", "a4", session_id="sessA", const_ack=True, search_as="-")
         self.assertFalse(r4["constitution"]["stale"])
-        r5 = RT.turn("sk_x", "m5", "a5", session_id="sessB", ack="const")
+        r5 = RT.turn("sk_x", "m5", "a5", session_id="sessB", ack="const", search_as="-")
         self.assertIn("constitution_manifest", r5)  # new session
         d = list(CB.metrics("t73d@test", 1, db=self.db).values())[0]
         self.assertGreaterEqual(d["manifest_acked"], 1)
 
     def test_kill_switch_leaves_turn_working(self):
         os.environ["SKV_CONST_BIND"] = "0"
-        r = RT.turn("sk_x", "hello", "Hello back.", session_id="off")
+        r = RT.turn("sk_x", "hello", "Hello back.", session_id="off", search_as="-")
         self.assertEqual(r["verdict"], "pass")
         self.assertTrue(r["saved"])
         self.assertNotIn("constitution", r)
-        self.assertEqual(r["summary_due"], self.due)
+        self.assertEqual(r["duty_now"]["kind"], "l1")
 
     def test_unauthorized_unchanged(self):
         r = RT.turn("", "hello", "x")

@@ -83,6 +83,20 @@ def last_ref(k: str) -> int:
         return 0
 
 
+def ack_all(k: str, ref) -> int:
+    """Cover the open msg_ref gap. unsealed_ack=all uses this before check()."""
+    lo, _hi = ref if isinstance(ref, tuple) else span(ref)
+    prev = last_ref(k)
+    if not prev or not lo or lo <= prev + 1:
+        return 0
+    start = prev + 1
+    if lo - start > 500:
+        start = lo - 500
+    nums = list(range(start, lo))
+    cover(k, nums)
+    return len(nums)
+
+
 def cover(k: str, nums) -> None:
     """Recaps cover missed messages: they no longer count as missed."""
     try:

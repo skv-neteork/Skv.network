@@ -89,7 +89,14 @@ USER = (os.environ.get("SKV_USER_ID") or "").strip()
 _key_var: contextvars.ContextVar[str] = contextvars.ContextVar("skv_api_key", default="")
 # Account key stays Authorization: Bearer sk_... / X-API-Key. This header is only the agent key.
 AGENT_TOKEN_HEADER = "x-skv-agent-token"
-_agent_token_var: contextvars.ContextVar[str] = contextvars.ContextVar("skv_agent_token", default="")
+from skv_auth import (  # noqa: E402
+    agent_token_var as _agent_token_var,
+    header_agent_token as _header_agent_token,
+    fn_takes_agent_token as _fn_takes_agent_token,
+    bind_agent_token as _bind_agent_token,
+    redact_agent_token as _redact_agent_token,
+    scrub_exc_agent_token as _scrub_exc_agent_token,
+)
 _topic_q: contextvars.ContextVar[str] = contextvars.ContextVar("skv_topic_q", default="")
 
 START_ORDER = (
@@ -558,55 +565,6 @@ def _tg_apply(r, first: bool):
     if first:
         return _NEXT_STEP_ZERO + "\n\n" + r
     return "TURN_REQUIRED: " + TURN_GATE_NOTICE + "\n\n" + r
-
-
-def _header_agent_token() -> str:
-    """Agent key for this call. HTTP header wins; stdio uses SKV_AGENT_TOKEN. Never logged."""
-    hdr = (_agent_token_var.get() or "").strip()
-    if hdr:
-        return hdr
-    return (os.environ.get("SKV_AGENT_TOKEN") or "").strip()
-
-
-def _fn_takes_agent_token(fn) -> bool:
-    try:
-        return "agent_token" in inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        return False
-
-
-def _bind_agent_token(kw: dict) -> dict:
-    """Header wins. No header: the tool argument is unchanged."""
-    hdr = _header_agent_token()
-    if not hdr or kw.get("agent_token") == hdr:
-        return kw
-    out = dict(kw)
-    out["agent_token"] = hdr
-    return out
-
-
-def _redact_agent_token(text):
-    """Drop the connection agent key from text that leaves the process. Short values are left alone so a one-letter header cannot blank a reply."""
-    token = _header_agent_token()
-    if not isinstance(text, str) or len(token) < 16 or token not in text:
-        return text
-    return text.replace(token, "[SECRET]")
-
-
-def _scrub_exc_agent_token(exc: BaseException) -> None:
-    token = _header_agent_token()
-    if len(token) < 16:
-        return
-    args = []
-    changed = False
-    for item in exc.args:
-        if isinstance(item, str) and token in item:
-            args.append(item.replace(token, "[SECRET]"))
-            changed = True
-        else:
-            args.append(item)
-    if changed:
-        exc.args = tuple(args)
 
 
 def _tw_wrap(fn):

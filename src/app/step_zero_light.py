@@ -166,7 +166,10 @@ def _profile_delta(conn, prev: dict) -> tuple[str, list[tuple[str, str]], str, s
     if prev_ver:
         hdr = '=== PROFILE v%s (%d active, diff since v%s; detail: memory_search(query="prof:<id>")) ===' % (cur_ver, active_n, prev_ver)
         if "profile_log" in tabs:
-            for pid, op, aj, bj in conn.execute("SELECT profile_id, op, after_json, before_json FROM profile_log WHERE seq>? ORDER BY seq DESC", (prev_seq,)):
+            for pid, op, aj, bj in conn.execute(
+                "SELECT profile_id, op, after_json, before_json FROM profile_log WHERE seq>? ORDER BY seq DESC LIMIT 40",
+                (prev_seq,),
+            ):
                 if not pid or pid in seen:
                     continue
                 seen.add(pid)
@@ -181,7 +184,7 @@ def _profile_delta(conn, prev: dict) -> tuple[str, list[tuple[str, str]], str, s
                     kind, text = d.get("kind") or "", d.get("text") or ""
                 items.append((pid, "[prof:%s] %s %s: %s" % (pid, op or "chg", kind, _clean(text, 70))))
         if has_upd:
-            op_sql = "updated_at>?" if (prev_seen and items or prev_seen) else "updated_at>=?"
+            op_sql = "updated_at>?" if prev_seen else "updated_at>=?"
             rows = conn.execute("SELECT id, kind, text, status FROM profile_rows WHERE %s ORDER BY updated_at DESC, rowid DESC" % op_sql, (prev_seen,)).fetchall()
             if not rows and not items and prev_seen:
                 rows = conn.execute("SELECT id, kind, text, status FROM profile_rows WHERE updated_at>=? ORDER BY updated_at DESC, rowid DESC LIMIT 6", (prev_seen,)).fetchall()
@@ -231,8 +234,14 @@ def _open_items(conn, extra_duties=None) -> tuple[str, list[tuple[str, str]], li
         cols = _cols(conn, "board_items")
         want = [c for c in ("item_id", "kind", "title", "status", "removed", "priority", "waiting_for") if c in cols]
         if "item_id" in want:
+            where = []
+            if "removed" in want:
+                where.append("(removed IS NULL OR removed=0)")
+            if "status" in want:
+                where.append("lower(COALESCE(status,'')) NOT IN ('done','parked')")
+            where_sql = ("WHERE " + " AND ".join(where) + " ") if where else ""
             order = "ORDER BY priority ASC, item_id ASC" if "priority" in want else "ORDER BY item_id ASC"
-            for row in conn.execute("SELECT %s FROM board_items %s" % (", ".join(want), order)):
+            for row in conn.execute("SELECT %s FROM board_items %s%s LIMIT 48" % (", ".join(want), where_sql, order)):
                 rec = dict(zip(want, row))
                 st = str(rec.get("status") or "").strip().lower()
                 if rec.get("removed") or st in _DONE_STATUSES:
@@ -298,6 +307,22 @@ def _fit_pair(hdr: str, a: list[tuple[str, str]], b: list[tuple[str, str]], budg
     return _fit_section(hdr, a or b, budget, detail, extra_omitted=extra_omitted)
 
 
+def _clip_on_line(text: str, max_chars: int) -> str:
+    """Keep the hard cap on a newline so a section line is not cut in the middle."""
+    if max_chars < 1 or len(text) <= max_chars:
+        return text
+    room = max_chars - 1
+    if room < 1:
+        return text[:max_chars]
+    cut = text[:room]
+    nl = cut.rfind("\n")
+    if nl > 0:
+        head = cut[:nl].rstrip()
+        if head:
+            return head + "…"
+    return cut.rstrip() + "…"
+
+
 def build_light_pack(conn, key_id: str = "", actor_id: str = "", now=None, extra_duties=None, max_chars: int = LIGHT_MAX_CHARS) -> dict:
     """Build single-page light step_zero pack (<= max_chars) and snapshot agent_light_state."""
     now_dt = _now_dt(now)
@@ -315,8 +340,7 @@ def build_light_pack(conn, key_id: str = "", actor_id: str = "", now=None, extra
     open_text = _fit_pair(open_hdr, board_items, duty_items, max(100, rem2 - len(map_text)), "board_list() / turn")
 
     text = sep.join([const_text, prof_text, map_text, open_text])
-    if len(text) > max_chars:
-        text = text[: max_chars - 1].rstrip() + "…"
+    text = _clip_on_line(text, max_chars)
     if conn is not None and key_id and actor_id:
         record_seen(conn, key_id, actor_id, now=now_dt)
     return {

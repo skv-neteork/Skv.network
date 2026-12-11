@@ -648,13 +648,13 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
                 gu = res.pop("_gap_user", "") or ""
                 if gu:
                     _apply_seal_gaps(res, gu, agent_token, source, draft, answer, recap, msg_ref, duty, duty_reason)
-            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when)
             if isinstance(res, dict):
                 try:
                     from app import turn_context as _tc_plan
                     _tc_plan.attach_gloss(res, _tc_plan.current_plan(), agent_token)
                 except Exception:
                     pass
+            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when)
             return res
         finally:
             try:
@@ -755,7 +755,9 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 facts=facts,
             )
             from app.turn_pack import collapse_rule_echoes
+            from app.t89_rules import pin_last
             collapse_rule_echoes(payload)
+            pin_last(payload, "next_step")
         except Exception:
             pass
         return payload

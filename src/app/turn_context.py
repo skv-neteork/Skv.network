@@ -706,18 +706,26 @@ def attach_gloss(result, plan, agent="", path=None):
             hanging = 0
         line = _DUTY % hanging
         _append_line(result, "next", line)
-        _append_line(result, "next_step", line)
         duties = list(result.get("duties") or [])
         if line not in duties:
             duties.append(line)
             result["duties"] = duties
     if plan.get("summary_missing"):
         _append_line(result, "next", _SUMMARY_DUTY)
-        _append_line(result, "next_step", _SUMMARY_DUTY)
         duties = list(result.get("duties") or [])
         if _SUMMARY_DUTY not in duties:
             duties.append(_SUMMARY_DUTY)
             result["duties"] = duties
+    if (plan.get("duty") or plan.get("summary_missing")) and "next_step" in result:
+        try:
+            from app.turn_pack import next_step_for
+            from app.t89_rules import pin_last
+            cur = str(result.get("next_step") or "")
+            if not cur.startswith("close duty "):
+                result["next_step"] = next_step_for(result)
+                pin_last(result, "next_step")
+        except Exception:
+            pass
     return result
 
 

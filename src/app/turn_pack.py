@@ -848,7 +848,11 @@ def dedupe_summary_due(resp):
 
 
 def _duty_kind(duty):
+    if isinstance(duty, dict) and str(duty.get("id") or "").strip().lower() in ("duty_rules", "duties_more"):
+        return "other"
     b = _blob(duty).lower()
+    if "cube nudge:" in b:
+        return "other"
     if "unsealed_gap" in b:
         return "unsealed"
     if "cube" in b:
@@ -1129,43 +1133,377 @@ def local_commits(root="/root/skv-core", limit=40):
     return _COMMITS
 
 
-def next_step_for(resp, message="", closed_duty=None):
-    """Name the open duty and the exact close action.
+_STEP_URGENCY = {
+    "sensitive": 110,
+    "l1": 100,
+    "l2": 90,
+    "profile": 80,
+    "unsealed": 75,
+    "profile_fact": 72,
+    "missed": 70,
+    "critical": 65,
+    "cube": 60,
+    "vote": 50,
+    "search_as": 35,
+    "draft_summary": 30,
+}
+_OVERDUE_RULE_RE = re.compile(
+    r"(?i)^overdue\s+duty\s+(l1|l2|profile|cube|vote|sensitive|critical)\b(?:\s*\(reminded\s+(\d+)\s+times\))?"
+)
+_HANG_PATTERNS = (
+    re.compile(r"(?i)\breminded\s+(\d+)\s+times\b"),
+    re.compile(r"(?i)\bturns\s+hanging:\s*(\d+)\b"),
+    re.compile(r"(?i)\bhanging\s+(\d+)\s+turns?\b"),
+    re.compile(r"(?i)(\d+)\s+rate\s+reminders\s+were\s+ignored\b"),
+    re.compile(r"(?i)висит\s+(\d+)\s+ход"),
+)
 
-    kind=other never drives the line. cube_nothing / vote_nothing on this turn
-    drops that kind. Nothing is closed here.
-    """
-    closed_duty = closed_duty or {}
-    duties = []
+
+def _step_duty_kind(duty):
+    if isinstance(duty, dict):
+        did = str(duty.get("id") or "").strip().lower()
+        dkind = str(duty.get("kind") or "").strip().lower()
+        if did in ("duty_rules", "duties_more"):
+            return "other"
+        if did == "unsealed_gap" or dkind == "unsealed_gap":
+            return "unsealed"
+        if did in ("l1_overdue", "summary_due"):
+            return "l1"
+        if did == "l2_overdue":
+            return "l2"
+        if did == "profile_fact":
+            return "profile_fact"
+        if dkind.startswith("profile_") or did.startswith("pd_"):
+            return "profile"
+        if str(duty.get("source") or "").strip().lower() == "rate":
+            return "vote"
+        if did == "missed_turns" or dkind == "missed_turns":
+            return "missed"
+        if did == "cube_harvest" or dkind == "cube_harvest" or "cube_harvest" in duty:
+            return "cube"
+        text = " ".join(str(duty.get(k) or "") for k in ("id", "kind", "do", "note", "close", "text"))
+    elif isinstance(duty, str):
+        text = duty
+    else:
+        return "other"
+    s = text.strip()
+    if not s:
+        return "other"
+    m = _OVERDUE_RULE_RE.match(s)
+    if m:
+        return m.group(1).lower()
+    low = s.lower()
+    if low.startswith("rule ") or low.startswith("duty_rules_unchanged") or "cube nudge:" in low:
+        return "other"
+    if "unsealed_gap" in low or "without seal: send recap" in low or low.startswith("unsealed:"):
+        return "unsealed"
+    if "search_as_missing" in low:
+        return "search_as"
+    if "draft_summary_missing" in low:
+        return "draft_summary"
+    if any(x in low for x in ("vote_nothing", "cube_vote", "rate reminders", "проголосуй")) or low.startswith("vote:"):
+        return "vote"
+    if any(x in low for x in ("cube_harvest", "cube duty", "task cube", "cube_nothing", "author cube core")) or low.startswith(("куб:", "cube:")):
+        return "cube"
+    if any(x in low for x in ("profile_candidate", "profile_conflict", "profile_unconfirmed", "open profile duties")) or low.startswith("profile:"):
+        return "profile"
+    if "profile_fact" in low:
+        return "profile_fact"
+    if "l2" in low and any(x in low for x in ("l2_summary", "l2_action", "l2_ok", "l2 due", "l2 is due", "l2 overdue", "l2:")):
+        return "l2"
+    if "l1" in low or "summary" in low:
+        return "l1"
+    if "missed" in low:
+        return "missed"
+    return "other"
+
+
+def _canon_kind(raw_kind):
+    return "profile" if raw_kind == "profile_fact" else raw_kind
+
+
+def _rule_overdue_counts(resp):
+    counts = {}
+    for d in (resp.get("duties") or []) if isinstance(resp, dict) else []:
+        items = (d.get("rules") or []) if (isinstance(d, dict) and d.get("id") == "duty_rules") else ([d] if isinstance(d, str) else [])
+        for r in items:
+            if not isinstance(r, str):
+                continue
+            m = _OVERDUE_RULE_RE.match(r.strip())
+            if m and m.group(2):
+                k = m.group(1).lower()
+                counts[k] = max(int(counts.get(k) or 0), int(m.group(2)))
+    return counts
+
+
+def _hang_turns(kind, item, open_counts=None, nag_counts=None, rule_counts=None):
+    vals = [1]
+    for mapping in (open_counts, nag_counts, rule_counts):
+        if isinstance(mapping, dict) and mapping.get(kind):
+            try:
+                vals.append(int(mapping[kind]))
+            except (TypeError, ValueError):
+                pass
+    if isinstance(item, dict):
+        for fld in ("turns_hanging", "hanging", "age", "ignored"):
+            if item.get(fld) is not None:
+                try:
+                    vals.append(int(item[fld]))
+                except (TypeError, ValueError):
+                    pass
+        if kind == "vote" and str(item.get("source") or "").lower() == "rate" and item.get("n"):
+            try:
+                vals.append(int(item["n"]))
+            except (TypeError, ValueError):
+                pass
+        text = " ".join(str(item.get(k) or "") for k in ("do", "close", "note", "text", "overdue"))
+    elif isinstance(item, str):
+        text = item
+    else:
+        text = ""
+    if text:
+        for pat in _HANG_PATTERNS:
+            for m in pat.finditer(text):
+                try:
+                    vals.append(int(m.group(1)))
+                except (TypeError, ValueError):
+                    pass
+    return max(1, max(vals))
+
+
+def _is_overdue_item(kind, raw_kind, item, hang, resp, rule_counts):
+    if rule_counts.get(kind):
+        return True
+    if isinstance(item, dict):
+        if item.get("overdue") or item.get("id") in ("l1_overdue", "l2_overdue"):
+            return True
+        blob = " ".join(str(item.get(k) or "") for k in ("do", "close", "text")).lower()
+    else:
+        blob = str(item or "").lower()
+    if "overdue" in blob or "error: pending_" in blob:
+        return True
+    if kind == "l1":
+        sd = resp.get("summary_due") if isinstance(resp, dict) else None
+        try:
+            if isinstance(sd, dict) and int(sd.get("l1_pending") or 0) >= 20:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return raw_kind != "profile_fact" and hang >= 3
+
+
+def _collect_step_duties(resp, closed_duty=None):
+    closed = dict(closed_duty or {})
+    if not isinstance(resp, dict):
+        return []
+    if resp.get("l1_closed") or resp.get("l1_auto") or resp.get("l1_snoozed"):
+        closed["l1"] = True
+    if resp.get("l2_closed") or resp.get("l2_auto") or resp.get("l2_snoozed"):
+        closed["l2"] = True
+    flat = []
     for d in resp.get("duties") or []:
-        kind = _duty_kind(d)
-        if kind == "other":
-            continue
-        if kind == "cube" and closed_duty.get("cube"):
-            continue
-        if kind == "vote" and closed_duty.get("vote"):
-            continue
-        duties.append(d)
-    from app.t89_rules import search_first_line, summary_ready_call
-    sd = resp.get("summary_due")
-    if isinstance(sd, dict) and (sd.get("l2") or sd.get("l1")) and not duties:
-        level = 2 if sd.get("l2") and not sd.get("l1") else 1
-        ids = sd.get("l1_source_event_ids") or sd.get("source_event_ids") or ""
-        return summary_ready_call(level, ids, where="summary_due.l1_source_event_ids")
-    if duties:
-        d0 = duties[0]
-        kind = _duty_kind(d0)
-        if isinstance(d0, dict):
-            name = str(d0.get("id") or d0.get("do") or kind)
+        if isinstance(d, list):
+            flat.extend(d)
         else:
-            name = " ".join(str(d0).split())
-        return "close duty %s: %s (%s)" % (kind, _close_line(d0, 1), name[:80])
-    window = resp.get("window") or {}
-    weak = not resp.get("facts")
+            flat.append(d)
+    candidates = []
+    seen_pd = set()
+    for d in flat:
+        if isinstance(d, dict) and d.get("id") == "duty_rules":
+            for r in d.get("rules") or []:
+                if isinstance(r, str) and _OVERDUE_RULE_RE.match(r.strip()):
+                    rk = _step_duty_kind(r)
+                    ck = _canon_kind(rk)
+                    if rk != "other" and not closed.get(ck):
+                        candidates.append((ck, rk, r))
+            continue
+        rk = _step_duty_kind(d)
+        if rk == "other":
+            continue
+        ck = _canon_kind(rk)
+        if closed.get(ck):
+            continue
+        if isinstance(d, dict) and d.get("id"):
+            seen_pd.add(str(d.get("id")))
+        candidates.append((ck, rk, d))
+    for pd in resp.get("profile_duties") or []:
+        if not isinstance(pd, dict):
+            continue
+        did = str(pd.get("id") or "")
+        if did and did in seen_pd:
+            continue
+        if not closed.get("profile"):
+            candidates.append(("profile", "profile", pd))
+    sd = resp.get("summary_due")
+    if isinstance(sd, dict):
+        if (sd.get("l1") or sd.get("l1_pending")) and not closed.get("l1"):
+            candidates.append(("l1", "l1", sd))
+        if (sd.get("l2") or sd.get("l2_pending")) and not closed.get("l2"):
+            candidates.append(("l2", "l2", sd))
+    built = resp.get("summary_build")
+    if isinstance(built, dict) and not built.get("ok"):
+        lvl = 2 if int(built.get("level") or 1) == 2 else 1
+        bk = "l2" if lvl == 2 else "l1"
+        if not closed.get(bk):
+            candidates.append((bk, bk, built))
+    return candidates
+
+
+def _step_close_action(kind, raw_kind, item, hang, resp):
+    from app.t89_rules import summary_ready_call
+    tag = "(hanging %d %s)" % (hang, "turn" if hang == 1 else "turns")
+    sd = resp.get("summary_due") if isinstance(resp, dict) else None
+    built = resp.get("summary_build") if isinstance(resp, dict) else None
+    if kind == "l1":
+        if isinstance(built, dict) and int(built.get("level") or 1) == 1 and built.get("ready_call"):
+            ready = built["ready_call"]
+        else:
+            ids = ""
+            where = "summary_build.source_event_ids"
+            if isinstance(sd, dict) and (sd.get("l1_source_event_ids") or sd.get("source_event_ids")):
+                ids = sd.get("l1_source_event_ids") or sd.get("source_event_ids") or ""
+                if sd.get("l1_source_event_ids"):
+                    where = "summary_due.l1_source_event_ids"
+            elif isinstance(item, dict) and item.get("source_event_ids"):
+                ids = item.get("source_event_ids") or ""
+            ready = summary_ready_call(1, ids, where=where)
+        manual_failed = (
+            isinstance(built, dict)
+            and int(built.get("level") or 1) == 1
+            and not built.get("ok")
+            and "draft" not in (built.get("missing") or [])
+        )
+        if isinstance(resp, dict) and resp.get("l1_draft") and not manual_failed:
+            return 'close duty l1: call turn(l1_action="ok") or %s %s' % (ready, tag)
+        return "close duty l1: %s %s" % (ready, tag)
+    if kind == "l2":
+        manual_failed2 = (
+            isinstance(built, dict)
+            and int(built.get("level") or 1) == 2
+            and not built.get("ok")
+            and "draft" not in (built.get("missing") or [])
+        )
+        if manual_failed2 and built.get("ready_call"):
+            return 'close duty l2: %s with profile_review={"ops":[...]} %s' % (built["ready_call"], tag)
+        if isinstance(resp, dict) and resp.get("l2_draft"):
+            return (
+                'close duty l2: call turn(l2_action="ok", profile_review={"no_changes":true,"reason":"<>=20 chars>"}) '
+                'or l2_action="edit: <headlines>" %s' % tag
+            )
+        src_ref = "see summary_due.l1_source_event_ids" if (isinstance(sd, dict) and sd.get("l1_source_event_ids")) else "<ev ids>"
+        return (
+            'close duty l2: call turn(l2_summary="<headlines + open items>", source_event_ids=%s, '
+            'profile_review={"ops":[...]}) %s' % (src_ref, tag)
+        )
+    if kind == "profile":
+        if isinstance(item, dict):
+            pkind = str(item.get("kind") or "").strip().lower()
+            did = str(item.get("id") or "").strip()
+            ev = str(item.get("event_id") or "this").strip() or "this"
+            pids = item.get("ids") or []
+            pid0 = str(pids[0]) if (isinstance(pids, list) and pids) else "prof:<id>"
+            if raw_kind == "profile_fact" or did == "profile_fact":
+                return (
+                    'close duty profile: call turn(profile=[{"op":"add","kind":"rule","text":"<rule>",'
+                    '"scope":"global","ev":["this"]}]) or profile_fact="no" %s' % tag
+                )
+            if pkind == "profile_conflict":
+                extra = ',"duty_id":"%s"' % did if did else ""
+                return (
+                    'close duty profile: call turn(profile=[{"op":"supersede","id":"%s","kind":"rule",'
+                    '"text":"<rule>","scope":"global","ev":["this"]%s}]) %s' % (pid0, extra, tag)
+                )
+            if pkind == "profile_unconfirmed":
+                extra = ',"duty_id":"%s"' % did if did else ""
+                return 'close duty profile: call turn(profile=[{"op":"confirm","id":"%s"%s}]) or op="retract" %s' % (
+                    pid0, extra, tag
+                )
+            if pkind == "profile_candidate" or did.startswith("pd_"):
+                return (
+                    'close duty profile: call turn(profile=[{"op":"add","kind":"rule","text":"<rule>",'
+                    '"scope":"global","ev":["%s"]}]) or op="dismiss" with duty_id="%s" %s'
+                    % (ev, did or "<duty_id>", tag)
+                )
+        return (
+            'close duty profile: call turn(profile=[{"op":"add","kind":"rule","text":"<rule>","scope":"global",'
+            '"ev":["this"]}]) or turn(duty="rule_profile", duty_reason="<why>") %s' % tag
+        )
+    if kind == "unsealed":
+        ref = "<ref>"
+        if isinstance(item, dict) and item.get("refs"):
+            r0 = item["refs"][0] if isinstance(item["refs"], list) else item["refs"]
+            ref = str(r0).split(" (", 1)[0].strip()[:32] or "<ref>"
+        return (
+            'close duty unsealed: call turn(recap=[{"ref":"%s","user":"<msg>","answer":"<sent reply>"}]) '
+            'or turn(duty="unsealed_gap_nothing", duty_reason="<why>") %s' % (ref, tag)
+        )
+    if kind == "missed":
+        ref = "<ref>"
+        if isinstance(item, dict) and item.get("refs"):
+            ref = str(item.get("refs")).split(",")[0].strip()[:32] or "<ref>"
+        return 'close duty missed: call turn(recap=[{"ref":"%s","user":"<msg>","answer":"<reply>"}], msg_ref="tNNNu") %s' % (
+            ref, tag
+        )
+    if kind == "sensitive":
+        return 'close duty sensitive: call turn(sensitive="<exact secret>|...") or turn(duty="rule_sensitive", duty_reason="<why>") %s' % tag
+    if kind == "critical":
+        return 'close duty critical: call turn(critical="<lasting fact>") or turn(duty="rule_critical", duty_reason="<why>") %s' % tag
+    if kind == "cube":
+        b = _blob(item).lower()
+        if "cube_harvest" in b or (isinstance(item, dict) and "cube_harvest" in item):
+            return 'close duty cube: call cube_create(...) or turn(duty="cube_harvest", duty_reason="nothing: <why>") or duty="cube_nothing" %s' % tag
+        return 'close duty cube: call cube_create(...) or turn(duty="cube_nothing", duty_reason="<why>") %s' % tag
+    if kind == "vote":
+        m = _CUBE_ID.search(_blob(item))
+        cid = m.group(0) if m else "<cube_id>"
+        return 'close duty vote: call cube_vote(cube_id="%s", vote=1) or turn(duty="vote_nothing", duty_reason="<why>") %s' % (
+            cid, tag
+        )
+    if kind == "search_as":
+        return 'close duty search_as: call turn(search_as="<3-8 word meaning>") or turn(search_as="-") %s' % tag
+    if kind == "draft_summary":
+        return 'close duty draft_summary: call turn(draft_summary="<5-8 words: action and outcome>") %s' % tag
+    return "close duty %s: %s %s" % (kind, _close_line(item, hang), tag)
+
+
+def _clean_step_line(line, sensitive=None):
+    out = " ".join(str(line or "").splitlines()).strip()
+    try:
+        from app.secret_scrub import scrub
+        sens = sensitive if isinstance(sensitive, (list, tuple)) else ([x.strip() for x in str(sensitive or "").split("|") if x.strip()])
+        out = scrub(out, sens)
+    except Exception:
+        pass
+    return out
+
+
+def next_step_for(resp, message="", closed_duty=None, open_counts=None, nag_counts=None, sensitive=None):
+    """Name the single most urgent open duty's concrete close action and hang count.
+
+    kind=other and soft textbook rules never drive the line. Closed duties on
+    this turn are skipped. Always one compact line, scrubbed of secrets.
+    """
+    from app.t89_rules import search_first_line
+    candidates = _collect_step_duties(resp, closed_duty=closed_duty)
+    if candidates:
+        rule_counts = _rule_overdue_counts(resp)
+        best = None
+        for idx, (ck, rk, item) in enumerate(candidates):
+            hang = _hang_turns(ck, item, open_counts=open_counts, nag_counts=nag_counts, rule_counts=rule_counts)
+            base = _STEP_URGENCY.get(rk, _STEP_URGENCY.get(ck, 10))
+            overdue = 5 if _is_overdue_item(ck, rk, item, hang, resp, rule_counts) else 0
+            is_dict = 1 if isinstance(item, dict) else 0
+            key = (base + overdue, hang, is_dict, -idx)
+            if best is None or key > best[0]:
+                best = (key, ck, rk, item, hang)
+        _key, ck, rk, item, hang = best
+        return _clean_step_line(_step_close_action(ck, rk, item, hang, resp), sensitive=sensitive)
+    window = (resp.get("window") if isinstance(resp, dict) else None) or {}
+    weak = not (resp.get("facts") if isinstance(resp, dict) else None)
     if window and weak:
-        return "search first with since=%s until=%s" % (window.get("since"), window.get("until"))
+        return _clean_step_line("search first with since=%s until=%s" % (window.get("since"), window.get("until")), sensitive=sensitive)
     if weak:
-        return search_first_line(message)
+        return _clean_step_line(search_first_line(message), sensitive=sensitive)
     return "answer"
 
 
@@ -2096,6 +2434,7 @@ def _finish(resp, ctx):
     closed = closed_map(db, user)
     if ctx.get("closed"):
         closed.update(ctx["closed"])
+    prev_duty_counts = dict(st.get("duty") or {})
     shaped, counts, core_sent, sd = shape_duties(
         resp.get("duties") or [],
         summary_due=resp.get("summary_due"),
@@ -2103,7 +2442,7 @@ def _finish(resp, ctx):
         l1_just_saved=bool(ctx.get("l1_just_saved")),
         closed=closed,
         trigger_id=trigger,
-        open_counts=st.get("duty") or {},
+        open_counts=prev_duty_counts,
         core_sent=bool(st.get("core_sent")),
     )
     resp["duties"] = shaped
@@ -2122,14 +2461,12 @@ def _finish(resp, ctx):
     st["prof_h"] = _gate(resp, "profile", st.get("prof_h"), force_echo)
     st["desk_h"] = apply_desk(resp, st.get("desk_h"), first, compressed or bool(compressed_at))
     st["core_sent"] = 1 if core_sent else st.get("core_sent")
-    st["duty"] = counts
     sent_ids = [str(f.get("ev")) for f in facts if isinstance(f, dict) and f.get("ev")]
     if compressed or compressed_at:
         seen_seq = []
     st["seen_seq"] = seen_update(seen_seq, sent_ids, turn_no)
     st["turn"] = turn_no
     st["seen"] = [ev for ev, _n in st["seen_seq"]]
-    _save_sess(db, user, session, st)
     used = _parse_ids(ctx.get("used_fact_ids"))
     if used:
         store_used_facts(db, user, ctx.get("chain") or "", str(resp.get("event_id") or session), used)
@@ -2141,28 +2478,16 @@ def _finish(resp, ctx):
         if hint:
             resp["board_hint"] = hint
     closed_now = {}
-    if duty == "cube_nothing":
-        closed_now["cube"] = True
+    if duty in ("cube_nothing", "cube_harvest", "skills_harvest", "skills_none", "skills_skip"):
+        if duty != "cube_nothing" or reason or not trigger:
+            closed_now["cube"] = True
     if duty == "vote_nothing":
         closed_now["vote"] = True
-    resp["next_step"] = next_step_for(resp, message, closed_duty=closed_now)
-    try:   # GB-33: short / pointer message without search_as -> ask the agent to resend with its reading
-        from app.context_assembler import sa_nudge
-        _nudge = sa_nudge(message, ctx.get("search_as"))
-        if _nudge:
-            _cur = resp.get("next_step") or ""
-            if isinstance(_cur, str):
-                resp["next_step"] = (_nudge + " " + _cur).strip()
-            resp["search_as_needed"] = True
-    except Exception as _e:
-        print("[turn_pack] sa nudge skipped: %s" % type(_e).__name__, flush=True)
-    try:
-        if _when_on() and resp.get("window_guess"):
-            cur = resp.get("next_step") or ""
-            if isinstance(cur, str) and "when=" not in cur:
-                resp["next_step"] = (_WHEN_HINT + " " + cur).strip()
-    except Exception:
-        pass
+    if duty == "unsealed_gap_nothing":
+        closed_now["unsealed"] = True
+    if duty.startswith("rule_") and len(reason) >= 3:
+        closed_now[duty[5:]] = True
+    danger_call = ""
     try:
         from app import t89_rules as _t89
         draft_l1 = str(ctx.get("l1_summary") or "").strip()
@@ -2221,8 +2546,6 @@ def _finish(resp, ctx):
                 _l1_freeze_save(db, user, session, [])
             elif _uniq_ids(shown_raw):
                 _l1_freeze_save(db, user, session, shown_raw)
-            if not built.get("ok"):
-                resp["next_step"] = built.get("ready_call") or resp["next_step"]
         if ctx.get("load_portfolio") and first and user and not isinstance(resp.get("portfolio"), dict):
             from app import shelves as _sh
             lines = _t89.portfolio_public(user, _sh.BASE_DIR, _sh._name)
@@ -2233,7 +2556,7 @@ def _finish(resp, ctx):
             gate = _t89.danger_gate(message, {}, rows=rows)
             resp["danger"] = gate
             if gate.get("blocked"):
-                resp["next_step"] = gate.get("ready_call") or resp["next_step"]
+                danger_call = str(gate.get("ready_call") or "")
         actor = str(ctx.get("actor") or "").strip()
         if actor and ctx.get("harvest"):
             from app import first_connect_harvest as _fc
@@ -2255,7 +2578,6 @@ def _finish(resp, ctx):
             if hint:
                 resp["first_connect_harvest"] = hint["text"]
                 resp["first_connect_scan"] = hint["scan"]
-        _t89.pin_last(resp, "next_step")
     except Exception:
         pass
     if ctx.get("auto_skip") or ctx.get("directive"):
@@ -2307,6 +2629,62 @@ def _finish(resp, ctx):
         _net(resp, user, message, l1_new=bool(ctx.get("l1_just_saved")), session_ids=_ids)
     except Exception:
         pass
+    pre_settle_kinds = {ck for ck, _rk, _it in _collect_step_duties(resp, closed_duty=closed_now)}
+    nag = {}
+    try:
+        from app.duty_close import nag_counts as _nag_counts, settle
+        settle(resp, ctx, db, user, session, turn_no)
+        nag = _nag_counts(db, user, session)
+    except Exception:
+        pass
+    if resp.get("l1_closed") or resp.get("l1_auto") or resp.get("l1_snoozed"):
+        closed_now["l1"] = True
+    if resp.get("l2_closed") or resp.get("l2_auto") or resp.get("l2_snoozed"):
+        closed_now["l2"] = True
+    if ctx.get("_profile_closed") or resp.get("profile_applied"):
+        if not any(ck == "profile" for ck, _rk, _it in _collect_step_duties(resp, closed_duty=closed_now)):
+            closed_now["profile"] = True
+    post_settle_kinds = {ck for ck, _rk, _it in _collect_step_duties(resp, closed_duty=closed_now)}
+    active_kinds = (pre_settle_kinds | post_settle_kinds) - set(closed_now)
+    if "l1" in active_kinds and "l2" in active_kinds and not nag.get("l2"):
+        active_kinds.discard("l2")
+    next_duty_counts = {}
+    for ck in active_kinds:
+        if ck in ("l1", "l2") and ck not in post_settle_kinds and nag.get(ck):
+            next_duty_counts[ck] = max(int(prev_duty_counts.get(ck) or 0), int(nag[ck]))
+        else:
+            next_duty_counts[ck] = int(prev_duty_counts.get(ck) or 0) + 1
+    st["duty"] = next_duty_counts
+    _save_sess(db, user, session, st)
+    resp["next_step"] = next_step_for(
+        resp,
+        message,
+        closed_duty=closed_now,
+        open_counts=next_duty_counts,
+        nag_counts=nag,
+        sensitive=ctx.get("sensitive"),
+    )
+    has_duty_step = str(resp.get("next_step") or "").startswith("close duty ")
+    try:   # GB-33: short / pointer message without search_as -> ask the agent to resend with its reading
+        from app.context_assembler import sa_nudge
+        _nudge = sa_nudge(message, ctx.get("search_as"))
+        if _nudge:
+            if not has_duty_step:
+                _cur = resp.get("next_step") or ""
+                if isinstance(_cur, str):
+                    resp["next_step"] = _clean_step_line((_nudge + " " + _cur).strip(), ctx.get("sensitive"))
+            resp["search_as_needed"] = True
+    except Exception as _e:
+        print("[turn_pack] sa nudge skipped: %s" % type(_e).__name__, flush=True)
+    try:
+        if not has_duty_step and _when_on() and resp.get("window_guess"):
+            cur = resp.get("next_step") or ""
+            if isinstance(cur, str) and "when=" not in cur:
+                resp["next_step"] = _clean_step_line((_WHEN_HINT + " " + cur).strip(), ctx.get("sensitive"))
+    except Exception:
+        pass
+    if danger_call:
+        resp["next_step"] = _clean_step_line(danger_call, ctx.get("sensitive"))
     try:
         from app.t89_rules import pin_last as _pin
         _pin(resp, "next_step")
@@ -2316,11 +2694,6 @@ def _finish(resp, ctx):
         if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
             from app.signal_log import flush as _sig_flush
             _sig_flush()
-    except Exception:
-        pass
-    try:
-        from app.duty_close import settle
-        settle(resp, ctx, db, user, session, turn_no)
     except Exception:
         pass
     return resp

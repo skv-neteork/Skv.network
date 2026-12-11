@@ -3346,18 +3346,23 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         prior_facts = []
         if isinstance(o.get("facts"), list):
             prior_facts = [dict(x) if isinstance(x, dict) else x for x in o["facts"]]
+        try:
+            from app import turn_context as _tc_plan
+            _tc_plan.attach_gloss(o, _tc_plan.current_plan(), actor)
+        except Exception:
+            pass
         _tp.finish(o, _ctx)
     except Exception as exc:
         print("[turn] pack skipped: %s" % type(exc).__name__, flush=True)
         if isinstance(o, dict):
             _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as)
         return res if isinstance(res, str) else _dumps(o)
+    _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts)
     try:
-        from app import turn_context as _tc_plan
-        _tc_plan.attach_gloss(o, _tc_plan.current_plan(), actor)
+        from app.t89_rules import pin_last as _pin_last
+        _pin_last(o, "next_step")
     except Exception:
         pass
-    _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts)
     return _dumps(o)
 
 

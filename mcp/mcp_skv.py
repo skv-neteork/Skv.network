@@ -7,6 +7,10 @@ into MCP tools and server instructions. Guards aligned to same PROTOCOL (Guard 1
 Auth:
   stdio:  SKV_API_KEY env (sk_... from /profile)
   http/sse/public (multi-tenant): Authorization: Bearer sk_... per request
+  agent identity on that HTTP request: header X-SKV-Agent-Token.
+    A non-empty header fills agent_token and wins over the tool argument.
+    The argument stays for stdio clients. The value is never logged,
+    never written into tool results, and never stored in events from here.
   --public = streamable-http (/) + SSE (/sse) for https://skv.network/mcp
   SKV_API_BASE default http://127.0.0.1:8000/api/v7
 """
@@ -16,6 +20,7 @@ import logging as _lg
 _lg.getLogger("httpx").setLevel(_lg.WARNING)   # URLs carry user text: never log them
 _lg.getLogger("httpcore").setLevel(_lg.WARNING)
 import contextvars
+import inspect
 import threading
 import uuid
 import time as _time
@@ -81,6 +86,9 @@ SITE = os.environ.get("SKV_SITE", BASE.rsplit("/api/v7", 1)[0] or "http://127.0.
 ENV_KEY = (os.environ.get("SKV_API_KEY") or "").strip()
 USER = (os.environ.get("SKV_USER_ID") or "").strip()
 _key_var: contextvars.ContextVar[str] = contextvars.ContextVar("skv_api_key", default="")
+# Account key stays Authorization: Bearer sk_... / X-API-Key. This header is only the agent key.
+AGENT_TOKEN_HEADER = "x-skv-agent-token"
+_agent_token_var: contextvars.ContextVar[str] = contextvars.ContextVar("skv_agent_token", default="")
 _topic_q: contextvars.ContextVar[str] = contextvars.ContextVar("skv_topic_q", default="")
 
 START_ORDER = (
@@ -551,12 +559,61 @@ def _tg_apply(r, first: bool):
     return "TURN_REQUIRED: " + TURN_GATE_NOTICE + "\n\n" + r
 
 
+def _header_agent_token() -> str:
+    """Agent key from the current HTTP connection. Empty on stdio."""
+    return (_agent_token_var.get() or "").strip()
+
+
+def _fn_takes_agent_token(fn) -> bool:
+    try:
+        return "agent_token" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _bind_agent_token(kw: dict) -> dict:
+    """Header wins. No header: the tool argument is unchanged."""
+    hdr = _header_agent_token()
+    if not hdr or kw.get("agent_token") == hdr:
+        return kw
+    out = dict(kw)
+    out["agent_token"] = hdr
+    return out
+
+
+def _redact_agent_token(text):
+    """Drop the connection agent key from text that leaves the process. Short values are left alone so a one-letter header cannot blank a reply."""
+    token = _header_agent_token()
+    if not isinstance(text, str) or len(token) < 16 or token not in text:
+        return text
+    return text.replace(token, "[SECRET]")
+
+
+def _scrub_exc_agent_token(exc: BaseException) -> None:
+    token = _header_agent_token()
+    if len(token) < 16:
+        return
+    args = []
+    changed = False
+    for item in exc.args:
+        if isinstance(item, str) and token in item:
+            args.append(item.replace(token, "[SECRET]"))
+            changed = True
+        else:
+            args.append(item)
+    if changed:
+        exc.args = tuple(args)
+
+
 def _tw_wrap(fn):
     import functools
     name = fn.__name__
+    takes_agent = _fn_takes_agent_token(fn)
 
     @functools.wraps(fn)
     def w(*a, **kw):
+        if takes_agent:
+            kw = _bind_agent_token(kw)
         top = _tw_depth.get() == 0
         gated, first = _tg_check(name) if top else (False, False)
         tok = _tw_depth.set(_tw_depth.get() + 1)
@@ -566,27 +623,30 @@ def _tw_wrap(fn):
         })
         try:
             r = fn(*a, **kw)
+        except Exception as exc:
+            _scrub_exc_agent_token(exc)
+            raise
         finally:
             _actor_call.reset(prev_actor)
             _tw_depth.reset(tok)
         if _tw_depth.get() > 0:
-            return r
+            return _redact_agent_token(r)
         if name == "turn":
             _tg_mark_turn()
         r = _post(name, r)
         rem = _tw_touch(name)
         if gated:
-            return _tg_apply(r, first)
+            return _redact_agent_token(_tg_apply(r, first))
         if not rem or not isinstance(r, str):
-            return r
+            return _redact_agent_token(r)
         try:
             d = json.loads(r)
             if isinstance(d, dict):
                 d["turn_reminder"] = rem
-                return json.dumps(d, ensure_ascii=False)
+                return _redact_agent_token(json.dumps(d, ensure_ascii=False))
         except Exception:
             pass
-        return r + "\n\nturn_reminder: " + rem
+        return _redact_agent_token(r + "\n\nturn_reminder: " + rem)
     return w
 
 
@@ -5522,14 +5582,22 @@ def _keyless_error(msg_id):
 
 
 class BearerKeyASGI:
-    """Extract Bearer/X-API-Key into contextvar for the whole ASGI call.
+    """Extract Bearer/X-API-Key and X-SKV-Agent-Token into contextvars for the whole ASGI call.
 
     Pure ASGI (not BaseHTTPMiddleware) so contextvars survive tool handlers
-    on long-lived SSE / streamable sessions.
+    on long-lived SSE / streamable sessions. The agent token is never logged.
     """
 
     def __init__(self, app):
         self.app = app
+
+    async def _forward(self, scope, receive, send, headers):
+        # Header wins later, inside the tool wrapper. Empty header keeps the argument.
+        reset = _agent_token_var.set((headers.get(AGENT_TOKEN_HEADER) or "").strip())
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _agent_token_var.reset(reset)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
@@ -5545,7 +5613,7 @@ class BearerKeyASGI:
 
         # CORS preflight — never demand a key
         if method == "OPTIONS":
-            await self.app(scope, receive, send)
+            await self._forward(scope, receive, send, headers)
             return
 
         if path == "/k/demo" or path.startswith("/k/demo/"):
@@ -5588,7 +5656,7 @@ class BearerKeyASGI:
             reset = _key_var.set(dkey)
             reset2 = _demo_client_var.set("demo-" + _hl_demo.sha1(_client_ip(headers, scope).encode()).hexdigest()[:12])
             try:
-                await self.app(scope, receive, send)
+                await self._forward(scope, receive, send, headers)
             finally:
                 _demo_client_var.reset(reset2)
                 _key_var.reset(reset)
@@ -5608,7 +5676,7 @@ class BearerKeyASGI:
             scope["root_path"] = ""
             reset = _key_var.set(pkey)
             try:
-                await self.app(scope, receive, send)
+                await self._forward(scope, receive, send, headers)
             finally:
                 _key_var.reset(reset)
             return
@@ -5630,21 +5698,21 @@ class BearerKeyASGI:
                 return
             reset = _key_var.set(token)
             try:
-                await self.app(scope, receive, send)
+                await self._forward(scope, receive, send, headers)
             finally:
                 _key_var.reset(reset)
             return
 
         if ENV_KEY:
-            await self.app(scope, receive, send)
+            await self._forward(scope, receive, send, headers)
             return
 
         if path in PUBLIC_PATHS_NO_AUTH:
-            await self.app(scope, receive, send)
+            await self._forward(scope, receive, send, headers)
             return
 
         if method != "POST":   # GET (SSE stream) / DELETE (end session): nothing to call without a key
-            await self.app(scope, receive, send)
+            await self._forward(scope, receive, send, headers)
             return
         body = await _read_body(receive)
         if body is None:
@@ -5673,7 +5741,7 @@ class BearerKeyASGI:
                 return {"type": "http.request", "body": body, "more_body": False}
             return await receive()
 
-        await self.app(scope, replay, send)
+        await self._forward(scope, replay, send, headers)
 
 
 def _cors_headers(origin: str | None) -> list[tuple[bytes, bytes]]:
@@ -5685,7 +5753,7 @@ def _cors_headers(origin: str | None) -> list[tuple[bytes, bytes]]:
         (
             b"access-control-allow-headers",
             b"Authorization, Content-Type, Accept, Mcp-Session-Id, "
-            b"Mcp-Protocol-Version, X-API-Key, Last-Event-ID",
+            b"Mcp-Protocol-Version, X-API-Key, X-SKV-Agent-Token, Last-Event-ID",
         ),
         (b"access-control-expose-headers", b"Mcp-Session-Id"),
         (b"access-control-max-age", b"86400"),
@@ -5741,6 +5809,7 @@ async def _health(request):
                 "sse": "https://skv.network/mcp/sse",
             },
             "auth": "Authorization: Bearer sk_... from /profile",
+            "agent_token_header": "X-SKV-Agent-Token",
         }
     )
 

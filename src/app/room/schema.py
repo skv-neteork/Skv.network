@@ -98,6 +98,16 @@ def ensure(conn):
             PRIMARY KEY (key_id, actor_id))"""
     )
     conn.execute(
+        """CREATE TABLE IF NOT EXISTS agent_light_state (
+            key_id TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            profile_version TEXT DEFAULT '',
+            profile_seq INTEGER DEFAULT 0,
+            last_turn_at TEXT DEFAULT '',
+            last_seen_at TEXT DEFAULT '',
+            PRIMARY KEY (key_id, actor_id))"""
+    )
+    conn.execute(
         """CREATE TABLE IF NOT EXISTS identify_misses (
             key_id TEXT NOT NULL,
             session_id TEXT NOT NULL,

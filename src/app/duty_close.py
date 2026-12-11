@@ -699,8 +699,29 @@ def _is_l1(duty):
     return "l1" in b or "summary_due" in b or (isinstance(duty, dict) and duty.get("id") == "l1_overdue")
 
 
+def nag_counts(db, user, session):
+    """Current ignored-turn counts for L1 and L2 in tp_duty_nag."""
+    if not db:
+        return {}
+    out = {}
+    for kind in ("l1", "l2"):
+        row = _load(db, user, session, kind)
+        n = int(row.get("ignored") or 0)
+        if n > 0 and not row.get("auto"):
+            out[kind] = n
+    return out
+
+
 def _rank(duty):
-    b = _blob(duty).lower()
+    if isinstance(duty, dict):
+        did = str(duty.get("id") or "").strip().lower()
+        if did == "profile_fact":
+            return 72
+        if str(duty.get("source") or "").strip().lower() == "rate":
+            return 50
+    b = _blob(duty).lower().strip()
+    if b.startswith("overdue duty sensitive"):
+        return 110
     if "l1" in b or (isinstance(duty, dict) and duty.get("id") == "l1_overdue"):
         return 100
     if "l2" in b:
@@ -708,13 +729,21 @@ def _rank(duty):
     if "profile" in b:
         return 80
     if "unsealed" in b:
+        return 75
+    if "missed_turns" in b or b.startswith("missed:"):
         return 70
-    if "cube" in b:
+    if b.startswith("overdue duty critical"):
+        return 65
+    if "cube" in b and "cube_vote" not in b:
         return 60
     if "vote" in b:
         return 50
     if "missed" in b:
-        return 40
+        return 70
+    if "search_as_missing" in b:
+        return 35
+    if "draft_summary_missing" in b:
+        return 30
     return 10
 
 
@@ -745,6 +774,10 @@ def present_one(duties):
     for d in duties or []:
         if isinstance(d, dict) and d.get("id") == "duty_rules":
             rules.append(d)
+        elif isinstance(d, dict) and d.get("id") == "duties_more":
+            continue
+        elif isinstance(d, str) and "cube nudge:" in d.lower():
+            continue
         else:
             pending.append(d)
     if len(pending) <= 1:
@@ -1071,7 +1104,13 @@ def _settle(resp, ctx, db, user, session, turn_no):
         l2_summary = ""
     if l2_summary and not (resp.get("l2_error") and not l2_ok):
         resp["l2_closed"] = True
-        resp["duties"] = [d for d in (resp.get("duties") or []) if not _l2_only(d)]
+        if l2_ok:
+            resp.pop("l2_error", None)
+        _clear_l2(resp, auto=False)
+        row2 = _load(db, user, session, "l2")
+        row2["ignored"] = 0
+        row2["auto"] = 0
+        _save(db, user, session, "l2", row2)
     kind = "l1" if (_l1_due(resp) or summary) else ("l2" if _l2_due(resp) else "other")
     status = _parse_status(ctx.get("duty_status"), kind)
     if status["action"] == "reject":

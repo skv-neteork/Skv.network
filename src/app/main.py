@@ -226,7 +226,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "/evolver", "/court", "/services",
         }:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
-        response.headers["Content-Security-Policy"] = "default-src 'self' https://chat.deepseek.com https://cdnjs.cloudflare.com; script-src 'self' 'unsafe-inline' cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' cdnjs.cloudflare.com fonts.googleapis.com fonts.gstatic.com; connect-src 'self' https://corsproxy.io https://api.allorigins.win https://proxy.cors.sh https://chat.deepseek.com; font-src 'self' fonts.gstatic.com; font-src 'self' cdnjs.cloudflare.com"
+        response.headers["Content-Security-Policy"] = "default-src 'self' https://chat.deepseek.com https://cdnjs.cloudflare.com; script-src 'self' 'unsafe-inline' cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' cdnjs.cloudflare.com fonts.googleapis.com fonts.gstatic.com; connect-src 'self' https://chat.deepseek.com; font-src 'self' fonts.gstatic.com; font-src 'self' cdnjs.cloudflare.com"
         return response
 
 app = FastAPI(
@@ -583,81 +583,6 @@ async def discovery():
             "integrations": "/integrations",
             "memory": "POST /api/v7/memory"
         }
-    }
-
-
-@app.get("/api/v4/graph/stats")
-async def graph_stats():
-    from app.routers.v4_graph import _v4_graph
-    return {"nodes": len(_v4_graph), "edges": sum(len(c.connections) for c in _v4_graph.values()), "status": "live"}
-
-@app.get("/api/v4/graph/health")
-async def graph_health():
-    from app.routers.v4_graph import _v4_graph
-    
-    total_nodes = len(_v4_graph)
-    total_edges = sum(len(c.connections) for c in _v4_graph.values())
-    avg_degree = round(total_edges / total_nodes, 1) if total_nodes > 0 else 0
-    
-    dead_cubes = sum(1 for c in _v4_graph.values() if c.metadata.get('usage_count', 0) == 0)
-    orphaned = 0
-    for cid, c in _v4_graph.items():
-        for nid in list(c.connections.keys()):
-            if nid not in _v4_graph:
-                orphaned += 1
-    
-    deprecated = sum(1 for c in _v4_graph.values() if c.metadata.get('deprecated', False))
-    constitutional = sum(1 for c in _v4_graph.values() if c.metadata.get('is_constitutional', False))
-    
-    return {
-        "nodes": total_nodes,
-        "edges": total_edges,
-        "avg_degree": avg_degree,
-        "dead_cubes": dead_cubes,
-        "orphaned_connections": orphaned,
-        "deprecated_cubes": deprecated,
-        "constitutional_cubes": constitutional,
-        "status": "healthy" if total_edges > 100 and orphaned == 0 else "needs_attention",
-        "dead_cubes_note": "usage_count tracking WIP — dead_cubes metric not reliable yet"
-    }
-
-@app.get("/api/v4/bench/retrieval")
-async def bench_retrieval(q: str = "Python async", model: str = "deepseek"):
-    import time, json as _js
-    from app.routers.v4_middleware import get_embedding_cached
-    from app.routers.v4_search import hybrid_search
-    from qdrant_client import QdrantClient
-    
-    qv = get_embedding_cached(q)
-    
-    # Pure Qdrant
-    t1 = time.time()
-    client = QdrantClient(host="skv_qdrant", port=6333)
-    qdrant_results = client.query_points(
-        collection_name="skv_rules_v2",
-        query=qv.tolist() if hasattr(qv, 'tolist') else qv,
-        limit=5
-    )
-    qdrant_time = round((time.time() - t1) * 1000)
-    qdrant_cubes = [str(r.id)[:20] for r in qdrant_results.points[:5]]
-    
-    # Qdrant + Spreading Activation
-    t2 = time.time()
-    hybrid_results = hybrid_search(qv)
-    hybrid_time = round((time.time() - t2) * 1000)
-    hybrid_cubes = [r['id'][:20] for r in hybrid_results[:5]]
-    
-    return {
-        "query": q,
-        "qdrant_only": {
-            "time_ms": qdrant_time,
-            "cubes": qdrant_cubes
-        },
-        "qdrant_spreading": {
-            "time_ms": hybrid_time,
-            "cubes": hybrid_cubes
-        },
-        "improvement": f"{len(hybrid_cubes) - len(qdrant_cubes)} more cubes"
     }
 
 

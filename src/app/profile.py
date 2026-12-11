@@ -192,7 +192,9 @@ def _active(c):
 
 def version(c):
     rows = c.execute("SELECT id, updated_at FROM profile_rows WHERE status='active' ORDER BY id").fetchall()
-    return hashlib.sha1(json.dumps(rows).encode()).hexdigest()[:8]
+    rev = str(_st(c, "profile_rev", "") or "")
+    payload = rows if not rev or rev == "0" else {"rows": rows, "rev": rev}
+    return hashlib.sha1(json.dumps(payload).encode()).hexdigest()[:8]
 
 
 def _head(c, pid):
@@ -361,20 +363,47 @@ def _note(errs, ignored, i, reason, msg):
     ignored.append({"op_index": int(i), "reason": reason})
 
 
-def _ops_list(ops):
-    """JSON list, one object, or None when the payload is not a list of ops."""
+def _parse_ops(ops, depth=0):
+    """Return (list, reason). reason is '' when the payload is a list of ops.
+
+    A JSON string is parsed, including a string that was encoded twice.
+    {"ops":[...]} is the list. One object is one op.
+    """
     if ops is None:
-        return []
+        return [], ""
+    if depth > 3:
+        return None, "not_a_list"
     if isinstance(ops, (str, bytes)):
         try:
-            ops = json.loads(ops or "[]")
+            ops = json.loads(ops or b"[]")
         except Exception:
-            return None
+            return None, "invalid_json"
+        return _parse_ops(ops, depth + 1)
     if isinstance(ops, dict):
+        if not str(ops.get("op") or "").strip() and "ops" in ops:
+            return _parse_ops(ops.get("ops"), depth + 1)
         ops = [ops]
     if not isinstance(ops, list):
+        return None, "not_a_list"
+    return ops, ""
+
+
+def _ops_list(ops):
+    """JSON list, one object, or None when the payload is not a list of ops."""
+    items, reason = _parse_ops(ops)
+    if reason:
         return None
-    return ops
+    return items
+
+
+def _coerce_ops(ops):
+    """Parsed list when the payload is ops. The original value when it must be rejected."""
+    if ops is None:
+        return None
+    items, reason = _parse_ops(ops)
+    if reason:
+        return ops
+    return items
 
 
 def _norm_fact(text):
@@ -485,6 +514,8 @@ def profile_results(raw, ignored=None, applied=None, done=False):
                 row["supersedes"] = hit["supersedes"]
             if hit.get("op") and hit.get("op") != op:
                 row["applied_as"] = hit["op"]
+            if hit.get("result"):
+                row["result"] = hit["result"]
             out.append(row)
             continue
         if batch_failed:
@@ -531,20 +562,20 @@ def failed_ack(raw, reason="precheck_failed"):
     return {"profile_ignored": ig, "profile_results": profile_results(items, ig, None, done=True)}
 
 
+def _reject_parse(reason):
+    if reason == "not_a_list":
+        return _with_ignored(["profile must be a list of ops"], [{"op_index": 0, "reason": "not_a_list"}]), []
+    return _with_ignored(["profile must be a JSON list of ops"], [{"op_index": 0, "reason": "invalid_json"}]), []
+
+
 def validate(c, uid, ops, cur_eid=None, author="agent"):
     """-> (errors, normalized ops). errors.ignored is [{op_index, reason}, ...] for each dropped op. No writes."""
     errs, out, ignored = [], [], []
     if ops is None:
         return _with_ignored([], []), []
-    if isinstance(ops, (str, bytes)):
-        try:
-            ops = json.loads(ops or "[]")
-        except Exception:
-            return _with_ignored(["profile must be a JSON list of ops"], [{"op_index": 0, "reason": "invalid_json"}]), []
-    if isinstance(ops, dict):
-        ops = [ops]
-    if not isinstance(ops, list):
-        return _with_ignored(["profile must be a list of ops"], [{"op_index": 0, "reason": "not_a_list"}]), []
+    ops, why = _parse_ops(ops)
+    if why:
+        return _reject_parse(why)
     if len(ops) > cfg("profile_max_ops"):
         return _with_ignored(
             ["too many profile ops in one turn (%d > %d)" % (len(ops), cfg("profile_max_ops"))],
@@ -640,6 +671,13 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
             else:
                 dup = next((r for r in active if r["scope"] == n["scope"] and _jacc(r["text"], text) >= cfg("profile_dup_jaccard")), None)
                 dup = dup or next((x for x in out if x.get("op") == "add" and _jacc(x["text"], text) >= cfg("profile_dup_jaccard")), None)
+                if dup and dup.get("id"):
+                    # The row is already there. A repeat add closes the duty and bumps the version.
+                    n["op"] = "noop"
+                    n["id"] = str(dup["id"]).replace("prof:", "")
+                    n["result"] = "ACCEPTED_NOOP"
+                    out.append(n)
+                    continue
                 if dup:
                     _note(errs, ignored, i, "near_duplicate", p + ": near-duplicate of %s: use confirm or supersede (dup_of=%s)" % ((dup.get("id") or "an op in this turn"), dup.get("id") or "")); continue
         if op in ("supersede", "retract", "confirm"):
@@ -884,11 +922,33 @@ def _resolve_extra_duty(c, n, row):
     return row
 
 
+def _close_row_duties(c, pid):
+    """Close open duties whose ref_ids name this row. A repeat add must not leave the nag up."""
+    pid = str(pid or "").replace("prof:", "")
+    if not pid:
+        return
+    for did, ref in c.execute("SELECT id, ref_ids FROM profile_duties WHERE status='open'").fetchall():
+        try:
+            ids = json.loads(ref or "[]")
+        except Exception:
+            ids = []
+        flat = {str(x).replace("prof:", "") for x in ids}
+        if pid in flat:
+            c.execute(
+                "UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? WHERE id=? AND status='open'",
+                ("ACCEPTED_NOOP " + pid, _now(), did),
+            )
+
+
 def _apply_ops(c, ops, eid, author, agent_name):
     applied = []
     conf = 0.9 if author in ("agent", "user") else (0.8 if author == "import" else 0.55)
     for n in ops:
         op = n["op"]
+        if op == "noop":
+            _close_row_duties(c, n.get("id"))
+            applied.append(_stamp_applied({"op": "add", "id": "prof:" + str(n.get("id") or ""), "result": "ACCEPTED_NOOP"}, n))
+            continue
         if op == "dismiss":
             c.execute("UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? WHERE id=?", ("dismissed: " + n["reason"], _now(), n["duty_id"]))
             applied.append(_stamp_applied({"op": op, "duty_id": n["duty_id"]}, n)); continue
@@ -984,6 +1044,7 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
     except Exception as _e:
         print("[cube_consent] observe failed:", _e, flush=True)
     pf = {}
+    ops = _coerce_ops(ops)
     try:
         from app import t89_rules as _t89
         ops, pf = _t89.take_portfolio(uid, ops, _db)
@@ -1009,6 +1070,10 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
             c.rollback()
             ig = _ignored_of(errs, e2)
             out = {"profile_errors": errs + rerrs + e2, "profile_applied": [], "profile_ignored": ig, "profile_results": profile_results(ops, ig, None, done=True)}
+            missing = [{"field": item.get("reason") or "rejected", "hint": HINTS.get(item.get("reason") or "", HINTS["shape"])} for item in ig]
+            if not missing:
+                missing = [{"field": "profile", "hint": str((errs or rerrs or e2)[0])[:300]}]
+            out["duty_result"] = {"status": "REJECTED", "id": "profile", "missing": missing}
             if pf:
                 out["portfolio"] = pf
             return out
@@ -1029,13 +1094,13 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
                 _st_set(c, "l2_warned", int(_st(c, "l2_warned", 0) or 0) + 1)
             elif review:
                 _st_set(c, "l2_warned", max(int(_st(c, "l2_warned", 0) or 0), 0))
-        new_ids = [a["id"][5:] for a in applied if a.get("op") in ("add", "supersede")]
+        new_ids = [a["id"][5:] for a in applied if a.get("op") in ("add", "supersede") and a.get("result") != "ACCEPTED_NOOP"]
         for key in _conflicts(c, new_ids):
             _open_duty(c, "profile_conflict", eid, "rows contradict: " + key, key, tn)
         sig = ""
         if eid and user_msg and author == "agent" and not agent_authored_message(user_msg):
             sig = detect_signal(user_msg)
-        handled = any(eid in (n.get("ev") or []) or "__current__" in (n.get("ev") or []) for n in nops + nrops if n["op"] in ("add", "supersede", "confirm", "retract"))
+        handled = any(eid in (n.get("ev") or []) or "__current__" in (n.get("ev") or []) for n in nops + nrops if n["op"] in ("add", "supersede", "confirm", "retract", "noop"))
         if sig and not handled and _candidate_ok(c, sig, user_msg):
             _open_duty(c, "profile_candidate", eid, sig, None, tn)
         _refresh_duties(c)
@@ -1048,13 +1113,24 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
         if has_l2 and int(_st(c, "l2_skip_streak", 0) or 0) >= 2:
             _st_set(c, "l2_skip_streak", 0)
             expired.append(("l2", None, "profile_review skipped for 2 L2 windows"))
+        if applied:
+            rev = int(_st(c, "profile_rev", "0") or 0) + 1
+            _st_set(c, "profile_rev", rev)
         c.commit()
         visible = [dict(a) for a in applied if a.get("origin") != "review"]
         for a in applied:
             a.pop("origin", None)
         for a in visible:
             a.pop("origin", None)
-        res = {"profile_applied": applied, "profile_version": version(c), "profile_results": profile_results(ops, [], visible, done=True)}
+        ver = version(c)
+        res = {"profile_applied": applied, "profile_version": ver, "profile_results": profile_results(ops, [], visible, done=True)}
+        if applied:
+            noop = all(a.get("result") == "ACCEPTED_NOOP" for a in applied)
+            res["duty_result"] = {
+                "status": "ACCEPTED_NOOP" if noop else "ACCEPTED",
+                "id": "profile",
+                "profile_version": ver,
+            }
         if warns:
             res["profile_warnings"] = warns
         if mark:

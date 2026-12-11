@@ -335,10 +335,20 @@ def split_portfolio(ops):
     raw = ops
     if isinstance(ops, (str, bytes)):
         import json
-        try:
-            ops = json.loads(ops or b"[]")
-        except Exception:
-            return raw, []
+        cur = ops
+        parsed = False
+        for _ in range(3):
+            if not isinstance(cur, (str, bytes)):
+                break
+            try:
+                cur = json.loads(cur or b"[]")
+            except Exception:
+                return raw, []
+            parsed = True
+        if parsed:
+            ops = cur
+    if isinstance(ops, dict) and not str(ops.get("op") or "").strip() and isinstance(ops.get("ops"), list):
+        ops = ops.get("ops")
     if isinstance(ops, dict):
         ops = [ops]
     if ops is None:

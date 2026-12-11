@@ -10,6 +10,7 @@ Lookups accept the plaintext key. Internal self-calls use short-lived signed tok
 import base64
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import sqlite3
@@ -222,8 +223,64 @@ def issue_named(user_id, name, conn=None, chain_id=None):
             conn.close()
 
 
+def _account_db_path(user_id):
+    """Per-user shelf file. Empty when the id has no safe filename."""
+    from app import shelves
+    name = "".join(c for c in (user_id or "") if c.isalnum() or c in ("_", "-"))
+    if not name:
+        return ""
+    return os.path.join(shelves.BASE_DIR, name + ".db")
+
+
+def _table_exists(conn, table):
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table,),
+    ).fetchone()
+    return row is not None
+
+
+def grace_hours():
+    """How long the previous key keeps working after rotate. Explicit revoke ignores this."""
+    try:
+        n = int(os.environ.get("SKV_KEY_GRACE_HOURS", "24"))
+    except (TypeError, ValueError):
+        n = 24
+    if n < 1 or n > 24 * 14:
+        return 24
+    return n
+
+
+def grace_holders(user_id, key_id):
+    """Agents still stored on this key_id. Id, name, and last_seen only."""
+    path = _account_db_path(user_id)
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        ac = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=3)
+    except sqlite3.Error:
+        return []
+    try:
+        if not _table_exists(ac, "agents"):
+            return []
+        rows = ac.execute(
+            "SELECT id, name, last_seen_at FROM agents WHERE key_id=? ORDER BY name",
+            (key_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        ac.close()
+    return [{"id": r[0], "name": r[1] or r[0], "last_seen_at": r[2] or ""} for r in rows]
+
+
 def rotate(user_id, key_id=None, name=None, conn=None):
-    """Revoke the active agent key and issue a new one under the same name and chain_id."""
+    """Issue a new key on the same chain. The previous key stays active until expires_at.
+
+    Agent rows stay on the key_id that issued them, so the profile can show who
+    still sits on the old key. A token resolves on any active key of that chain.
+    Explicit revoke still sets is_active=0 immediately.
+    """
     own = conn is None
     conn = conn or sqlite3.connect(MASTER_DB, timeout=30)
     try:
@@ -238,7 +295,8 @@ def rotate(user_id, key_id=None, name=None, conn=None):
             name = normalize_name(name)
             row = conn.execute(
                 "SELECT rowid, name, chain_id, kind FROM user_api_keys WHERE user_id=? AND is_active=1 "
-                "AND kind='agent' AND lower(name)=lower(?) ORDER BY rowid DESC LIMIT 1",
+                "AND kind='agent' AND lower(name)=lower(?) "
+                "ORDER BY (expires_at IS NULL) DESC, rowid DESC LIMIT 1",
                 (user_id, name),
             ).fetchone()
         if not row:
@@ -248,14 +306,27 @@ def rotate(user_id, key_id=None, name=None, conn=None):
             raise ValueError("cannot rotate session key here — sign in again")
         if kind not in ("agent", "legacy", None, ""):
             raise ValueError("only agent/legacy keys can be rotated")
-        conn.execute("UPDATE user_api_keys SET is_active=0 WHERE rowid=?", (rid,))
+        hours = grace_hours()
+        conn.execute(
+            "UPDATE user_api_keys SET is_active=1, expires_at=datetime('now', ?) WHERE rowid=?",
+            ("+%d hours" % hours, rid),
+        )
         key = "sk_" + secrets.token_hex(16)
         new_name = nm if nm and nm != SESSION_NAME else PRIMARY_NAME
         new_cid = cid or _new_chain_id()
         _insert(conn, user_id, key, name=new_name, kind="agent", chain_id=new_cid, label=new_name)
+        exp = conn.execute("SELECT expires_at FROM user_api_keys WHERE rowid=?", (rid,)).fetchone()[0]
         if own:
             conn.commit()
-        return {"api_key": key, "name": new_name, "chain_id": new_cid, "prefix": key[:7], "revoked_id": rid}
+        return {
+            "api_key": key,
+            "name": new_name,
+            "chain_id": new_cid,
+            "prefix": key[:7],
+            "previous_id": rid,
+            "grace_hours": hours,
+            "expires_at": exp,
+        }
     finally:
         if own:
             conn.close()
@@ -378,6 +449,9 @@ def list_keys(user_id, conn=None, include_session=False):
             }
             if kind == "legacy":
                 item["note"] = "старый ключ от входа — можно отозвать; для агентов используй именованный ключ"
+            if a and e:
+                item["grace"] = True
+                item["holders"] = grace_holders(user_id, "k%d" % rid)
             out.append(item)
         return out
     finally:

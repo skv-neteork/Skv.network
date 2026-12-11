@@ -882,6 +882,8 @@ Start order: constitution_install (only after your explicit yes) → identify(na
                     k.chain_id ? `chain ${esc(k.chain_id)}` : '',
                 ].filter(Boolean).join(' · ');
                 const note = k.note ? `<div class="key-note">${esc(k.note)}</div>` : '';
+                const who = (k.grace && k.holders) ? k.holders.map(h => esc((h && (h.name || h.id)) || '')).filter(Boolean).join(', ') : '';
+                const stay = k.grace ? `<div class="key-note">active until ${esc(k.expires || '')}${who ? ': ' + who : ''}</div>` : '';
                 const id = k.id;
                 const renameBtn = (k.kind === 'agent' || k.kind === 'legacy') && k.active
                     ? `<button type="button" class="key-btn" data-act="rename" data-id="${id}" data-name="${esc(name)}">Rename</button>` : '';
@@ -894,7 +896,7 @@ Start order: constitution_install (only after your explicit yes) → identify(na
                         <div>
                             <div class="key-name">${esc(name)}${badge}</div>
                             <div class="key-meta">${meta}</div>
-                            ${note}
+                            ${note}${stay}
                         </div>
                         <div class="key-actions">${renameBtn}${rotateBtn}${revokeBtn}</div>
                     </div>

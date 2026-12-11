@@ -444,14 +444,14 @@ async def rotate_api_key_by_name(req: RotateKeyRequest, authorization: str = Hea
         except ValueError as e:
             raise HTTPException(status_code=404 if "not found" in str(e) else 400, detail=str(e))
         conn.commit()
-        return {"status": "ok", **issued, "note": "Old key is dead. Save api_key now — shown only once."}
+        return {"status": "ok", **issued, "note": "Previous key stays active until expires_at. Save api_key now — shown only once."}
     finally:
         conn.close()
 
 
 @router.post("/profile/keys/{key_id}/rotate")
 async def rotate_api_key(key_id: int, authorization: str = Header(None)):
-    """Revoke key and issue a new one under the same name and chain_id. Plaintext shown once."""
+    """Issue a new key on the same chain. The previous key stays active until expires_at."""
     user_id, conn = _user_from_bearer(authorization)
     try:
         try:
@@ -459,7 +459,7 @@ async def rotate_api_key(key_id: int, authorization: str = Header(None)):
         except ValueError as e:
             raise HTTPException(status_code=404 if "not found" in str(e) else 400, detail=str(e))
         conn.commit()
-        return {"status": "ok", **issued, "note": "Old key is dead. Save api_key now — shown only once."}
+        return {"status": "ok", **issued, "note": "Previous key stays active until expires_at. Save api_key now — shown only once."}
     finally:
         conn.close()
 

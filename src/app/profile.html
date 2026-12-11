@@ -347,7 +347,6 @@
             z-index: 100;
             inset: 0;
             background: rgba(0, 0, 0, 0.85);
-            backdrop-filter: blur(8px);
             align-items: center;
             justify-content: center;
         }
@@ -678,8 +677,8 @@ Start order: constitution_install (only after your explicit yes) → identify(na
             <div class="modal-title">Revoke this key?</div>
             <p class="modal-text" id="revoke-modal-text">The key will stop working immediately.</p>
             <div class="modal-actions">
-                <button class="btn btn-secondary" onclick="closeRevokeModal()">Cancel</button>
-                <button class="btn btn-primary" style="background:#f85149" id="btn-confirm-revoke" onclick="confirmRevoke()">Revoke</button>
+                <button type="button" class="btn btn-secondary" onclick="closeRevokeModal()">Cancel</button>
+                <button type="button" class="btn btn-primary" style="background:#f85149" id="btn-confirm-revoke" onclick="confirmRevoke(event)">Revoke</button>
             </div>
         </div>
     </div>
@@ -745,11 +744,12 @@ Start order: constitution_install (only after your explicit yes) → identify(na
             alert.textContent = message;
         }
 
-        async function apiCall(path, method = 'GET', body = null) {
+        async function apiCall(path, method = 'GET', body = null, extra) {
             const headers = { 'Content-Type': 'application/json' };
             if (currentToken) headers['Authorization'] = 'Bearer ' + currentToken;
             const opts = { method, headers };
             if (body) opts.body = JSON.stringify(body);
+            if (extra && extra.signal) opts.signal = extra.signal;
             const res = await fetch(API_BASE + path, opts);
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.detail || data.error || 'Request failed');
@@ -885,11 +885,11 @@ Start order: constitution_install (only after your explicit yes) → identify(na
                 const note = k.note ? `<div class="key-note">${esc(k.note)}</div>` : '';
                 const id = k.id;
                 const renameBtn = (k.kind === 'agent' || k.kind === 'legacy') && k.active
-                    ? `<button class="key-btn" data-act="rename" data-id="${id}" data-name="${esc(name)}">Rename</button>` : '';
+                    ? `<button type="button" class="key-btn" data-act="rename" data-id="${id}" data-name="${esc(name)}">Rename</button>` : '';
                 const rotateBtn = (k.kind === 'agent' || k.kind === 'legacy') && k.active
-                    ? `<button class="key-btn" data-act="rotate" data-id="${id}" data-name="${esc(name)}">Rotate</button>` : '';
+                    ? `<button type="button" class="key-btn" data-act="rotate" data-id="${id}" data-name="${esc(name)}">Rotate</button>` : '';
                 const revokeBtn = k.active
-                    ? `<button class="key-btn danger" data-act="revoke" data-id="${id}" data-name="${esc(name)}">Revoke</button>` : '';
+                    ? `<button type="button" class="key-btn danger" data-act="revoke" data-id="${id}" data-name="${esc(name)}">Revoke</button>` : '';
                 return `<div class="key-item">
                     <div class="key-top">
                         <div>
@@ -987,20 +987,25 @@ Start order: constitution_install (only after your explicit yes) → identify(na
             pendingRevokeId = null;
             document.getElementById('revoke-modal').classList.remove('active');
         }
-        async function confirmRevoke() {
+        async function confirmRevoke(ev) {
+            if (ev && ev.preventDefault) ev.preventDefault();
             if (pendingRevokeId == null) return;
             const btn = document.getElementById('btn-confirm-revoke');
             btn.disabled = true; btn.textContent = 'Revoking...';
+            const ac = new AbortController();
+            const timer = setTimeout(function () { ac.abort(); }, 20000);
             try {
-                await apiCall('/api/v7/profile/keys/' + pendingRevokeId, 'DELETE');
+                await apiCall('/api/v7/profile/keys/' + pendingRevokeId, 'DELETE', null, { signal: ac.signal });
                 closeRevokeModal();
                 const profile = await apiCall('/api/v7/profile', 'GET');
                 renderProfile(profile);
                 showAlert('profile', 'success', 'Key revoked');
             } catch (err) {
-                showAlert('profile', 'error', err.message);
+                const msg = (err && err.name === 'AbortError') ? 'Revoke timed out. The key was not changed.' : (err && err.message) || 'Revoke failed';
+                showAlert('profile', 'error', msg);
                 closeRevokeModal();
             } finally {
+                clearTimeout(timer);
                 btn.disabled = false; btn.textContent = 'Revoke';
             }
         }

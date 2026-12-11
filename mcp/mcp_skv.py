@@ -6,10 +6,11 @@ into MCP tools and server instructions. Guards aligned to same PROTOCOL (Guard 1
 
 Auth:
   stdio:  SKV_API_KEY env (sk_... from /profile)
+          SKV_AGENT_TOKEN env (optional) is the agent key for this process.
   http/sse/public (multi-tenant): Authorization: Bearer sk_... per request
   agent identity on that HTTP request: header X-SKV-Agent-Token.
-    A non-empty header fills agent_token and wins over the tool argument.
-    The argument stays for stdio clients. The value is never logged,
+    A non-empty header fills agent_token and wins over the tool argument
+    and over SKV_AGENT_TOKEN. The value is never logged,
     never written into tool results, and never stored in events from here.
   --public = streamable-http (/) + SSE (/sse) for https://skv.network/mcp
   SKV_API_BASE default http://127.0.0.1:8000/api/v7
@@ -560,8 +561,11 @@ def _tg_apply(r, first: bool):
 
 
 def _header_agent_token() -> str:
-    """Agent key from the current HTTP connection. Empty on stdio."""
-    return (_agent_token_var.get() or "").strip()
+    """Agent key for this call. HTTP header wins; stdio uses SKV_AGENT_TOKEN. Never logged."""
+    hdr = (_agent_token_var.get() or "").strip()
+    if hdr:
+        return hdr
+    return (os.environ.get("SKV_AGENT_TOKEN") or "").strip()
 
 
 def _fn_takes_agent_token(fn) -> bool:
@@ -2864,20 +2868,23 @@ def _remote_page_ok(pack) -> bool:
     return isinstance(text, str) and bool(text.strip()) and total >= 1
 
 
-def _remote_step_payload(agent_token: str = "", session_id: str = "", force: bool = False, context_state: str = "normal", page: int = 1) -> dict:
+def _remote_step_payload(agent_token: str = "", session_id: str = "", force: bool = False, context_state: str = "normal", page: int = 1, light: bool = False) -> dict:
     """POST one step_zero page. Empty or failed pages stay an error, never a blank success."""
     try:
         page_n = int(page or 1)
     except (TypeError, ValueError):
         page_n = 1
+    body = {
+        "agent_token": agent_token or "",
+        "session_id": session_id or "mcp",
+        "force": bool(force),
+        "context_state": context_state or "normal",
+        "page": page_n,
+    }
+    if light:
+        body["light"] = True
     try:
-        pack = _req("POST", "/agent/step_zero", {
-            "agent_token": agent_token or "",
-            "session_id": session_id or "mcp",
-            "force": bool(force),
-            "context_state": context_state or "normal",
-            "page": page_n,
-        })
+        pack = _req("POST", "/agent/step_zero", body)
     except Exception as exc:
         return {"ok": False, "error": type(exc).__name__, "pages": [], "text": "", "total_pages": 0}
     if not isinstance(pack, dict):
@@ -3040,7 +3047,7 @@ def _room_rest_finish(res: str, agent_token: str, session_id: str, context_state
         "duty": duty or "",
     })
     if isinstance(pack, dict) and pack.get("ok") is not False and "status" not in pack:
-        for key in ("while_away", "actor", "identify_hint", "room_warning", "room_step_zero", "step_zero_reminder"):
+        for key in ("while_away", "actor", "identify_hint", "room_warning", "room_step_zero", "step_zero_reminder", "next"):
             if pack.get(key):
                 o[key] = pack[key]
         if pack.get("cube_harvest"):
@@ -4295,18 +4302,28 @@ def _not_installed_reply(tool):
                    "next_action": _NEXT_INSTALL, "order": START_ORDER})
 
 
-def _step_zero_remote(page: int, force: bool, agent_token: str, session_id: str, context_state: str) -> str:
+def _step_zero_remote(page: int, force: bool, agent_token: str, session_id: str, context_state: str, light: bool = False) -> str:
     """Client without a local database: one REST page per call, returned whole."""
     _g = _not_installed_reply("step_zero")
     if _g:
         return _g
-    page = int(page or 1)
+    page = 1 if light else int(page or 1)
     if page == 1:
         _DIET.session_reset(COMPACT_DB, _caller_id() or "env")
         _sz_seen_mark()
-    payload = _remote_step_payload(agent_token, session_id, force, context_state, page=page)
+    payload = _remote_step_payload(agent_token, session_id, force, context_state, page=page, light=bool(light))
     if not _remote_page_ok(payload):
         return _step_zero_unavailable(payload)
+    if light:
+        out = {
+            "light": True, "page": 1, "pages": 1, "done": True, "next_page": None,
+            "next": payload.get("next") or "light step_zero complete.",
+            "text": str(payload.get("text") or ""),
+        }
+        for k in ("profile_version", "prev_profile_version", "constitution_version", "identify_hint"):
+            if payload.get(k) not in (None, ""):
+                out[k] = payload[k]
+        return _dumps_step_zero(out)
     n = int(payload.get("total_pages") or 1)
     if page < 1 or page > n:
         return _step_zero_unavailable({"error": "page out of range", "pack_error": "page out of range"})
@@ -4345,20 +4362,50 @@ def _remote_next_n(page: int, total: int, text: str) -> str:
 
 
 @mcp.tool()
-def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session_id: str = "", context_state: str = "normal") -> str:
+def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session_id: str = "", context_state: str = "normal", light: bool = False) -> str:
     """Step 3 of the start order, after constitution_install and identify. Memory pack 8/8/8 plus full CUBE 00-04 and CUBE 05, once.
     PACK888 pages: stable prefix first (constitution, profile, L2, L1, raw), then the fresh tail (open_items and the access counter). Critical marks are CRITICAL: headings inside L2/L1.
     Concatenate the text under each PACK888 line in order. turn on the user message is allowed while pages remain. done=true arrives before the last page. The constitution is inside those pages once, not a second copy.
     The same chat then continues with turn only. Do not call this again on later messages. A rotated key does step_zero once.
-    Pass agent_token. Lost context: force=true or turn(context_state=lost). force at most once per 10 minutes."""
+    Pass agent_token. Lost context: light=true (compact one-page refresh), force=true, or turn(context_state=lost)."""
     if not _room_local():
-        return _step_zero_remote(page, force, agent_token, session_id, context_state)
+        return _step_zero_remote(page, force, agent_token, session_id, context_state, light=bool(light))
     if _room_local():
         _stopped = _room_block(agent_token, session_id)
         if _stopped:
             return _stopped
     _g = _not_installed_reply("step_zero")
     if _g: return _g
+    if light:
+        _sz_seen_mark()
+        _room_src()
+        from app.step_zero_light import build_light_pack
+        from app.room.bridge import mark_pack_seen, open_account
+        who, info = _tr().get("room_who"), _tr().get("room_info")
+        key_id = (info or {}).get("key_id") or ""
+        actor_id = (who or {}).get("actor_id") if isinstance(who, dict) else ""
+        conn = None
+        try:
+            if isinstance(info, dict) and info.get("user_id"):
+                conn = open_account(info)
+            else:
+                from app import shelves as _sh
+                uid = USER or _caller_id()
+                if uid:
+                    conn = _sh.connect(uid)
+            out = build_light_pack(conn, key_id=key_id, actor_id=actor_id or "")
+            if conn is not None and isinstance(who, dict) and not who.get("implicit") and who.get("ok") and key_id and actor_id:
+                mark_pack_seen(conn, key_id, actor_id, session_id or "mcp")
+        finally:
+            if conn is not None:
+                conn.close()
+        return _dumps_step_zero({
+            "light": True, "page": 1, "pages": 1, "done": True, "next_page": None,
+            "next": out.get("next") or "", "text": out.get("text") or "",
+            "profile_version": out.get("profile_version") or "",
+            "prev_profile_version": out.get("prev_profile_version") or "",
+            "constitution_version": out.get("constitution_version") or "",
+        })
     page = int(page or 1)
     if page == 1:
         _DIET.session_reset(COMPACT_DB, _caller_id() or "env")   # new session: the next turn is a full one

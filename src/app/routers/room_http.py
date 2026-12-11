@@ -44,6 +44,7 @@ class StepZeroRoomBody(BaseModel):
     force: bool = False
     context_state: str = "normal"
     page: int = 0
+    light: bool = False
 
 
 class RoomEventsBody(BaseModel):
@@ -118,7 +119,7 @@ def http_room_attach(req: RoomTurnBody, authorization: str = Header(None)):
             req.kind or "turn", req.context_state or "normal", req.gist or "", req.duty or "",
         )
         keep = {}
-        for key in ("saved", "event_id", "while_away", "actor", "identify_hint", "room_warning", "room_step_zero", "step_zero_reminder", "cube_harvest", "skills_harvest"):
+        for key in ("saved", "event_id", "while_away", "actor", "identify_hint", "room_warning", "room_step_zero", "step_zero_reminder", "cube_harvest", "skills_harvest", "next"):
             if isinstance(done, dict) and done.get(key) not in (None, ""):
                 keep[key] = done.get(key)
         return keep
@@ -139,11 +140,13 @@ def http_step_zero_room(
     page stays the plain B8 size. The room block is attached only on page 1.
     A failed pack is an error, not a blank page.
     """
-    from app.room.bridge import open_account, rest_step_zero
+    from app.room.bridge import open_account, rest_step_zero, rest_step_zero_light
     from app.step_zero_rest import build_pages, select_rest_page
     info = _info(authorization)
     conn = open_account(info)
     try:
+        if req.light:
+            return rest_step_zero_light(info, conn, req.agent_token or "", req.session_id or "rest")
         page = req.page or 1
         room = {"ok": True, "step_zero": False, "text": "", "while_away": None}
         if page == 1:

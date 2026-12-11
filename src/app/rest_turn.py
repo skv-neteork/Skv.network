@@ -817,13 +817,18 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     if compact:
         facts = _compact_facts(hits, own, message=user_message, kind=kind)
         cg, cg_commit = _compact_gate(user, session_id or "rest", cubes, checklist, COMPACT_DB)
+    _light_ctx_prefix = (
+        "Context looks compacted: call step_zero(light=true); "
+        if str(context_state or "").strip().lower() in ("compacted", "reset")
+        else ""
+    )
     if not draft and compact:
         c.close(); cg_commit()
-        return _with_ctx(_stamp_user(_decorate({"mode": "context", "compact": True, "facts": facts, **cg, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, True), "next": "self-check, then turn with answer=<final> and compact=true"}, user, user_message, facts, launch_ok=False), user))
+        return _with_ctx(_stamp_user(_decorate({"mode": "context", "compact": True, "facts": facts, **cg, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, True), "next": _light_ctx_prefix + "self-check, then turn with answer=<final> and compact=true"}, user, user_message, facts, launch_ok=False), user))
     if not draft:
         c.close()
         return _with_ctx(_stamp_user(_decorate({"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, False),
-                "next": "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}, user, user_message, facts, launch_ok=False), user))
+                "next": _light_ctx_prefix + "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}, user, user_message, facts, launch_ok=False), user))
     drawn = [m.group(0) for m in re.finditer(r"🔐?\s*SKV\s*\|\s*#[^\n]*", draft)]
     clean = re.sub(r"\n?🔐?\s*SKV\s*\|\s*#[^\n]*", "", draft).rstrip()
     if same and ext_src and re.sub(r"\n?🔐?\s*SKV\s*\|\s*#[^\n]*", "", last_final or "").rstrip() != clean:

@@ -78,6 +78,11 @@ def mark_pack_seen(conn, key_id, actor_id, session_id="", now=None):
         (key_id or "", actor_id or "", session_id or "", stamp),
     )
     conn.commit()
+    try:
+        from app.step_zero_light import record_seen
+        record_seen(conn, key_id or "", actor_id or "", now=now)
+    except Exception:
+        pass
 
 
 def pack_seen(conn, key_id, actor_id):
@@ -206,7 +211,7 @@ def _saved_events(info, result, gist="", gists=None):
     return out
 
 
-def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="", gists=None, agent_token_given=True, duty=""):
+def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="", gists=None, agent_token_given=True, duty="", now=None):
     """Attach the digest when this key has explicit agents. Commit the cursor only after serialization.
 
     gist is a short phrase about this turn (the agent's answer); gists maps a recap event id to its phrase.
@@ -223,6 +228,14 @@ def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="
         if hint:
             result = dict(result)
             result["identify_hint"] = hint
+        try:
+            from app.step_zero_light import check_turn_signal
+            light_hint = check_turn_signal(conn, info.get("key_id") or "", who.get("actor_id") or "", context_state=context_state, now=now)
+            if light_hint:
+                result = dict(result)
+                result["next"] = light_hint
+        except Exception:
+            pass
         try:
             from app import cube_harvest as _ch
             user = info.get("user_id") or ""
@@ -293,6 +306,13 @@ def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="
                 result["identify_hint"] = SOFT_IDENTIFY_HINT
         if not pack_seen(conn, info.get("key_id") or "", who["actor_id"]):
             result["step_zero_reminder"] = STEP_ZERO_REMINDER
+        try:
+            from app.step_zero_light import check_turn_signal
+            light_hint = check_turn_signal(conn, info.get("key_id") or "", who["actor_id"], context_state=context_state, now=now)
+            if light_hint:
+                result["next"] = light_hint
+        except Exception:
+            pass
         try:
             from app.room.skills_harvest import duty_item, turn_note
             note = turn_note(conn, info.get("key_id") or "", who["actor_id"], user_id=info.get("user_id") or "", duty=duty)
@@ -448,3 +468,28 @@ def rest_step_zero(info, conn, agent_token="", session_id="rest", force=False, c
         "while_away": pack.get("while_away"),
         "others_block": pack.get("others_block") or "",
     }
+
+
+def rest_step_zero_light(info, conn, agent_token="", session_id="rest", now=None):
+    """T83 light step_zero for REST /agent/step_zero(light=true)."""
+    from app.step_zero_light import build_light_pack
+    key_id = (info or {}).get("key_id") or ""
+    actor_id = (info or {}).get("key_name") or "agent"
+    hint = ""
+    identified = False
+    if agent_token:
+        who = gate(info, conn, agent_token, session_id or "rest")
+        if isinstance(who, dict) and who.get("ok"):
+            actor_id = who.get("actor_id") or actor_id
+            identified = not bool(who.get("implicit"))
+        else:
+            hint = REST_IDENTIFY_HINT if (who or {}).get("error") == "IDENTIFY_REQUIRED" else REST_BAD_TOKEN_HINT
+    elif explicit_count(conn, key_id) > 0:
+        hint = REST_IDENTIFY_HINT
+    out = build_light_pack(conn, key_id=key_id, actor_id=actor_id, now=now)
+    if identified:
+        now_ts = now.timestamp() if hasattr(now, "timestamp") else now
+        mark_pack_seen(conn, key_id, actor_id, session_id or "rest", now=now_ts)
+    if hint:
+        out["identify_hint"] = hint
+    return out

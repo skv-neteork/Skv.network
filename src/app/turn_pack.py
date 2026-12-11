@@ -2685,6 +2685,8 @@ def _finish(resp, ctx):
         pass
     if danger_call:
         resp["next_step"] = _clean_step_line(danger_call, ctx.get("sensitive"))
+    elif not has_duty_step and "step_zero(light=true)" in str(resp.get("next") or ""):
+        resp["next_step"] = _clean_step_line(str(resp.get("next") or ""), ctx.get("sensitive"))
     try:
         from app.t89_rules import pin_last as _pin
         _pin(resp, "next_step")

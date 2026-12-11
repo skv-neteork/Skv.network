@@ -1,0 +1,24 @@
+name: predeploy
+
+# No secrets. The host gate (ops/predeploy_check.sh) also runs runcore against local sqlite.
+# This job only checks that the public MCP tool list matches src/app/mcp_public_tools.py.
+on:
+  push:
+  pull_request:
+
+jobs:
+  public-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: public tool list matches
+        run: python ops/check_mcp_public_sync.py
+        env:
+          PYTHONPATH: src
+      - name: sync unit test
+        run: python -m unittest tests.test_mcp_public_sync
+        env:
+          PYTHONPATH: src

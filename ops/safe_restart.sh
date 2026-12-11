@@ -45,6 +45,15 @@ while log_busy || jobs_busy || consult_wait; do
   [ $waited -ge $MAX_WAIT ] && { echo "still busy after ${MAX_WAIT}s, not restarting"; exit 2; }
   echo "imports/jobs in flight, waiting..."; sleep 30; waited=$((waited+30))
 done
+echo "predeploy check"
+if ! bash /root/skv-core/ops/predeploy_check.sh; then
+  echo "predeploy check failed, not restarting"
+  exit 3
+fi
+if log_busy || jobs_busy; then
+  echo "busy again after the check, not restarting"
+  exit 2
+fi
 docker restart -t 60 skv_api >/dev/null
 for i in $(seq 1 30); do sleep 2; [ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:8000/)" = 200 ] && { sleep 5; bash /root/skv-core/ops/install_mcp_nginx.sh 2>&1 | grep -E "changed|reload" ; [ ${PIPESTATUS[0]} = 0 ] && echo "mcp nginx checked" || echo "WARN mcp nginx re-apply failed"; echo "restarted ok"; exit 0; }; done
 echo "api not healthy after restart"; exit 1

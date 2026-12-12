@@ -1367,14 +1367,6 @@ def _step_close_action(kind, raw_kind, item, hang, resp):
             elif isinstance(item, dict) and item.get("source_event_ids"):
                 ids = item.get("source_event_ids") or ""
             ready = summary_ready_call(1, ids, where=where)
-        manual_failed = (
-            isinstance(built, dict)
-            and int(built.get("level") or 1) == 1
-            and not built.get("ok")
-            and "draft" not in (built.get("missing") or [])
-        )
-        if isinstance(resp, dict) and resp.get("l1_draft") and not manual_failed:
-            return 'close duty l1: call turn(l1_action="ok") or %s %s' % (ready, tag)
         return "close duty l1: %s %s" % (ready, tag)
     if kind == "l2":
         manual_failed2 = (
@@ -1387,8 +1379,8 @@ def _step_close_action(kind, raw_kind, item, hang, resp):
             return 'close duty l2: %s with profile_review={"ops":[...]} %s' % (built["ready_call"], tag)
         if isinstance(resp, dict) and resp.get("l2_draft"):
             return (
-                'close duty l2: call turn(l2_action="ok", profile_review={"no_changes":true,"reason":"<>=20 chars>"}) '
-                'or l2_action="edit: <headlines>" %s' % tag
+                'close duty l2: call turn(l2_edit="<your headlines>", '
+                'profile_review={"no_changes":true,"reason":"<>=20 chars>"}) %s' % tag
             )
         src_ref = "see summary_due.l1_source_event_ids" if (isinstance(sd, dict) and sd.get("l1_source_event_ids")) else "<ev ids>"
         return (

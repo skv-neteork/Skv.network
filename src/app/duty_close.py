@@ -13,14 +13,14 @@ import sqlite3
 from collections import Counter
 
 L1_FORM = (
-    'l1_action="ok" to accept l1_draft, or l1_action="edit: <stages: done / decided / outcome>". '
-    "l1_ok=true and l1_edit= also work. "
-    "l1_summary also works; omit source_event_ids and the server uses the frozen set."
+    'send your own text in l1_summary="<stages: done / decided / outcome>". '
+    "l1_edit= also works. l1_ok and l1_action do not accept a stored draft. "
+    "Omit source_event_ids and the server uses the frozen set."
 )
 L2_FORM = (
-    'l2_action="ok" to accept l2_draft, or l2_action="edit: <one headline per stage + open items>". '
-    "l2_ok=true and l2_edit= also work. "
-    "l2_summary also works; omit source_event_ids and the server uses the frozen set."
+    'send your own text in l2_edit="<one headline per stage + open items>". '
+    "l2_summary also works. l2_ok and l2_action do not accept a stored draft. "
+    "Omit source_event_ids and the server uses the frozen set."
 )
 STATUS_FORM = "DONE, SNOOZE(N) with N from 1 to 50, or KEEP"
 IGNORE_LIMIT = 5
@@ -240,7 +240,7 @@ def l2_friction_line(ignored, pending=0):
 
 def _our_l2_line(text):
     s = str(text or "")
-    return "l2_action=" in s
+    return "l2_action=" in s or "l2_edit=" in s
 
 
 def _apply_l2_friction(resp, line):
@@ -978,7 +978,7 @@ def _quiet_l2(resp, ctx, db, user, session, rows):
 
 
 def _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, rows=None):
-    """Shown only when L1 is not the pending line. Auto-write uses the same draft."""
+    """Shown only when L1 is not the pending line. The server does not write the draft."""
     row = _load(db, user, session, "l2")
     if row.get("auto"):
         _clear_l2(resp, auto=True)
@@ -995,17 +995,8 @@ def _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, rows=None):
         row["draft"] = draft
         resp["l2_draft"] = draft
     row["ignored"] = int(row.get("ignored") or 0) + 1
+    # duty_now is the close. A fifth miss stays friction, not a server draft.
     show = row["ignored"] <= 3 or (turn_no - int(row.get("last_shown") or 0)) >= cooldown
-    if row["ignored"] >= limit and row.get("draft"):
-        row["last_shown"] = turn_no
-        row["auto"] = 1
-        resp["l2_auto"] = True
-        resp["l2_closed"] = True
-        resp["l2_draft"] = row["draft"]
-        _clear_l2(resp, auto=True)
-        _seal_mark(resp, False)
-        _save(db, user, session, "l2", row)
-        return _present(resp, ctx)
     row["last_shown"] = turn_no if show else row.get("last_shown") or 0
     _save(db, user, session, "l2", row)
     if show:
@@ -1018,14 +1009,14 @@ def _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, rows=None):
 
 
 def settle(resp, ctx, db, user, session, turn_no):
-    """Draft, close, snooze, auto-write, then one pending line. Never raises."""
+    """Draft, close, snooze, then one pending line. Never raises. The server does not auto-write a summary."""
     if not isinstance(resp, dict):
         return resp
     try:
         out = _settle(resp, ctx or {}, db, user, session, int(turn_no or 0))
     except Exception:
         return resp
-    try:   # an L2 closed here (agent text, accepted draft or server auto-write) must reset the duty_rules counters too
+    try:   # an L2 closed here by the agent's own text must reset the duty_rules counters too
         if isinstance(out, dict) and out.get("l2_closed") and user:
             from app import duty_rules
             duty_rules.note_closed(user, session, "l2")
@@ -1163,21 +1154,8 @@ def _settle(resp, ctx, db, user, session, turn_no):
         resp["l1_draft"] = draft
     row["ignored"] = int(row.get("ignored") or 0) + 1
     # Friction is visible on turns 1..3. Later repeats wait for the cooldown.
+    # The fifth miss does not write an extractive draft. duty_now asks for the agent's text.
     show = row["ignored"] <= 3 or (turn_no - int(row.get("last_shown") or 0)) >= cooldown
-    if row["ignored"] >= limit and row.get("draft"):
-        covered = True if ctx.get("meta_conn") is None else _cover(resp, ctx, user, session, row["draft"])
-        row["last_shown"] = turn_no
-        resp["l1_draft"] = row["draft"]
-        if covered:
-            row["auto"] = 1
-            resp["l1_auto"] = True
-            resp["l1_closed"] = True
-            _clear_l1(resp, auto=True)
-            _seal_mark(resp, False)
-        else:
-            resp["l1_error"] = {"error": "auto L1 was not tied to a stored event", "accepted_form": L1_FORM}
-        _save(db, user, session, "l1", row)
-        return _present(resp, ctx)
     row["last_shown"] = turn_no if show else row.get("last_shown") or 0
     _save(db, user, session, "l1", row)
     if show:
@@ -1214,7 +1192,7 @@ def _replay(close, limit):
                 }
                 ctx = {"nag_limit": limit, "cooldown_k": 1, "draft_texts": ["The desk note was checked."]}
                 if close and i < 3 and turn == 2:
-                    ctx["l1_ok"] = True
+                    ctx["l1_edit"] = "Stage 1: the desk note was checked and the board item was closed."
                 settle(resp, ctx, path, "agent%d" % i, "s", turn)
                 if resp.get("l1_closed") or resp.get("l1_auto"):
                     did = True

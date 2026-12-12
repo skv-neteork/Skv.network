@@ -3168,9 +3168,9 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     If the self-check makes you change the answer: call turn again with the same user_message and the new draft
     (it replaces the saved version, same seal). Without draft: context only (facts, cubes, checklist), nothing saved.
     duty=cube_nothing|vote_nothing + duty_reason; task_done=true at task end; critical=<lasting fact; several: separate with " | ">; sensitive=<exact secret strings in this turn, "|"-separated: masked as [SECRET] before saving>. YOU write L1/L2/critical/sensitive; the server is only a late fallback (source=server_fallback).
-    L1/L2 are YOUR job (the server only fills gaps you leave): when summary_due says so (about every 15 turns) or a topic
-    closes, send l1_action="ok" to accept l1_draft, or l1_action="edit: <stages>". l1_ok=true and l1_edit= also work.
-    Omit source_event_ids and the server uses the frozen set. l2_action="ok" or l2_edit= closes L2 the same way.
+    L1/L2 are YOUR job (the server does not write the summary): when summary_due says so (about every 15 turns) or a topic
+    closes, send l1_summary="<stages: done / decided / outcome>". l1_edit= also works. l1_ok and l1_action do not accept a stored draft.
+    Omit source_event_ids and the server stitches the >>> marks. l2_edit= or l2_summary= closes L2 the same way.
     COMPACT MODE (opt-in, compact=true): self-check FIRST, then send the FINAL answer once as answer=<final text>
     (draft= stays a backward-compatible alias). It is saved verbatim and sealed but never echoed back. Optional
     draft_summary=<5-8 words: what you checked, changed or decided, and the result> is stored on the previous event. search_as=<3-8 words of what the user MEANS, or exactly -. A short line without it is saved and comes back status=revise with no facts and no seal; resend only search_as. facts: max 3, only strong hits (>=0.7 of best score), each

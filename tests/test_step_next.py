@@ -103,7 +103,7 @@ class TestStepNext(unittest.TestCase):
             tp.finish(resp, self._ctx(session="cascade", draft_rows=rows))
             unit = "turn" if expected == 1 else "turns"
             self.assertTrue(resp["next_step"].startswith("close duty l2:"), resp["next_step"])
-            self.assertIn('l2_action="ok"', resp["next_step"])
+            self.assertIn("l2_edit=", resp["next_step"])
             self.assertIn("(hanging %d %s)" % (expected, unit), resp["next_step"])
 
         # Turn 4: the agent's own L2 text closes it. l2_action=ok without text does not.

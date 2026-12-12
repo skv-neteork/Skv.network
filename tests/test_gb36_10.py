@@ -155,7 +155,7 @@ class TestGb36C10(unittest.TestCase):
             resp = {"summary_due": {"l1": "due", "l1_pending": 20}, "duties": [{"id": "l1_overdue", "do": "write it"}], "seal": "🔐 SKV | #1·abcd | [READ ✓]"}
             DC.settle(resp, {"duty_status": "DONE"}, path, "u", "s", 1)
             self.assertIn("accepted_form", str(resp.get("duty_error")))
-            self.assertIn("l1_action", resp["duty_error"]["accepted_form"])
+            self.assertIn("l1_summary", resp["duty_error"]["accepted_form"])
             short = {"summary_due": {"l1": "due", "l1_pending": 20}, "duties": []}
             DC.settle(short, {"l1_edit": "too short"}, path, "u", "s2", 1)
             self.assertIn("accepted_form", str(short.get("l1_error")))
@@ -211,7 +211,8 @@ class TestGb36C10(unittest.TestCase):
                 DC.settle(auto, {"nag_limit": 5, "draft_texts": ["The desk note and the board item were both checked in full."]}, path, "u", "auto", n)
                 auto["summary_due"] = {"l1": "due", "l1_pending": 20}
             DC.settle(auto, {"nag_limit": 5, "draft_texts": ["The desk note and the board item were both checked in full."]}, path, "u", "auto", 5)
-            self.assertTrue(auto.get("l1_auto"))
+            self.assertFalse(auto.get("l1_auto"))
+            self.assertFalse(auto.get("l1_closed"))
         finally:
             os.remove(path)
 
@@ -282,14 +283,17 @@ class TestGb36C10(unittest.TestCase):
                 resp["summary_due"] = {"l2": line, "l2_pending": 4}
                 resp["seal"] = "🔐 SKV | #4·abcd | [READ ✓]"
             DC.settle(resp, {"nag_limit": 5, "draft_rows": rows}, path, "u", "l2only", 5)
-            self.assertTrue(resp.get("l2_auto"))
+            self.assertFalse(resp.get("l2_auto"))
+            self.assertFalse(resp.get("l2_closed"))
             self.assertNotIn("[L1 ✗]", resp.get("seal") or "")
             self.assertEqual(resp["facts"][0]["fact"], fact)
             self.assertNotIn("l2", resp.get("summary_due") or {})
             later = {"summary_due": {"l2": line}, "duties": [], "facts": [{"fact": fact}], "seal": "🔐 SKV | #4·abcd"}
             DC.settle(later, {}, path, "u", "l2only", 6)
-            self.assertTrue(later.get("l2_auto"))
-            self.assertNotIn("l2", later.get("summary_due") or {})
+            self.assertFalse(later.get("l2_auto"))
+            self.assertFalse(later.get("l2_closed"))
+            self.assertIn("l2_edit=", (later.get("summary_due") or {}).get("l2") or "")
+            self.assertEqual(later["facts"][0]["fact"], fact)
             self.assertIn("[2026-12-01]", resp.get("l2_draft") or "")
         finally:
             os.remove(path)

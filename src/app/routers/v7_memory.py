@@ -1843,9 +1843,8 @@ async def remember(req: RememberRequest, request: Request = None):
         _out["rate_nudged_now"] = _rate_just
     try:   # close the per-account timer on any harvest alias; the reminder is attached in the room layer
         from app import cube_harvest as _ch
-        from app.room.skills_harvest import RESOLVING_DUTIES as _harvest_duties
-        _dlow = (req.duty or "").strip().lower()
-        if _dlow in _harvest_duties or (_dlow == "cube_nothing" and len((req.duty_reason or "").strip()) >= 5):
+        from app.room.skills_harvest import harvest_close as _harvest_close
+        if _harvest_close(req.duty, req.duty_reason):
             _out.update(_ch.done(req.user_id, req.duty_reason or ""))
     except Exception as _e:
         print(f"[cube_harvest] skipped: {_e}", flush=True)

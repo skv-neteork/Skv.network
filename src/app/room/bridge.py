@@ -212,7 +212,7 @@ def _saved_events(info, result, gist="", gists=None):
     return out
 
 
-def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="", gists=None, agent_token_given=True, duty="", now=None):
+def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="", gists=None, agent_token_given=True, duty="", duty_reason="", now=None):
     """Attach the digest when this key has explicit agents. Commit the cursor only after serialization.
 
     gist is a short phrase about this turn (the agent's answer); gists maps a recap event id to its phrase.
@@ -316,7 +316,7 @@ def finish_turn(conn, info, who, result, kind="", context_state="normal", gist="
             pass
         try:
             from app.room.skills_harvest import duty_item, turn_note
-            note = turn_note(conn, info.get("key_id") or "", who["actor_id"], user_id=info.get("user_id") or "", duty=duty)
+            note = turn_note(conn, info.get("key_id") or "", who["actor_id"], user_id=info.get("user_id") or "", duty=duty, duty_reason=duty_reason)
             item = duty_item(note)
             if item:
                 result["cube_harvest"] = item
@@ -413,7 +413,7 @@ def _hinted(result, hint):
     return out
 
 
-def rest_attach(info, conn, result, agent_token="", session_id="rest", kind="turn", context_state="normal", gist="", duty=""):
+def rest_attach(info, conn, result, agent_token="", session_id="rest", kind="turn", context_state="normal", gist="", duty="", duty_reason=""):
     """Stamp a REST turn and attach while_away.
 
     A missing token never refuses the save. MCP still returns IDENTIFY_REQUIRED
@@ -440,7 +440,7 @@ def rest_attach(info, conn, result, agent_token="", session_id="rest", kind="tur
         hint = REST_IDENTIFY_HINT if (who or {}).get("error") == "IDENTIFY_REQUIRED" else REST_BAD_TOKEN_HINT
         return _hinted(result, hint)
     return finish_turn(conn, info, who, result, kind=kind or "turn", context_state=context_state or "normal",
-                       gist=turn_gist(gist or ""), duty=duty or "")
+                       gist=turn_gist(gist or ""), duty=duty or "", duty_reason=duty_reason or "")
 
 
 def rest_step_zero(info, conn, agent_token="", session_id="rest", force=False, context_state="normal"):

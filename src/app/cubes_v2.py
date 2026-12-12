@@ -281,11 +281,11 @@ def on_remember(conn, uid, step, topic="", task_done=False, wrote_cube=False, du
         if len(s.get("rate_ignored") or []) >= 3:
             notes.append("missed_turns: %d RATE reminders ignored" % len(s["rate_ignored"]))
     closed = wrote_cube
-    if duty in ("cube_nothing", "cube_harvest", "skills_harvest", "skills_none", "skills_skip"):
-        if (duty_reason or "").strip() or duty != "cube_nothing":
-            closed = True
-        else:
-            notes.append("cube_nothing needs a reason (duty_reason); without one the duty stays open")
+    from app.room.skills_harvest import harvest_close
+    if harvest_close(duty, duty_reason):
+        closed = True
+    elif (duty or "").strip().lower() == "cube_nothing":
+        notes.append("cube_nothing needs a reason of at least 5 characters (duty_reason); without one the duty stays open")
     if duty == "vote_nothing":
         if (duty_reason or "").strip():
             s["rate_pending"], s["rate_step"] = [], None

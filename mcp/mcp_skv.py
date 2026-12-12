@@ -3001,7 +3001,7 @@ def _room_local() -> bool:
     return ok
 
 
-def _room_rest_finish(res: str, agent_token: str, session_id: str, context_state: str, kind: str, gist_src: str = "", duty: str = "") -> str:
+def _room_rest_finish(res: str, agent_token: str, session_id: str, context_state: str, kind: str, gist_src: str = "", duty: str = "", duty_reason: str = "") -> str:
     """Client without a local DB: the server stamps the saved turn and returns while_away."""
     try:
         o = json.loads(res)
@@ -3020,6 +3020,7 @@ def _room_rest_finish(res: str, agent_token: str, session_id: str, context_state
         "note": o.get("note") or "",
         "gist": (gist_src or "")[:300],
         "duty": duty or "",
+        "duty_reason": duty_reason or "",
     })
     if isinstance(pack, dict) and pack.get("ok") is not False and "status" not in pack:
         for key in ("while_away", "actor", "identify_hint", "room_warning", "room_step_zero", "step_zero_reminder", "next"):
@@ -3076,7 +3077,7 @@ def _room_gists(o: dict, gist_src: str, recap) -> tuple:
 
 
 def _room_finish_turn(res: str, agent_token: str, session_id: str, context_state: str, kind: str,
-                      gist_src: str = "", recap=None, duty: str = "") -> str:
+                      gist_src: str = "", recap=None, duty: str = "", duty_reason: str = "") -> str:
     try:
         o = json.loads(res)
     except Exception:
@@ -3115,7 +3116,7 @@ def _room_finish_turn(res: str, agent_token: str, session_id: str, context_state
         try:
             o["session_id"] = session_id or "mcp"
             _g, _gs = _room_gists(o, gist_src, recap)
-            done = finish_turn(conn, info, who, o, kind=kind or "turn", context_state=context_state or "normal", gist=_g, gists=_gs, duty=duty or "")
+            done = finish_turn(conn, info, who, o, kind=kind or "turn", context_state=context_state or "normal", gist=_g, gists=_gs, duty=duty or "", duty_reason=duty_reason or "")
         finally:
             conn.close()
         return json.dumps(done, ensure_ascii=False, separators=(",", ":"))
@@ -3317,9 +3318,9 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
             _gsrc = ""
     _gsrc = _gsrc or user_message or ""
     if _room_local():
-        _fin = _room_finish_turn(res, agent_token, session_id, context_state, kind, _gsrc, recap, duty)
+        _fin = _room_finish_turn(res, agent_token, session_id, context_state, kind, _gsrc, recap, duty, duty_reason)
     else:
-        _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty)
+        _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty, duty_reason)
     _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap)
     return _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
 

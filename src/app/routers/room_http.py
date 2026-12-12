@@ -36,6 +36,7 @@ class RoomTurnBody(BaseModel):
     note: str = ""
     gist: str = ""
     duty: str = ""
+    duty_reason: str = ""
 
 
 class StepZeroRoomBody(BaseModel):
@@ -117,6 +118,7 @@ def http_room_attach(req: RoomTurnBody, authorization: str = Header(None)):
         done = rest_attach(
             info, conn, result, req.agent_token or "", req.session_id or "rest",
             req.kind or "turn", req.context_state or "normal", req.gist or "", req.duty or "",
+            req.duty_reason or "",
         )
         keep = {}
         for key in ("saved", "event_id", "while_away", "actor", "identify_hint", "room_warning", "room_step_zero", "step_zero_reminder", "cube_harvest", "skills_harvest", "next"):

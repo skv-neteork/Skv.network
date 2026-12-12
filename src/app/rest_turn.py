@@ -379,7 +379,7 @@ def _context_catchup(key, result, agent_token, session_id):
         return result
 
 
-def _with_room(key, result, agent_token="", session_id="rest", context_state="normal", kind="turn", gist="", duty=""):
+def _with_room(key, result, agent_token="", session_id="rest", context_state="normal", kind="turn", gist="", duty="", duty_reason=""):
     """Attach the room digest when this key has agents. A missing token does not undo the save.
 
     A compact context turn used to return here before while_away was set, so the
@@ -403,7 +403,7 @@ def _with_room(key, result, agent_token="", session_id="rest", context_state="no
             return _harvest_fallback(result, info.get("user_id") or "", duty)
         conn = open_account(info)
         try:
-            return rest_attach(info, conn, result, agent_token or "", session_id or "rest", kind or "turn", context_state or "normal", gist or "", duty or "")
+            return rest_attach(info, conn, result, agent_token or "", session_id or "rest", kind or "turn", context_state or "normal", gist or "", duty or "", duty_reason or "")
         finally:
             conn.close()
     except Exception as exc:
@@ -1163,7 +1163,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         r = copy_l1_error(r, saved if isinstance(saved, dict) else None)
     except Exception:
         pass
-    out = _with_ctx(_stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty)), user))
+    out = _with_ctx(_stamp_user(_hb(_with_room(key, r, agent_token, session_id, context_state, kind, (answer or draft), duty, duty_reason)), user))
     try:
         from app.turn_pack import seal_first
         out = seal_first(out)

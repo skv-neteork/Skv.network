@@ -21,7 +21,20 @@ META_CUBE_ID = "cube_meta_publish_skills"
 DUTY_NAME = "cube_harvest"
 DEFAULT_HOURS = 72
 RESOLVING_DUTIES = ("cube_harvest", "skills_harvest", "skills_none", "skills_skip")
+REASON_MIN = 5
 SHARED_DB = "/data/skv/metadata_store/shared_master.db"
+
+
+def harvest_close(duty, duty_reason=""):
+    """One close for the room timer, the account timer, and the cube duty.
+
+    cube_harvest and its aliases close as the harvest ack.
+    cube_nothing closes only when duty_reason is at least 5 characters.
+    """
+    d = (duty or "").strip().lower()
+    if d in RESOLVING_DUTIES:
+        return True
+    return d == "cube_nothing" and len((duty_reason or "").strip()) >= REASON_MIN
 
 
 def meta_cube_id():
@@ -255,12 +268,12 @@ def duty_item(note, extra=None):
     return item
 
 
-def turn_note(conn, key_id, actor_id, user_id="", duty="", now=None, cube_check=None):
+def turn_note(conn, key_id, actor_id, user_id="", duty="", duty_reason="", now=None, cube_check=None):
     """Handle an explicit skip and the periodic reminder. Returns the note text or ""."""
     now = time.time() if now is None else now
     d = (duty or "").strip().lower()
     row = _row(conn, key_id, actor_id)
-    if d in RESOLVING_DUTIES or d == "cube_nothing":
+    if harvest_close(d, duty_reason):
         if row is None:
             _prompt(conn, key_id, actor_id, now, True)
         _resolve(conn, key_id, actor_id, now, d)

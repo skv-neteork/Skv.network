@@ -334,7 +334,14 @@ class DutyNow(unittest.TestCase):
         room_ensure(conn)
         t0 = 1_800_000_000.0
         self.assertIn("DUTY cube_harvest", sh.turn_note(conn, "k1", "a1", duty="", now=t0))
-        self.assertEqual(sh.turn_note(conn, "k1", "a1", duty=D.ack_to_duty("cube", "nothing to publish"), now=t0 + 10), "")
+        self.assertEqual(sh.turn_note(conn, "k1", "a1", duty="cube_nothing", duty_reason="", now=t0 + 10), "")
+        self.assertEqual(sh._row(conn, "k1", "a1")[3], "")
+        self.assertEqual(sh.turn_note(conn, "k1", "a1", duty="cube_nothing", duty_reason="no", now=t0 + 11), "")
+        self.assertEqual(sh._row(conn, "k1", "a1")[3], "")
+        self.assertEqual(
+            sh.turn_note(conn, "k1", "a1", duty=D.ack_to_duty("cube", "nothing to publish"), duty_reason="nothing to publish", now=t0 + 12),
+            "",
+        )
         self.assertEqual(sh._row(conn, "k1", "a1")[3], "cube_nothing")
         self.assertIn("DUTY cube_harvest", sh.turn_note(conn, "k1", "a2", duty="", now=t0))
         self.assertEqual(sh.turn_note(conn, "k1", "a2", duty=D.ack_to_duty("cube_harvest", "nothing to publish"), now=t0 + 10), "")
@@ -344,8 +351,16 @@ class DutyNow(unittest.TestCase):
         cv2.ensure(conn)
         cv2.on_remember(conn, "u1", 1, task_done=True, turn=True)
         self.assertEqual(cv2._state(conn, "u1")["pending_cube"], 1)
-        cv2.on_remember(conn, "u1", 2, duty="cube_harvest", duty_reason="nothing reusable", turn=True)
+        cv2.on_remember(conn, "u1", 2, duty="cube_nothing", duty_reason="", turn=True)
+        self.assertEqual(cv2._state(conn, "u1")["pending_cube"], 1)
+        cv2.on_remember(conn, "u1", 3, duty="cube_nothing", duty_reason="no", turn=True)
+        self.assertEqual(cv2._state(conn, "u1")["pending_cube"], 1)
+        cv2.on_remember(conn, "u1", 4, duty="cube_nothing", duty_reason="nothing reusable", turn=True)
         self.assertEqual(cv2._state(conn, "u1")["pending_cube"], 0)
+        cv2.on_remember(conn, "u2", 1, task_done=True, turn=True)
+        self.assertEqual(cv2._state(conn, "u2")["pending_cube"], 1)
+        cv2.on_remember(conn, "u2", 2, duty="cube_harvest", duty_reason="", turn=True)
+        self.assertEqual(cv2._state(conn, "u2")["pending_cube"], 0)
         conn.close()
 
     def test_l2_edit_profile_review_after_third_l2_and_rest_drop(self):

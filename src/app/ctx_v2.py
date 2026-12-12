@@ -530,18 +530,54 @@ def parse_expand_ids(raw):
 
 
 def expand_items(session, sids, db_path, conn=None):
-    """Resolve +ids with the previous-turn map and fetch L1 chunk plus raw text."""
+    """Resolve +ids (+mN/+fN via previous-turn map, or +ev:<id> directly) and fetch L1 chunk plus raw text."""
     try:
         if not sids or not db_path or not os.path.isfile(db_path):
             return []
+        has_direct_ev = any(str(s or "").startswith("ev:") for s in sids)
         mapping = load_map(session, conn)
-        if not mapping:
+        if not mapping and not has_direct_ev:
             return []
         conn_db = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=3)
         try:
             out = []
             for sid in sids:
-                eid = mapping.get(sid)
+                sid_s = str(sid or "").strip()
+                if sid_s.startswith("ev:"):
+                    raw_ev = sid_s[3:].strip()
+                    if not raw_ev:
+                        continue
+                    tail = raw_ev.split("::")[-1]
+                    row = conn_db.execute(
+                        "SELECT rowid, event_id, raw_dialogue FROM event_metadata WHERE event_id=? OR event_id LIKE ? ORDER BY rowid DESC LIMIT 1",
+                        (raw_ev, "%::" + tail),
+                    ).fetchone()
+                    if row is None:
+                        continue
+                    rid, eid, raw = row[0], row[1], row[2] or ""
+                    if raw.startswith("[archived] "):
+                        try:
+                            from app import archive_store
+                            z = conn_db.execute("SELECT raw_dialogue, body_z FROM event_archive WHERE event_id=?", (eid,)).fetchone()
+                            if z:
+                                raw = archive_store.text_of(z[0], z[1]) or raw
+                        except Exception:
+                            pass
+                    raw = raw[:1200]
+                    l1 = ""
+                    try:
+                        lrow = conn_db.execute(
+                            "SELECT summary_text FROM summary_l1 WHERE from_rowid <= ? AND to_rowid >= ? ORDER BY rowid DESC LIMIT 1",
+                            (rid, rid),
+                        ).fetchone()
+                        if lrow and lrow[0]:
+                            l1 = str(lrow[0])[:600]
+                    except Exception:
+                        l1 = ""
+                    out.append({"id": sid_s, "event_id": eid, "l1": l1, "raw": raw})
+                    continue
+
+                eid = (mapping or {}).get(sid_s)
                 if not eid:
                     continue
                 if eid.startswith("l1:"):
@@ -579,7 +615,7 @@ def expand_items(session, sids, db_path, conn=None):
                             l1 = str(lrow[0])[:600]
                     except Exception:
                         l1 = ""
-                out.append({"id": sid, "event_id": eid, "l1": l1, "raw": raw})
+                out.append({"id": sid_s, "event_id": eid, "l1": l1, "raw": raw})
             total = sum(len(it["l1"]) + len(it["raw"]) for it in out)
             if total > 3000:
                 for it in reversed(out):

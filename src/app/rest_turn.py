@@ -834,7 +834,8 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             return payload
         try:
             from app.ctx_v2 import enabled
-            if not enabled():
+            from app import memory_merge as _mm
+            if not enabled() and not _mm.enabled():
                 return payload
             from app.ctx_lists import attach, memory_user
             owner = memory_user(key, fallback=user)
@@ -843,6 +844,8 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 payload, owner, message=user_message or "", search_as=search_as, associations=associations,
                 session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
                 facts=facts,
+                compact=bool(payload.get("compact")),
+                is_rest=True,
             )
             from app.turn_pack import collapse_rule_echoes
             from app.t89_rules import pin_last

@@ -49,7 +49,7 @@ def follow_next(query, hits, offset=0, total=None, reliable=True, focus_event_id
             break
     ev = (hits[pick].get("ev") or _ev(hits[pick].get("event_id")))
     num = int(offset or 0) + pick + 1
-    parts = ["more around #%d: memory_search(focus_event_id=%s)" % (num, ev)]
+    parts = ["more around #%d: memory_get(event_id=%s)" % (num, ev)]
     if query and total is not None and int(offset or 0) + len(hits) < int(total):
         parts.append("more results: memory_search(query=%s, offset=%d)" % (q, int(offset or 0) + len(hits)))
     if not reliable:
@@ -355,7 +355,7 @@ def package(uid, hits, query, budget=None, window=None, centres=None):
     if centres is None and not (window or {}).get("window_set"):
         n = max(n, CENTRES_DEFAULT)
     used, items, truncated = 0, [], False
-    hint = "memory_search(focus_event_id=<ev>) for a wider episode; memory_recall_later for a deep search"
+    hint = "memory_get(event_id=<ev>) for a wider episode; memory_recall_later for a deep search"
     if not hits:
         nxt = follow_next(query, [], 0, 0, True, "")
         return {"hits": [], "n": 0, "budget_tokens": budget, "window": window,
@@ -428,7 +428,7 @@ def package(uid, hits, query, budget=None, window=None, centres=None):
     finally:
         conn.close()
     if truncated:
-        hint = "truncated:true — open one hit with memory_search(focus_event_id=<ev>); deeper: memory_recall_later"
+        hint = "truncated:true — open one hit with memory_get(event_id=<ev>); deeper: memory_recall_later"
     return {"hits": items, "n": len(items), "budget_tokens": budget, "tokens_used": used,
             "window": window, "truncated": truncated, "hint": hint}
 

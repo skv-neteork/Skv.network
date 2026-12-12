@@ -1294,15 +1294,18 @@ async def memory_l2_blocks(user_id: str = "", limit: int = 50):
 
 
 @router.get("/event/{event_id}")
-async def get_event_detail(event_id: str):
+async def get_event_detail(event_id: str, radius: int = 0):
     import json
-    """Возвращает полный текст события по ID."""
+    """Возвращает полный текст события по ID (и опционально ±radius соседей по rowid)."""
     import sqlite3
     user_part = event_id.split("::")[0] if "::" in event_id else "test_user"
     db_name = user_part.replace("@", "").replace(".", "")
-    
+
     import os as _os, re as _re
     row = None
+    neighbours = []
+    rad = max(0, min(int(radius or 0), 4))
+    _p = ""
     for _dn in dict.fromkeys([db_name, db_name.replace("+", ""), _re.sub(r"[^A-Za-z0-9_\-]", "", db_name)]):
         _p = f"/data/skv/metadata_store/{_dn}.db"
         if not _os.path.exists(_p):
@@ -1310,41 +1313,68 @@ async def get_event_detail(event_id: str):
         conn = sqlite3.connect(_p, timeout=30)
         try:
             cur = conn.cursor()
-            cur.execute("SELECT event_id, time_str, essence, raw_dialogue, links_json, messages_count FROM event_metadata WHERE event_id = ?", (event_id,))
+            cur.execute(
+                "SELECT rowid, event_id, time_str, essence, raw_dialogue, links_json, messages_count "
+                "FROM event_metadata WHERE event_id = ?",
+                (event_id,),
+            )
             row = cur.fetchone()
+            if row and rad > 0:
+                rid = row[0]
+                before = cur.execute(
+                    "SELECT event_id, time_str, essence, raw_dialogue FROM event_metadata "
+                    "WHERE rowid < ? ORDER BY rowid DESC LIMIT ?",
+                    (rid, rad),
+                ).fetchall()
+                after = cur.execute(
+                    "SELECT event_id, time_str, essence, raw_dialogue FROM event_metadata "
+                    "WHERE rowid > ? ORDER BY rowid ASC LIMIT ?",
+                    (rid, rad),
+                ).fetchall()
+                for ne, nt, ness, nraw in list(reversed(before)) + list(after):
+                    neighbours.append({
+                        "ev": ne.split("::")[-1],
+                        "event_id": ne,
+                        "time": nt,
+                        "text": str(nraw or ness or "")[:400],
+                    })
         except sqlite3.OperationalError:
             row = None
         finally:
             conn.close()
         if row:
             break
-    
+
     if not row:
         raise HTTPException(404, "Event not found")
-    
+
     from app import memory_v2 as _mv2
-    _full, _arch = row[3], False
+    _full, _arch = row[4], False
     try:
         from app import archive_recall as _ar
         if _ar.is_marker(_full):
             _c2 = sqlite3.connect(_p, timeout=30)
             try:
-                _t = _ar.full_text(_c2, row[0])
+                _t = _ar.full_text(_c2, row[1])
             finally:
                 _c2.close()
             if _t:
                 _full, _arch = _t, True
     except Exception:
         pass
-    return _mv2.mask_obj({
-        "event_id": row[0],
-        "time": row[1],
-        "essence": row[2],
+    out = {
+        "event_id": row[1],
+        "ev": row[1].split("::")[-1],
+        "time": row[2],
+        "essence": row[3],
         "full_text": _full,
         "archived": _arch,
-        "links": json.loads(row[4]) if row[4] and row[4].strip() else [],
-        "messages_count": row[5]
-    })
+        "links": json.loads(row[5]) if row[5] and row[5].strip() else [],
+        "messages_count": row[6],
+    }
+    if rad > 0:
+        out["neighbours"] = neighbours
+    return _mv2.mask_obj(out)
 
 
 @router.post("/memory/search/date")

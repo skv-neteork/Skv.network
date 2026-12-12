@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mcp"))
@@ -33,6 +34,7 @@ def _meta():
     return path, c
 
 
+@mock.patch.dict(os.environ, {"SKV_MEMORY_V2": "0"})  # legacy ctx path
 class TestGb36C10(unittest.TestCase):
     def test_rule_object_once_when_the_key_is_repeated(self):
         rule = "Overdue duty profile (reminded 4 times), do it now: write the row C10."

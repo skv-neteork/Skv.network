@@ -4,11 +4,13 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 from app import ctx_label, ctx_lists, gloss_note  # noqa: E402
 
 
+@mock.patch.dict(os.environ, {"SKV_MEMORY_V2": "0"})  # legacy ctx path
 class G6(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

@@ -142,7 +142,7 @@ class PackShape(unittest.TestCase):
         pack = SP.package(self.uid, [{"event_id": "%s::remember_4" % self.uid, "score": 1}], "x", budget=3000)
         self.assertTrue(pack["hits"][0]["centre"]["truncated"])
         self.assertTrue(pack["hits"][0]["truncated"])
-        self.assertIn("memory_search(focus_event_id", pack["hint"])
+        self.assertIn("memory_get(event_id", pack["hint"])
 
 
 class FollowNext(unittest.TestCase):
@@ -155,7 +155,7 @@ class FollowNext(unittest.TestCase):
         hits = [{"ev": "remember_9", "event_id": "u::remember_9", "truncated": False},
                 {"ev": "remember_8", "event_id": "u::remember_8", "truncated": True}]
         n = SP.follow_next("kids", hits, offset=0, total=12)
-        self.assertIn("more around #2: memory_search(focus_event_id=remember_8)", n)
+        self.assertIn("more around #2: memory_get(event_id=remember_8)", n)
         self.assertIn("more results: memory_search(query=", n)
         self.assertIn("offset=2", n)
         self.assertNotIn("memory_event", n)
@@ -167,7 +167,7 @@ class FollowNext(unittest.TestCase):
                 {"event_id": "u::c", "score": 0.8}, {"event_id": "u::d", "score": 0.7}]
         # package/search offset is applied on the diversified list before packaging
         nxt = SP.follow_next("q", [{"ev": "c"}, {"ev": "d"}], offset=2, total=10)
-        self.assertIn("more around #3: memory_search(focus_event_id=c)", nxt)
+        self.assertIn("more around #3: memory_get(event_id=c)", nxt)
         self.assertIn("offset=4", nxt)
 
 

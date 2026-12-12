@@ -308,28 +308,32 @@ def _build(user, message, search_as, associations, search_fn, allow_ids):
 
 
 def attach(reply, user, message="", search_as="", associations="", session_id="",
-           used_ids="", reminder_status="", facts=None, allow_ids=None):
-    """Set reply['ctx'] from the two lists. Flag off, or two empty lists, keeps the old path."""
-    from app.ctx_v2 import enabled, maybe_attach
+           used_ids="", reminder_status="", facts=None, allow_ids=None,
+           compact=False, is_rest=False):
+    """Set reply['ctx'] (or reply['memory'] when SKV_MEMORY_V2=1) from the two lists."""
+    from app.ctx_v2 import (
+        enabled, maybe_attach, parse_expand_ids, parse_short_ids,
+        load_map, save_map, mark_used, expand_items, record_expand, b_cos,
+    )
+    from app import memory_merge as _mm
     msg = message or ""
     sa = _text(search_as)
     assoc = _text(associations)
-    if not enabled() or not isinstance(reply, dict):
-        return maybe_attach(
-            reply, message=msg, search_as=sa, associations=assoc,
-            session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
-            facts=facts or [],
-            db_path="",
-        )
+    mem_v2 = _mm.enabled()
+
+    if not enabled() and not mem_v2:
+        return reply
+    if not isinstance(reply, dict):
+        return reply
     list_a, list_b = for_turn(
         user, msg, search_as=sa, associations=assoc,
         allow_ids=allow_ids,
     )
 
     # Label candidates and optionally append a couple of L1 candidates to list B.
+    path = os.path.join(_STORE, _account(user) + ".db")
     try:
         if list_a or list_b:
-            path = os.path.join(_STORE, _account(user) + ".db")
             list_a = ctx_label.label_rows(path, list_a)
             list_b = ctx_label.label_rows(path, list_b)
             query = " ".join(p for p in (msg, sa, assoc) if p).strip()
@@ -354,11 +358,45 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
     except Exception:
         pass
 
+    if mem_v2:
+        mem, short_map, alias_facts = _mm.build_memory(
+            facts=facts or [],
+            list_a=list_a,
+            list_b=list_b,
+            query=msg,
+            search_as=sa,
+            b_floor=b_cos(),
+        )
+        old_map = load_map(session_id or "", None)
+        expand_sids = parse_expand_ids(used_ids)
+        used_sids = parse_short_ids(used_ids)
+        mark_event_ids = [
+            old_map[sid] for sid in used_sids
+            if sid not in expand_sids and sid in old_map
+        ]
+        if mark_event_ids:
+            mark_used(session_id or "", mark_event_ids)
+        if expand_sids:
+            expanded = expand_items(session_id or "", expand_sids, path, None)
+            if expanded:
+                mem["expand"] = expanded
+                record_expand(session_id or "", expanded)
+        save_map(session_id or "", short_map, None)
+        reply["memory"] = mem
+        reply.pop("ctx", None)
+        reply.pop("facts_note", None)
+        reply.pop("facts_seen", None)
+        if is_rest and not compact:
+            reply["facts"] = alias_facts
+        else:
+            reply.pop("facts", None)
+        return reply
+
     kw = dict(
         message=msg, search_as=sa, associations=assoc,
         session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
         facts=facts or [],
-        db_path=os.path.join(_STORE, _account(user) + ".db"),
+        db_path=path,
     )
     if list_a or list_b:
         kw["list_a"] = list_a

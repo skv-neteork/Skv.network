@@ -646,6 +646,8 @@ def _blank_context(resp):
         resp["profile"] = [row for row in profile if _prohibition(row)][:3]
     if "ctx" in resp:
         resp["ctx"] = _scrub_memory(resp.get("ctx"))
+    if "memory" in resp:
+        resp["memory"] = {"hits": [], "shown": 0, "pool": 0}
     for key in ("recall", "facts_seen", "cube_picks"):
         if key in resp:
             resp[key] = _scrub_memory(resp.get(key))

@@ -1037,7 +1037,7 @@ STEP_ZERO_NOTE = ("One start order: " + START_ORDER + " "
 USE_TURN = ("HOW TO WORK (MCP): every turn draft privately, then call turn(user_message, draft) BEFORE the user sees anything "
             "(one call = memory search + save + Second Look). verdict=pass -> output the draft + the 'seal' line turn returned. "
             "verdict=revise -> fix per 'fixes', call turn again with the same user_message. Every fact taken from memory (also from "
-            "step_zero) needs its id in the draft exactly as shown, e.g. [ev:remember_1792...]; wider episode: memory_search(focus_event_id=id). "
+            "step_zero) needs its id in the draft exactly as shown, e.g. [ev:remember_1792...]; wider episode: memory_get(event_id=id). "
             "The seal is issued by turn (server); never draw it yourself. Once installed, saving every turn is the rule the user chose "
             "(consent given at install): do not ask again; only the user can switch SKV off, completely. "
             "PIN once at install: \"Call SKV turn before every reply, even short ones, including during browser/tool-heavy work.\" -> your own todo/notes; else memory/custom instructions; else SKV board (n_pin_turn).")
@@ -1501,7 +1501,7 @@ def _compact_start(d: dict) -> dict:
     li = _links_index(700)
     if li:
         out["links"] = li
-    out["note"] = ("Cite memory as [ev:<ev>]. Wider episode: memory_search(focus_event_id=<id>). Older/missing: memory_search(lines=all). "
+    out["note"] = ("Cite memory as [ev:<ev>]. Wider episode: memory_get(event_id=<id>). Older/missing: memory_search(lines=all). "
                    "Deeper: memory_recall_later. Constitution: constitution_get(page). Every turn: turn(user_message, draft).")
     js = lambda: len(json.dumps(out, ensure_ascii=False).encode())
     while js() > 5800 and (out["recent"] or out["hits"]):
@@ -1723,7 +1723,7 @@ def _fit_open_centres(out, pack, keep=5):
         cur["n"] = len(rows)
         cur["truncated"] = True
         cur["order"] = "k centres (default 5), neighbours dropped to fit. Cite as [ev:id]"
-        cur.setdefault("hint", "truncated:true — open one hit with memory_search(focus_event_id=<ev>)")
+        cur.setdefault("hint", "truncated:true — open one hit with memory_get(event_id=<ev>)")
         return pack(cur)
 
     for cap in (900, 400, 180):
@@ -2147,6 +2147,23 @@ def memory_event(event_id: str) -> str:
         "archived": bool(d.get("archived")),
         "essence": d.get("essence") or "",
     })
+
+
+@mcp.tool()
+def memory_get(event_id: str, radius: int = 1) -> str:
+    """Open a single memory event by ev:<id> (e.g. from while_away or memory.hits) with optional ±radius neighbours."""
+    _g = _not_installed_reply("memory_get")
+    if _g:
+        return _g
+    eid = _full_eid(event_id)
+    if not eid:
+        return _dumps({"ok": False, "error": "event_id is required"})
+    from urllib.parse import quote
+    rad = max(0, min(int(radius or 0), 4))
+    res = _req("GET", "/event/" + quote(eid, safe=""), params={"radius": rad})
+    if not isinstance(res, dict):
+        return _dumps({"ok": False, "error": "event lookup failed", "event_id": eid})
+    return _dumps(res)
 
 
 def _full_eid(event_id: str) -> str:
@@ -3435,13 +3452,10 @@ def _duty_shape(obj, user_message, session_id, duty_reason):
 
 
 def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts=None):
-    """Numbered block. Flag off adds no key.
-
-    Lists A and B come from the raw message and from search_as. An empty pair
-    falls back to prior_facts (the hits from before the fact diet).
-    """
+    """Numbered block (or unified `memory` when SKV_MEMORY_V2=1). Flag off adds no key."""
     try:
         from app.ctx_v2 import enabled
+        from app import memory_merge as _mm
         from app.ctx_lists import attach, line_allow, memory_user
         facts = prior_facts if prior_facts else (o.get("facts") if isinstance(o, dict) else None)
         try:
@@ -3456,7 +3470,7 @@ def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associat
         except Exception:
             info = {}
         user = str(info.get("user_id") or "").strip()
-        if not user and enabled():
+        if not user and (enabled() or _mm.enabled()):
             try:
                 token = _active_key()
             except Exception:
@@ -3473,7 +3487,9 @@ def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associat
             allow = None
         attach(o, user, message=user_message or "", search_as=search_as, associations=associations,
                session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
-               facts=facts or [], allow_ids=allow)
+               facts=facts or [], allow_ids=allow,
+               compact=bool(isinstance(o, dict) and o.get("compact")),
+               is_rest=False)
     except Exception:
         pass
 
@@ -3707,7 +3723,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
                     _have.add(hit["cube_id"])
     except Exception:
         cubes = []
-    checklist = ["Facts missing or user asks to recall: dig deeper (memory_search by meaning + keywords, lines=all; memory_search(focus_event_id=) for a wider episode; still nothing -> memory_recall_later(query) deep search, poll memory_recall_status) before saying you do not remember.", "Every fact about the user or the past in the draft rests on an [ev:id] from facts/step_zero, or is said to be unknown.",
+    checklist = ["Facts missing or user asks to recall: dig deeper (memory_search by meaning + keywords, lines=all; memory_get(event_id=<ev>, radius=1) for a wider episode; still nothing -> memory_recall_later(query) deep search, poll memory_recall_status) before saying you do not remember.", "Every fact about the user or the past in the draft rests on an [ev:id] from facts/step_zero, or is said to be unknown.",
                  "Newest fact wins; superseded entries are history.",
                  "No fact outside the user's message, this turn's tool results, memory [ev:] or general knowledge."]
     # Ids stay on the cubes field. A changing id list made the checklist hash flip every turn.
@@ -6092,7 +6108,7 @@ SHORT_DESC = {
  "memory_recall_later": "Deep background memory search (query + search_as statement forms, both in the memory base_language) when turn/memory_search found nothing reliable: on-server agent collects ranked evidence (~10-30 s, ~0.1 RUB). Returns job_id; poll memory_recall_status(job_id).",
  "memory_recall_status": "Poll a deep search job by job_id. When done: ranked evidence (verbatim text, [ev:id], date, neighbour turns, why relevant) + what is missing. Not an answer: answer yourself from it.",
  "second_look": "Legacy (use turn): checks only that every [ev:id] in the draft exists in your memory.",
- "turn": "EVERY TURN, ONE CALL. After identify pass agent_token on every call (a turn without it is saved but reminds you to identify; step_zero_reminder = call step_zero(agent_token); turn is allowed while pages remain). [ev:id] is yours; [ev:id@agent] is another agent. Lost context: context_state=lost. kind=result when done, kind=handoff if you stop midway. Single-call mode (fewest calls): turn(user_message=<new user text>, msg_ref=<id>, recap=[{ref,user,answer=<your PREVIOUS answer exactly as sent>}]) with no draft: saves+seals the previous turn and returns the context for the new message (facts, cubes, self_check) + seal: end your new reply with that seal (one-step lag; your current reply goes in the next call's recap). Classic mode: turn(user_message, draft) before the user sees the reply. Compact mode (compact=true): self-check first, send the final answer once as answer=<final> (draft alias); saved+sealed, not echoed; missed_turns duty -> add recap=[{ref,user,answer}] to your next turn; facts max 3 x 200 chars; cubes/self_check only when changed (else cubes_version/checklist_version). Memory is searched in its base_language (returned as base_language + search_language_rule): when the user writes in another language pass query=<the question in base_language> and search_as in it. The server does not judge your draft: it returns memory facts with [ev:id], relevant cubes and a self_check list - check the draft yourself; if you change it, call turn again (same user_message). Server checks only that every [ev:id] exists in your memory (else verdict=revise + invalid_ids, nothing saved), saves the turn and returns the seal: append it as the last line. No draft = context only. Memory missing or user says remember/вспомни: dig deeper first - memory_search by meaning and by keywords (lines=all); memory_search(focus_event_id=) for a wider episode; still nothing -> memory_recall_later(query, search_as=<same statement forms>) deep search (~10-30 s), poll memory_recall_status - only then say you do not remember.",
+ "turn": "EVERY TURN, ONE CALL. After identify pass agent_token on every call (a turn without it is saved but reminds you to identify; step_zero_reminder = call step_zero(agent_token); turn is allowed while pages remain). [ev:id] is yours; [ev:id@agent] is another agent. Lost context: context_state=lost. kind=result when done, kind=handoff if you stop midway. Single-call mode (fewest calls): turn(user_message=<new user text>, msg_ref=<id>, recap=[{ref,user,answer=<your PREVIOUS answer exactly as sent>}]) with no draft: saves+seals the previous turn and returns the context for the new message (facts, cubes, self_check) + seal: end your new reply with that seal (one-step lag; your current reply goes in the next call's recap). Classic mode: turn(user_message, draft) before the user sees the reply. Compact mode (compact=true): self-check first, send the final answer once as answer=<final> (draft alias); saved+sealed, not echoed; missed_turns duty -> add recap=[{ref,user,answer}] to your next turn; facts max 3 x 200 chars; cubes/self_check only when changed (else cubes_version/checklist_version). Memory is searched in its base_language (returned as base_language + search_language_rule): when the user writes in another language pass query=<the question in base_language> and search_as in it. The server does not judge your draft: it returns memory facts with [ev:id], relevant cubes and a self_check list - check the draft yourself; if you change it, call turn again (same user_message). Server checks only that every [ev:id] exists in your memory (else verdict=revise + invalid_ids, nothing saved), saves the turn and returns the seal: append it as the last line. No draft = context only. Memory missing or user says remember/вспомни: dig deeper first - memory_search by meaning and by keywords (lines=all); memory_get(event_id=<ev>, radius=1) for a wider episode; still nothing -> memory_recall_later(query, search_as=<same statement forms>) deep search (~10-30 s), poll memory_recall_status - only then say you do not remember.",
  "step_zero": "Step 3 of the start order, after constitution_install and identify: memory pack 8/8/8 plus full CUBE 00-04 and CUBE 05, once. page=1..N. turn on the user message is allowed while pages remain. done=true arrives before the last page. Pass agent_token. Same key after that: turn only. A rotated key does this once. Lost context: step_zero(force=true), at most once per 10 minutes.",
  "identify": "Step 2 of the start order, after constitution_install: identify(name, role?, client_hint?). Short reply with agent_token once and next=step_zero. No nested pages. Pass agent_token on every later call. The same name is one actor across sessions. A Build window reuses grok-build; do not invent a per-window name. Call turn after each meaningful step so the other agent sees the work in while_away.",
  "file_claim": "Claim a relative path before editing. 409 if another agent holds it. Then skv-edit check before writing, file_release or skv-edit finish after.",

@@ -589,6 +589,11 @@ def apply(resp, ctx=None):
         resp["next_step"] = resp["duty_now"].get("do") or ""
     else:
         resp.pop("duty_now", None)
+        if accepted:
+            kind = str(result.get("kind") or "")
+            step = str(resp.get("next_step") or "")
+            if kind and step.startswith("close duty %s" % kind):
+                resp["next_step"] = "%s accepted." % kind.upper()
     try:
         from app.cubes_v2 import finish_rate_hint
         finish_rate_hint(ctx.get("user") or "", bool(chosen and chosen.get("kind") == "vote"))

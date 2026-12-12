@@ -106,14 +106,16 @@ class TestStepNext(unittest.TestCase):
             self.assertIn('l2_action="ok"', resp["next_step"])
             self.assertIn("(hanging %d %s)" % (expected, unit), resp["next_step"])
 
-        # Turn 4: Agent closes L2 with l2_action="ok". Profile was hanging since turn 1 -> hanging 4 turns!
+        # Turn 4: the agent's own L2 text closes it. l2_action=ok without text does not.
+        # Profile was hanging since turn 1 -> hanging 4 turns.
         turn4 = {
             "verdict": "pass",
             "facts": [{"ev": "e1", "fact": "stage check"}],
             "summary_due": {"l2": DC.l2_due_line(10), "l2_pending": 10},
             "duties": [dict(pd), dict(gap)],
         }
-        tp.finish(turn4, self._ctx(session="cascade", l2_action="ok"))
+        own = "Checked the first stage and saved the result. Verified the second stage on the temp store."
+        tp.finish(turn4, self._ctx(session="cascade", l2_edit=own))
         self.assertTrue(turn4.get("l2_closed"))
         self.assertTrue(turn4["next_step"].startswith("close duty profile:"), turn4["next_step"])
         self.assertIn("remember_77", turn4["next_step"])
@@ -278,7 +280,9 @@ class TestStepNext(unittest.TestCase):
         os.environ["SKV_TURN_PACK_DB"] = self.db
         track = mcp_skv._tr()
         old_me = track.get("me")
+        old_compact = mcp_skv.COMPACT_DB
         track["me"] = "step-next-fixture"
+        mcp_skv.COMPACT_DB = self.db
         try:
             packed = json.loads(
                 mcp_skv._t84_pack(
@@ -304,9 +308,12 @@ class TestStepNext(unittest.TestCase):
             pkeys = list(packed.keys())
             self.assertEqual(pkeys[0], "seal")
             self.assertEqual(pkeys[-1], "next_step")
-            self.assertTrue(packed["next_step"].startswith("close duty l2:"))
-            self.assertIn("(hanging 1 turn)", packed["next_step"])
+            self.assertEqual(packed["duty_now"]["kind"], "l2")
+            self.assertEqual(packed["duty_now"]["reminded"], 1)
+            self.assertEqual(packed["next_step"], packed["duty_now"]["do"])
+            self.assertIn("l2_edit", packed["next_step"])
         finally:
+            mcp_skv.COMPACT_DB = old_compact
             if old_me is None:
                 track.pop("me", None)
             else:

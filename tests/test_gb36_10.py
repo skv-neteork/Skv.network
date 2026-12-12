@@ -199,8 +199,9 @@ class TestGb36C10(unittest.TestCase):
             self.assertEqual(held["summary_due"]["l1"], ask)
             closed = {"summary_due": {"l1": line, "l1_pending": 20}, "duties": [{"id": "l1_overdue", "do": line}], "seal": "🔐 SKV | #3·abcd"}
             DC.settle(closed, {"l1_action": "ok"}, path, "u", "friction", 4)
-            self.assertTrue(closed.get("l1_closed"))
-            self.assertNotIn("[L1 ✗]", closed.get("seal") or "")
+            self.assertFalse(closed.get("l1_closed"))
+            self.assertIn("does not accept a server draft", str(closed.get("l1_error")))
+            self.assertIn("l1_summary", str(closed.get("l1_error")))
             snooze = {"summary_due": {"l1": line, "l1_pending": 20}, "duties": [{"id": "l1_overdue", "do": line}]}
             DC.settle(snooze, {"duty_status": "SNOOZE(2)"}, path, "u", "sn", 1)
             self.assertEqual(snooze.get("l1_snoozed"), 2)

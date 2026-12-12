@@ -3398,6 +3398,11 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
     except Exception:
         pass
     o = _duty_shape(o, user_message, session_id, duty_reason)
+    try:
+        from app.t89_rules import pin_last as _pin_last
+        _pin_last(o, "next_step")
+    except Exception:
+        pass
     return _dumps(o)
 
 

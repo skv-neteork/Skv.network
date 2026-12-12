@@ -601,6 +601,11 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
         })
     except Exception:
         pass
+    try:
+        from app.t89_rules import pin_last
+        pin_last(res, "next_step")
+    except Exception:
+        pass
     return res
 
 

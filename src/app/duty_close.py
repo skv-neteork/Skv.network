@@ -1067,6 +1067,11 @@ def _settle(resp, ctx, db, user, session, turn_no):
     if via_ok and not summary and not edit:
         resp["l1_error"] = {"error": "send your own text in l1_summary or l1_edit. l1_ok does not accept a server draft", "accepted_form": L1_FORM}
         via_ok = False
+    # finish() feeds l1_summary into the summary check on the same turn.
+    # That text is not a close here. duty_now accepts it after the check.
+    # A close inside settle is l1_edit, or l1_ok together with the agent's text.
+    if not via_ok and not edit:
+        summary = ""
     if summary and not via_ok and len(summary) < 40 and not resp.get("l1_error"):
         resp["l1_error"] = {"error": "l1 text is shorter than 40 characters", "accepted_form": L1_FORM}
         summary = ""
@@ -1086,6 +1091,9 @@ def _settle(resp, ctx, db, user, session, turn_no):
     if l2_ok and not l2_summary and not l2_edit:
         resp["l2_error"] = {"error": "send your own text in l2_edit or l2_summary. l2_ok does not accept a server draft", "accepted_form": L2_FORM}
         l2_ok = False
+    # Same split as L1: the check text is not a settle close.
+    if not l2_ok and not l2_edit:
+        l2_summary = ""
     if l2_summary and not l2_ok and len(l2_summary) < 40 and not resp.get("l2_error"):
         resp["l2_error"] = {"error": "l2 text is shorter than 40 characters", "accepted_form": L2_FORM}
         l2_summary = ""

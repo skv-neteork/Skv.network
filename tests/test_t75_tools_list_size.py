@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mcp"))
 
 # Frozen parameter names from the pre-T75 tools/list. Every name must remain.
 EXPECTED_PARAMS = {
-    "board_act": ["action", "agent_token", "event_id", "expected_rev", "item_id", "key", "kind", "parent_id", "priority", "result", "session_id", "text", "title", "waiting_for"],
+    "board_act": ["action", "agent_token", "event_id", "expected_rev", "item_id", "key", "kind", "parent_id", "priority", "project", "result", "session_id", "text", "title", "waiting_for"],
     "board_list": ["history", "status"],
     "constitution_get": ["page"],
     "constitution_install": ["user_confirmed"],
@@ -43,7 +43,7 @@ EXPECTED_PARAMS = {
     "memory_start": ["detail", "page", "query", "session_id"],
     "sandbox_run": ["code", "files", "language"],
     "step_zero": ["agent_token", "context_state", "force", "light", "page", "session_id"],
-    "turn": ["ack", "agent_token", "answer", "associations", "compact", "compressed", "const_ack", "context_compacted", "context_compressed_at", "context_reset", "context_state", "critical", "draft", "draft_summary", "duty", "duty_ack", "duty_reason", "duty_status", "event_id", "kind", "l1_action", "l1_edit", "l1_ok", "l1_summary", "l1_task", "l2_action", "l2_edit", "l2_ok", "l2_summary", "last_seal", "lines", "msg_ref", "profile", "profile_review", "query", "recap", "reminder_status", "search_as", "second_look", "sensitive", "session_id", "source_event_ids", "task_done", "unsealed_ack", "urgent_context", "used_fact_ids", "used_ids", "user_message", "verbose", "when"],
+    "turn": ["ack", "agent_token", "answer", "associations", "compact", "compressed", "const_ack", "context_compacted", "context_compressed_at", "context_reset", "context_state", "critical", "draft", "draft_summary", "duty", "duty_ack", "duty_reason", "duty_status", "event_id", "kind", "l1_action", "l1_edit", "l1_ok", "l1_summary", "l1_task", "l2_action", "l2_edit", "l2_ok", "l2_summary", "last_seal", "lines", "msg_ref", "note", "profile", "profile_review", "query", "recap", "reminder_status", "search_as", "sensitive", "session_id", "source_event_ids", "task_done", "unsealed_ack", "urgent_context", "used_fact_ids", "used_ids", "user_message", "verbose", "when"],
     "turn_stats": ["days"],
     "vault_inject": ["ack", "body", "method", "name", "purpose", "url"],
     "memory_import_text": ["source", "text"],

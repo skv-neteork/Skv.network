@@ -94,12 +94,31 @@ def assert_doing(conn, item_id, actor_id, now=None):
         raise ValueError("doing requires a claim")
 
 
-def assert_done(conn, item_id, actor_id, author_kind="agent", now=None):
+def assert_done(conn, item_id, actor_id, author_kind="agent", now=None, chain_id=""):
+    """Close is allowed for the claim owner, a human, or any verified actor on chain_id.
+
+    Callers that omit chain_id keep the old rule: a live lease held by someone else
+    still raises. A same-line close clears that lease and writes a room event.
+    """
     if not actor_id or author_kind == "human":
         return
     row = _get(conn, item_id)
     if not row:
         raise KeyError(item_id)
+    if (chain_id or "").strip():
+        owner = row["claimed_by"] or ""
+        if owner and owner != actor_id:
+            now_s = iso(as_dt(now))
+            conn.execute(
+                "UPDATE board_items SET claimed_by='', lease_until='', rev=?, updated_at=? WHERE item_id=?",
+                (row["rev"] + 1, now_s, item_id),
+            )
+            record_event(
+                conn, chain_id, "", actor_id, "", kind="result",
+                text="CLOSE task#%s lease cleared" % item_id, task_id=item_id,
+                target_actor=owner, now=as_dt(now),
+            )
+        return
     if row["claimed_by"] != actor_id or not _lease_alive(row, now):
         raise ValueError("done only by the claim owner or a human")
 

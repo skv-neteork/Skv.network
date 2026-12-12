@@ -8,7 +8,7 @@ import sqlite3
 LIGHT_MAX_CHARS = 2500
 PAUSE_HOURS = 6
 L1_WINDOW_HOURS = 48
-_DONE_STATUSES = ("done", "parked")
+_DONE_STATUSES = ("done", "parked", "cancelled")
 _RESET_STATES = ("compacted", "reset")
 _LIGHT_NEXT = "light step_zero complete. Call turn on every user message; detail calls are listed per section."
 
@@ -238,7 +238,7 @@ def _open_items(conn, extra_duties=None) -> tuple[str, list[tuple[str, str]], li
             if "removed" in want:
                 where.append("(removed IS NULL OR removed=0)")
             if "status" in want:
-                where.append("lower(COALESCE(status,'')) NOT IN ('done','parked')")
+                where.append("lower(COALESCE(status,'')) NOT IN ('done','parked','cancelled')")
             where_sql = ("WHERE " + " AND ".join(where) + " ") if where else ""
             order = "ORDER BY priority ASC, item_id ASC" if "priority" in want else "ORDER BY item_id ASC"
             for row in conn.execute("SELECT %s FROM board_items %s%s LIMIT 48" % (", ".join(want), where_sql, order)):

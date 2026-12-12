@@ -13,6 +13,13 @@ BOARD_COLUMNS = (
     ("claimed_by", "TEXT DEFAULT ''"),
     ("lease_until", "TEXT DEFAULT ''"),
     ("rev", "INTEGER DEFAULT 0"),
+    ("project", "TEXT DEFAULT 'inbox'"),
+    ("pinned", "INTEGER DEFAULT 0"),
+    ("closed_by", "TEXT DEFAULT ''"),
+    ("closed_at", "TEXT DEFAULT ''"),
+)
+HISTORY_COLUMNS = (
+    ("actor_id", "TEXT DEFAULT ''"),
 )
 
 
@@ -161,9 +168,18 @@ def ensure(conn):
             created_by TEXT DEFAULT '',
             claimed_by TEXT DEFAULT '',
             lease_until TEXT DEFAULT '',
-            rev INTEGER DEFAULT 0)"""
+            rev INTEGER DEFAULT 0,
+            project TEXT DEFAULT 'inbox',
+            pinned INTEGER DEFAULT 0,
+            closed_by TEXT DEFAULT '',
+            closed_at TEXT DEFAULT '')"""
     )
     _add(conn, "event_metadata", EVENT_COLUMNS)
     _add(conn, "board_items", BOARD_COLUMNS)
+    _add(conn, "board_history", HISTORY_COLUMNS)
+    try:
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_board_proj_st ON board_items(removed, project, status)")
+    except sqlite3.Error:
+        pass
     conn.commit()
     return conn

@@ -2282,6 +2282,7 @@ class BoardRequest(BaseModel):
     session_id: str = ""
     expected_rev: Optional[int] = None
     author_kind: str = ""
+    project: str = ""
 
 
 def _room_actor(request, user_id, agent_token, session_id):
@@ -2328,7 +2329,7 @@ def board_edit(req: BoardRequest, request: Request):
     try:
         return {"status": "ok", **_board.act(req.user_id, req.id or req.item_id, req.action, req.text, req.kind, req.title,
                                               req.priority, req.parent_id, req.waiting_for, req.result, req.event_id, req.status, req.key,
-                                              actor_id, None if req.expected_rev is None else req.expected_rev, author_kind, chain_id, key_id)}
+                                              actor_id, None if req.expected_rev is None else req.expected_rev, author_kind, chain_id, key_id, project=req.project)}
     except ClaimConflict as e:
         raise HTTPException(409, "409 claimed_by=%s" % e.owner)
     except KeyError as e:

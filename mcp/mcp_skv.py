@@ -3171,7 +3171,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          duty: str = "", duty_reason: str = "", task_done: bool = False, critical: str = "", lines: str = "",
          l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "",
          compact: bool = False, answer: str = "", draft_summary: str = "", profile: Union[list, str] = "", profile_review: Union[dict, str] = "",
-         msg_ref: str = "", second_look: str = "", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
+         msg_ref: str = "", note: str = "-", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
          agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "",
          const_ack: bool = False, ack: str = "", context_reset: bool = False,
          context_compressed_at: str = "", compressed: bool = False, used_fact_ids: str = "",
@@ -3204,9 +3204,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     ev "this" = the current turn. No secrets/contacts in profile text (use vault). With l2_summary also send
     profile_review=<JSON {"ops":[...]} or {"no_changes":true,"reason":"<why, >=20 chars>"}> (warn-only for the first 3 L2, then L2 is rejected without it).
     msg_ref=<client message id of this user message, e.g. "t648u"> (optional, recommended): lets the server spot answers that went out without turn.
-    second_look_questions (first field, only when a rule fires): 2-4 questions that quote YOUR draft. Answer each
-    from facts/tools, not from the draft; then on your NEXT turn call pass second_look="kept|changed: <what>" (one word per
-    question, "|"-separated). Changing the answer now = call turn again with the same user_message and the new draft.
+    note='-' on most turns. A real note is a durable decision, done <ID>: result, cancel <ID>: reason, update <ID>: text, map: text, map_ok, or conn: service names and owners (no secrets). Changing the answer now = call turn again with the same user_message and the new draft.
     SINGLE-CALL MODE (recommended, fewest calls): turn(user_message=<new user text>, msg_ref=<its id>, recap=[{"ref":"t738u","user":"<previous user text>","answer":"<your PREVIOUS answer exactly as sent>"}])
     without draft/answer: the server saves that previous turn verbatim and seals it, and returns in ONE reply the context for the
     new message (facts with [ev:id], cubes, self_check, profile) + "seal" (for the saved previous turn): end your new reply with it.
@@ -3252,7 +3250,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     except Exception:
         _dn_tok = None
     try:
-        return _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, second_look, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action)
+        return _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action)
     finally:
         try:
             from app.duty_now import reset_request as _reset_duty
@@ -3261,7 +3259,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
             pass
 
 
-def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, second_look, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action):
+def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action):
     if _room_local():
         _room_stopped = _room_block(agent_token, session_id, soft=True)
         if _room_stopped:
@@ -3329,7 +3327,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
             _store_sum(l1_summary, l2_summary)
     except Exception:
         pass
-    res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, second_look=second_look, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)))
+    res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)))
     _gsrc = answer or draft or ""
     if not _gsrc and recap:
         try:
@@ -3342,6 +3340,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     else:
         _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty, duty_reason)
     _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap)
+    _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer)
     return _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
 
 
@@ -3653,11 +3652,14 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
          duty: str = "", duty_reason: str = "", task_done: bool = False, critical: str = "", lines: str = "",
          l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "",
          compact: bool = False, answer: str = "", draft_summary: str = "", profile: Union[list, str] = "", profile_review: Union[dict, str] = "",
-         msg_ref: str = "", second_look: str = "", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
+         msg_ref: str = "", note: str = "-", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
          agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "") -> str:
     """turn() body; turn() adds the auto step_zero package on the first turn of a key."""
     _g = _not_installed_reply("turn")
     if _g: return _g
+    _blocked = _board_gate(user_message, note, session_id, search_as, agent_token, bool((draft or answer or "").strip()))
+    if _blocked:
+        return _dumps(_blocked)
     try:
         from app.turn_pack import system_skip_refs as _ssr
         _tw_cover(_ssr(recap))
@@ -3881,13 +3883,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
             except Exception:
                 pass
     ok_saved = isinstance(saved, dict) and saved.get("ok") is not False
-    try:   # keeps the server duty log (second_look step) and records self_check for statistics
-        _sl = final
-        for _x in [x.strip() for x in (sensitive or "").split("|") if len(x.strip()) >= 3]:
-            _sl = _sl.replace(_x, "[SECRET]")
-        _slb = _uid_body({"user_id": USER or "from_key", "draft": _sl, "event_id": "", "span": 0, "searched": True, "hit_ids": []})
-        _slc = contextvars.copy_context()   # keeps the caller's key/demo context (public server) in the thread
-        threading.Thread(target=lambda b=_slb, c=_slc: c.run(_req, "POST", "/agent/second-look", b), daemon=True).start()   # duty log only: never on the reply path
+    try:
         with open("/var/log/skv_selfcheck.log", "a") as fh:
             fh.write(json.dumps({"t": int(_time.time()), "user": _caller_id(), "self_check": True, "cited": len(cited), "facts": len(facts), "cubes": len(cubes)}) + "\n")
     except Exception:
@@ -3921,18 +3917,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
     prof_extra = {k: _pr.pop(k) for k in ("profile_digest", "profile_strict") if k in _pr}
     prof_extra["profile_version"] = _pr.get("profile_version")
     prof.update({k: v for k, v in _pr.items() if k != "profile_duties"})
-    try:
-        _slq = _SLQ.questions(re.sub(r"(?m)^[ \t]*second_look=[^\n]*\n?", "", clean), user_message, facts, t.get("tool_text") or "") if ok_saved else []
-        _slq = _SLQ.dedupe(COMPACT_DB, _caller_id() or "env", _slq, second_look) if _slq or second_look else _slq
-    except Exception:
-        _slq = []
-    _sls = _SLQ.record(COMPACT_DB, _caller_id() or "env", len(_slq), second_look, revised=bool(same)) if ok_saved else {}
-    try:
-        with open("/var/log/skv_selfcheck.log", "a") as fh:
-            fh.write(json.dumps({"t": int(_time.time()), "user": _caller_id(), "second_look_q": [q["rule"] for q in _slq], "second_look_answer": (second_look or "")[:200], "revision": bool(same)}) + "\n")
-    except Exception:
-        pass
-    _slh = {"second_look_questions": [q["ask"] for q in _slq], "second_look_answer_with": "next turn: second_look=\"kept|changed: <what>\""} if _slq else {}
+    _slq, _sls, _slh = [], {}, {}
     t["tool_text"] = ""
     if compact:
         if ok_saved: cg_commit()
@@ -5208,6 +5193,7 @@ def board_act(
     agent_token: str = "",
     session_id: str = "",
     expected_rev: int = -1,
+    project: str = "",
 ) -> str:
     """Change the task board. Actions:
     add (title, text, kind=task|note|resource, priority 1..3, parent_id, waiting_for; item_id optional, auto T01..) ->
@@ -5222,7 +5208,8 @@ def board_act(
     shows board_hint "looks done?". Secrets only as [vault:name].
     key="<idempotency key, e.g. the source ev id>": add with a key that already exists returns the old item (idempotent:true), adds nothing.
     claim(item_id, expected_rev) before doing when several agents share the key; pass agent_token. 409 if another agent holds it. release frees it.
-    done is only for the claim owner or a human. kind=result when finished, kind=handoff if you stop midway."""
+    Any identified agent on this memory line may done or cancel; pinned rows stay. kind=result when finished, kind=handoff if you stop midway.
+    project=<slug> puts a new card in that folder. kind=folder creates the folder (and only that call does)."""
     _stopped = _room_block(agent_token, session_id)
     if _stopped:
         return _stopped
@@ -5230,7 +5217,8 @@ def board_act(
                       "priority": int(priority) if priority else None, "parent_id": parent_id, "waiting_for": waiting_for,
                       "result": result, "event_id": _full_eid(event_id) if event_id else "", "key": key,
                       "agent_token": agent_token or "", "session_id": session_id or "",
-                      "expected_rev": None if expected_rev in (-1, None) else int(expected_rev)})
+                      "expected_rev": None if expected_rev in (-1, None) else int(expected_rev),
+                      "project": project or ""})
     return _dumps(_req("POST", "/board", body))
 
 
@@ -5355,6 +5343,68 @@ def file_check(path: str, current_hash: str = "", base_hash: str = "", agent_tok
 
 
 _STALE_SHOWN = {}   # (caller, session) -> stale ids already shown: board_stale at most once per session
+
+
+def _board_who():
+    who = _tr().get("room_who") if isinstance(_tr().get("room_who"), dict) else {}
+    info = _tr().get("room_info") if isinstance(_tr().get("room_info"), dict) else {}
+    return who, info
+
+
+def _board_gate(user_message, note, session_id, search_as, agent_token, saving, source=""):
+    """Revise dict when a note must not be saved. None lets the turn continue. Never raises."""
+    try:
+        from app import board as _bd
+        if _bd.parse_note(_bd.coerce_note(note, source)).get("op") == "noop":
+            return None
+        who, info = _board_who()
+        uid = info.get("user_id") or ""
+        if not uid:
+            return None
+        implicit = (not str(agent_token or "").strip()) or bool(who.get("implicit"))
+        has_agents = bool(who.get("multi") or who.get("soft_identify"))
+        actor = "" if implicit else (who.get("actor_id") or "")
+        return _bd.gate_note(
+            uid, note, saving=saving, source=source, implicit=implicit, has_agents=has_agents,
+            actor_id=actor, user_message=user_message, search_as=search_as, session_id=session_id or "mcp",
+        )
+    except Exception as exc:
+        print("[board] gate skipped: %s" % type(exc).__name__, flush=True)
+        return None
+
+
+def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer):
+    """Attach the folder slice. A missing shelf is left untouched so a stubbed test cannot create one."""
+    raw = payload
+    try:
+        o = json.loads(payload) if isinstance(payload, str) else payload
+    except Exception:
+        return raw
+    if not isinstance(o, dict):
+        return raw
+    try:
+        from app import board as _bd
+        who, info = _board_who()
+        uid = info.get("user_id") or ""
+        if not uid or not _bd.shelf_exists(uid):
+            return raw
+        implicit = (not str(agent_token or "").strip()) or bool(who.get("implicit"))
+        has_agents = bool(who.get("multi") or who.get("soft_identify"))
+        actor = "" if implicit else (who.get("actor_id") or "")
+        painted = _bd.paint_turn(
+            o, uid, note=note or "-", user_message=user_message or "", search_as=search_as,
+            session_id=session_id or "mcp", msg_ref=msg_ref or "", actor_id=actor, implicit=implicit,
+            has_agents=has_agents, chain_id=info.get("chain_id") or "", key_id=info.get("key_id") or "",
+            author_kind="human" if who.get("role") == "human" else "agent", source="",
+            compressed=bool(compressed), context_state=context_state or "",
+            event_id=o.get("event_id") or "", draft=draft or "", answer=answer or "",
+        )
+        if isinstance(payload, str):
+            return json.dumps(painted, ensure_ascii=False, separators=(",", ":"))
+        return painted
+    except Exception as exc:
+        print("[board] paint skipped: %s" % type(exc).__name__, flush=True)
+        return raw
 
 
 def _board_relevant(user_message: str, answer: str = "", session_id: str = "") -> dict:
@@ -6091,6 +6141,7 @@ PARAM_DESC["turn"]["query"] = "Optional search text instead of user_message: the
 PARAM_DESC["memory_search"]["query"] = "Search text in the memory base_language (turn/step_zero report base_language); keep names and exact terms."
 PARAM_DESC["turn"]["context_compressed_at"] = "ISO or YYYY-MM-DD HH:MM when this session's context was compressed. Facts at or after that stamp stay out; older on-topic facts come back."
 PARAM_DESC["turn"]["compressed"] = "true after context compression with no stamp: the window was lost, so recent-session facts and the desk map are sent again."
+PARAM_DESC["turn"]["note"] = "Default '-'. A durable decision, done <ID>: result, cancel <ID>: reason, update <ID>: text, map: text, map_ok, or conn: service names and owners. No secrets, tokens or addresses."
 PARAM_DESC["turn"]["used_fact_ids"] = "Optional. Event ids from the previous turn that helped this answer. Comma-separated. Absent leaves behaviour unchanged."
 PARAM_DESC["turn"]["used_ids"] = "Optional. Short ctx ids from the previous turn (m1, f1). Empty list allowed. Ignored unless SKV_CTX_V2 is on."
 PARAM_DESC["turn"]["reminder_status"] = "Optional. JSON list of {id,s} with s DONE, SNOOZE(N), or KEEP. Ignored unless SKV_CTX_V2 is on."
@@ -6136,7 +6187,7 @@ SHORT_DESC = {
  "cube_link": "Link two cubes.",
  "feedback_submit": "Feedback/bug report on SKV or a cube (description required; title optional).",
  "board_list": "Task board: todo/doing/blocked/done/parked items with priority, subtasks, waiting_for, results.",
- "board_act": "Board actions: add, add_subtask, update, start, block, done (result required), park, reopen, remove, claim, release. claim(item_id, expected_rev) before doing; 409 tells you the owner. done only by the claim owner or a human. Finished: kind=result. Stopped midway: kind=handoff.",
+ "board_act": "Board actions: add, add_subtask, update, start, block, done (result required), park, reopen, remove, claim, release. claim(item_id, expected_rev) before doing; 409 tells you the owner. Any identified agent on this line may done or cancel; pinned rows stay. Finished: kind=result. Stopped midway: kind=handoff.",
  "memory_forget_preview": "Preview what forget would remove; returns token.",
  "memory_forget_confirm": "Confirm forget (user_confirmed).",
  "memory_forget_restore": "Restore forgotten items.",
@@ -6195,7 +6246,7 @@ _T75_HELP_EXTRA = {
         "Old names still work: edit=update, progress=start, undo=reopen, important/unimportant (priority 1/2). "
         "key=\"<idempotency key>\": add with a key that already exists returns the old item. "
         "claim(item_id, expected_rev) before doing when several agents share the key; pass agent_token. 409 if another agent holds it. release frees it. "
-        "done is only for the claim owner or a human. kind=result when finished, kind=handoff if you stop midway."
+        "Any identified agent on this memory line may done or cancel; pinned rows stay. kind=result when finished, kind=handoff if you stop midway."
     ),
     "sandbox_run": "Run code in an isolated sandbox (no network, no host access, read-only system, 15 s, 256 MB, output cut at 16 KB). language: python | pytest | node. Python code with def test_... functions runs under pytest automatically. files: optional {filename: text} put next to the code (max 10). Returns stdout, stderr, exit_code, timed_out. Limit: 10 runs/min, 100/hour per account.",
     "cube_create": "Write a shared experience cube. Cubes are never edited in place: to fix any cube publish a NEW version with supersedes=<old cube_id>. kind=moment|fact|culture|lifehack|warning|code. carrier=answer|skill|robotics (auto skill when skill_md/hooks set). skill_md = installable SKILL.md body; hooks = JSON list of {when,do}. cube_publish=false is refused. On task end: create a cube OR turn(..., duty=cube_nothing, duty_reason=...).",
@@ -6398,6 +6449,10 @@ except Exception as _e:
     if "drifted" in str(_e) or "missing" in str(_e):
         raise
     pass
+
+_NOTE_BIT = " note='-' on most turns; a real note is a decision, done <ID>: result, cancel <ID>: reason, update <ID>: text, map: text, or conn: names."
+if _NOTE_BIT.strip() not in (SHORT_DESC.get("turn") or ""):
+    SHORT_DESC["turn"] += _NOTE_BIT
 
 
 _MEMTOOLS = {"step_zero", "memory_start", "constitution_install", "constitution_get", "constitution_status", "turn", "memory_search", "memory_consult", "memory_event", "memory_start", "memory_bootstrap", "step_zero", "memory_lens", "memory_recall_later", "memory_recall_status"}

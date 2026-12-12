@@ -643,7 +643,102 @@ def _apply_seal_gaps(res, user, agent_token, source, draft, answer, recap, msg_r
     return res
 
 
-def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit=""):
+def _lookup_ro(token):
+    """Read the key row. Does not migrate the account and does not write the master db."""
+    if not token:
+        return None
+    try:
+        import sqlite3
+        from app.api_keys import MASTER_DB, hash_key
+        conn = sqlite3.connect("file:%s?mode=ro" % MASTER_DB, uri=True, timeout=5)
+        try:
+            row = conn.execute(
+                "SELECT rowid, user_id, chain_id, name FROM user_api_keys WHERE api_key IN (?, ?) AND is_active=1 LIMIT 1",
+                (token, hash_key(token)),
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    if not row:
+        return None
+    return {"key_id": "k%d" % row[0], "user_id": row[1] or "", "chain_id": row[2] or "", "key_name": row[3] or "agent"}
+
+
+def _board_who(key, agent_token, session_id):
+    """Actor for a mutating note. Lookup failure leaves has_agents false."""
+    out = {"uid": "", "implicit": not bool(str(agent_token or "").strip()), "has_agents": False, "actor": "", "chain": "", "key_id": "", "role": ""}
+    info = _lookup_ro(key)
+    if not info:
+        return out
+    out["uid"] = info.get("user_id") or ""
+    out["chain"] = info.get("chain_id") or ""
+    out["key_id"] = info.get("key_id") or ""
+    try:
+        from app.room.bridge import gate, open_account
+        conn = open_account(info)
+        try:
+            who = gate(info, conn, agent_token or "", session_id or "rest", "", soft=True)
+        finally:
+            conn.close()
+        if isinstance(who, dict):
+            out["implicit"] = out["implicit"] or bool(who.get("implicit"))
+            out["has_agents"] = bool(who.get("multi") or who.get("soft_identify"))
+            out["role"] = who.get("role") or ""
+            if not out["implicit"]:
+                out["actor"] = who.get("actor_id") or ""
+    except Exception as exc:
+        print("[board] who skipped: %s" % type(exc).__name__, flush=True)
+    return out
+
+
+def _board_gate(key, user, note, saving, source, agent_token, session_id, user_message, search_as):
+    try:
+        from app import board as _bd
+        if _bd.parse_note(_bd.coerce_note(note, source)).get("op") == "noop":
+            return None
+        who = _board_who(key, agent_token, session_id)
+        uid = who["uid"] or user or ""
+        if not uid:
+            return None
+        return _bd.gate_note(
+            uid, note, saving=saving, source=source, implicit=who["implicit"], has_agents=who["has_agents"],
+            actor_id=who["actor"], user_message=user_message, search_as=search_as, session_id=session_id or "rest",
+        )
+    except Exception as exc:
+        print("[board] gate skipped: %s" % type(exc).__name__, flush=True)
+        return None
+
+
+def _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer):
+    if not isinstance(res, dict) or res.get("board_note_blocked"):
+        return res
+    try:
+        from app import board as _bd
+        info = _lookup_ro(key)
+        uid = (info or {}).get("user_id") or ""
+        if not uid or not _bd.shelf_exists(uid):
+            return res
+        mutating = _bd.parse_note(_bd.coerce_note(note, source)).get("op") != "noop"
+        who = _board_who(key, agent_token, session_id) if mutating else {
+            "actor": "", "implicit": not bool(str(agent_token or "").strip()), "has_agents": False,
+            "chain": (info or {}).get("chain_id") or "", "key_id": (info or {}).get("key_id") or "", "role": "",
+        }
+        return _bd.paint_turn(
+            res, uid, note=note or "-", user_message=user_message or "", search_as=search_as,
+            session_id=session_id or "rest", msg_ref=msg_ref or "", actor_id=who.get("actor") or "",
+            implicit=who.get("implicit", False), has_agents=who.get("has_agents", False),
+            chain_id=who.get("chain") or "", key_id=who.get("key_id") or "",
+            author_kind="human" if who.get("role") == "human" else "agent", source=source or "",
+            compressed=bool(compressed), context_state=context_state or "",
+            event_id=res.get("event_id") or "", draft=draft or "", answer=answer or "",
+        )
+    except Exception as exc:
+        print("[board] paint skipped: %s" % type(exc).__name__, flush=True)
+        return res
+
+
+def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-"):
     """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn).
     l2_edit / l1_summary is the agent's own text (the server stitches >>> marks). duty_ack closes a non-summary debt. unsealed_ack=all covers the open gap. urgent_context=1 returns full context once per 10 turns."""
     tok = None
@@ -671,7 +766,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
     except Exception:
         tok = None
     try:
-        return _turn_main(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, msg_ref, recap, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations)
+        return _turn_main(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, msg_ref, recap, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, note=note)
     finally:
         try:
             from app.duty_now import reset_request as _reset_duty
@@ -680,7 +775,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
             pass
 
 
-def _turn_main(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations=""):
+def _turn_main(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", note="-"):
     """Body of turn(). Close fields arrive through the duty_now request context."""
     _TOPIC_Q.set("")
     try:
@@ -725,7 +820,11 @@ def _turn_main(key, user_message, draft="", query="", session_id="rest", duty=""
                     _tc_plan.attach_gloss(res, _tc_plan.current_plan(), agent_token)
                 except Exception:
                     pass
+            was_blocked = isinstance(res, dict) and bool(res.get("board_note_blocked"))
             res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when)
+            if was_blocked and isinstance(res, dict):
+                res["board_note_blocked"] = True
+            res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer)
             return res
         finally:
             try:
@@ -737,7 +836,7 @@ def _turn_main(key, user_message, draft="", query="", session_id="rest", duty=""
     if isinstance(recap, str) and not recap.strip():
         recap = None
     if not msg_ref and not recap:
-        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations))
+        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note))
     from app import turn_watch_rest as _tw
     user = ""
     try:
@@ -747,7 +846,7 @@ def _turn_main(key, user_message, draft="", query="", session_id="rest", duty=""
     except Exception:
         user = ""
     if not user:   # no/invalid key: the inner call answers 401
-        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations))
+        return _out(_turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note))
     k = _tw.scope(user, agent_token or "")
     rc = {}
     if recap:
@@ -765,7 +864,7 @@ def _turn_main(key, user_message, draft="", query="", session_id="rest", duty=""
     except Exception:
         _recap_tok = None
     try:
-        res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations)
+        res = _turn_inner(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, const_ack=const_ack, ack=ack, context_reset=context_reset, msg_ref=msg_ref, used_ids=used_ids, reminder_status=reminder_status, associations=associations, note=note)
         if not isinstance(res, dict):
             return res
         try:
@@ -805,7 +904,7 @@ def _turn_main(key, user_message, draft="", query="", session_id="rest", duty=""
                 pass
 
 
-def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations=""):
+def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations="", note="-"):
     if answer and not draft:
         draft = answer
     if not key:
@@ -814,6 +913,9 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     if isinstance(st, dict) and st.get("status") == 401:
         return {"ok": False, "status": 401, "error": "invalid API key"}
     user = (st.get("installed_by") if isinstance(st, dict) else "") or hashlib.sha256(key.encode()).hexdigest()[:16]
+    _blocked = _board_gate(key, user, note, bool((draft or "").strip()), source, agent_token, session_id, user_message, search_as)
+    if _blocked:
+        return _blocked
     try:
         from app.duty_now import default_l2_review as _def_rev, prepare_summaries as _prep_sum, request as _duty_req, store_stitched as _store_sum
         _bag = _duty_req() or {}
@@ -1088,21 +1190,8 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             _sg.record_issued(user, seal_n, seal.split("·")[1][:4], clean, eid, via="rest")
         except Exception:
             pass
-        try:
-            _req(key, "POST", "/agent/second-look", {"draft": final, "event_id": "", "span": 0, "searched": True, "hit_ids": []})
-        except Exception:
-            pass
     c.close()
-    _slq, _sls = [], {}
-    if ok:
-        try:
-            from app import second_look_q as _SLQ
-            _slq = _SLQ.questions(clean, user_message, facts)
-            _slq = _SLQ.dedupe(COMPACT_DB, user, _slq, second_look)
-            _sls = _SLQ.record(COMPACT_DB, user, len(_slq), second_look, revised=bool(same))
-        except Exception:
-            _slq = []
-    _slh = {"second_look_questions": [q["ask"] for q in _slq], "second_look_answer_with": "next turn: second_look=\"kept|changed: <what>\""} if _slq else {}
+    _slq, _sls, _slh = [], {}, {}
     # Extension/web clients (source=guard2_ext:*) cannot write L1/L2: don't hand them summary duties;
     # the server-side LLM fallback (memory_v2_llm) summarises those turns instead.
     ext = str(source or "").startswith(("guard2_ext", "ext", "hook"))

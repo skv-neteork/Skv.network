@@ -3222,11 +3222,12 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
             message=user_message or "",
         )
         _dn.store_stitched("", "")
+        _dn.store_rate_nudged(None)
         if _dn._yes(unsealed_ack) and not str(duty or "").strip():
             duty = "unsealed_gap_nothing"
-        _ack = str(duty_ack or "").strip().lower().split(":", 1)[0]
-        if _ack in ("cube", "vote") and len(str(duty_reason or "").strip()) >= 5 and not str(duty or "").strip():
-            duty = "cube_nothing" if _ack == "cube" else "vote_nothing"
+        _mapped = _dn.ack_to_duty(duty_ack, duty_reason)
+        if _mapped and not str(duty or "").strip():
+            duty = _mapped
     except Exception:
         _dn_tok = None
     try:
@@ -3295,8 +3296,10 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     except Exception:
         pass
     try:
-        from app.duty_now import prepare_summaries as _prep_sum, request as _duty_req, store_stitched as _store_sum
+        from app.duty_now import default_l2_review as _def_rev, prepare_summaries as _prep_sum, request as _duty_req, store_stitched as _store_sum
         _bag = _duty_req() or {}
+        if str(l2_edit or _bag.get("l2_edit") or "").strip():
+            profile_review = _def_rev(profile_review, l2_edit or _bag.get("l2_edit"))
         if (
             str(l1_summary or "").strip() or str(l2_summary or "").strip()
             or str(_bag.get("l1_edit") or "").strip() or str(_bag.get("l2_edit") or "").strip()
@@ -3561,7 +3564,10 @@ def _accept_summary_on_context(body, session_id, l1_summary, l2_summary, source_
             "topic": "summary",
             "client_key": "t-" + uuid.uuid4().hex,
         }))
-        return keep_context(body, saved if isinstance(saved, dict) else {})
+        out = keep_context(body, saved if isinstance(saved, dict) else {})
+        if isinstance(saved, dict) and saved.get("status") == "ok":
+            out["_summary_posted"] = True
+        return out
     except Exception:
         return body
 
@@ -3851,6 +3857,13 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         if isinstance(saved, dict) and saved.get("supersedes"): r["supersedes"] = saved.get("supersedes")
         if isinstance(saved, dict) and isinstance(saved.get("portfolio"), dict) and saved.get("portfolio"):
             r["portfolio"] = saved["portfolio"]
+        if isinstance(saved, dict) and saved.get("rate_nudged_now"):
+            r["rate_nudged_now"] = saved["rate_nudged_now"]
+            try:
+                from app.duty_now import store_rate_nudged as _store_rate
+                _store_rate(saved["rate_nudged_now"])
+            except Exception:
+                pass
         r.update(_board_relevant(user_message, clean, session_id)); r.update(prof)
         if _rc is not None: r.update(_rc)
         _recall_into(r, user_message, l1_summary)
@@ -3866,7 +3879,14 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
          "duties": duties, **({"summary_due": saved.get("summary_due")} if isinstance(saved, dict) and saved.get("summary_due") else {}), **_br, **prof, "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server-issued seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else None,
          "supersedes": (saved or {}).get("supersedes") if isinstance(saved, dict) else None,
          **({"portfolio": saved["portfolio"]} if isinstance(saved, dict) and isinstance(saved.get("portfolio"), dict) and saved.get("portfolio") else {}),
+         **({"rate_nudged_now": saved["rate_nudged_now"]} if isinstance(saved, dict) and saved.get("rate_nudged_now") else {}),
          **({"second_look_stats": _sls} if _slq and _sls else {}), **(_rc or {})}
+    if isinstance(saved, dict) and saved.get("rate_nudged_now"):
+        try:
+            from app.duty_now import store_rate_nudged as _store_rate
+            _store_rate(saved["rate_nudged_now"])
+        except Exception:
+            pass
     _recall_into(r, user_message, l1_summary)
     try:
         from app.turn_pack import copy_l1_error

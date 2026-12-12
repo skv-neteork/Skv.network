@@ -6,6 +6,7 @@ The agent sends one text field. The server stitches any missing marks.
 """
 import contextvars
 import json
+import os
 import re
 import sqlite3
 
@@ -13,7 +14,9 @@ GATE_AT = 4
 URGENT_EVERY = 10
 _REQ = contextvars.ContextVar("skv_duty_now_req", default=None)
 _STITCHED = contextvars.ContextVar("skv_duty_stitched", default=None)
+_RATE_NUDGED = contextvars.ContextVar("skv_duty_rate_nudged", default=None)
 _CUBE_ID = re.compile(r"cube_[0-9a-fA-F]{8,}")
+_HARVEST_ACKS = ("cube_harvest", "skills_harvest", "skills_none", "skills_skip")
 
 _DROP = ("duties", "profile_duties", "profile_check", "summary_build", "summary_due")
 _PRIORITY = {
@@ -57,6 +60,58 @@ def take_stitched():
     return got
 
 
+def store_rate_nudged(cubes):
+    _RATE_NUDGED.set(list(cubes) if cubes is not None else None)
+
+
+def take_rate_nudged():
+    got = _RATE_NUDGED.get()
+    _RATE_NUDGED.set(None)
+    return got
+
+
+def ack_to_duty(duty_ack, duty_reason=""):
+    """Translate duty_ack + duty_reason into a /remember duty string when valid."""
+    raw = str(duty_ack or "").strip().lower()
+    if not raw or len(str(duty_reason or "").strip()) < 5:
+        return ""
+    head, _, tail = raw.partition(":")
+    head, tail = head.strip(), tail.strip()
+    if head in _HARVEST_ACKS:
+        return head
+    if head == "cube" and tail in _HARVEST_ACKS:
+        return tail
+    if head == "cube":
+        return "cube_nothing"
+    if head == "vote":
+        return "vote_nothing"
+    return ""
+
+
+def default_l2_review(profile_review, l2_edit):
+    """Single-field l2_edit uses a default no_changes review when none was sent."""
+    if profile_review not in (None, "", [], {}) or not str(l2_edit or "").strip():
+        return profile_review
+    return {"no_changes": True, "reason": "l2_edit close without open profile candidates"}
+
+
+def validate_remember_summaries(l1_summary, l2_map):
+    """Reject undersized L1 (<40) or L2 (<20) before /remember writes or moves watermarks."""
+    l1_text = str(l1_summary or "").strip()
+    l2_text = str(l2_map or "").strip()
+    l1_error = None
+    l2_error = None
+    if l1_text and len(l1_text) < 40:
+        from app.duty_close import L1_FORM
+        l1_error = "l1 text is shorter than 40 characters. Accepted form: " + L1_FORM
+        l1_text = ""
+    if l2_text and len(l2_text) < 20:
+        from app.duty_close import L2_FORM
+        l2_error = "l2 text is shorter than 20 characters. Accepted form: " + L2_FORM
+        l2_text = ""
+    return l1_text, l2_text, l1_error, l2_error
+
+
 def stitch_marks(text, marks):
     """Append every verbatim mark the agent's text does not already contain."""
     body = str(text or "").rstrip()
@@ -72,7 +127,7 @@ def stitch_marks(text, marks):
     return body + "\n" + "\n".join(extra)
 
 
-def marks_for(user, source_ids):
+def marks_for(user, source_ids, events_db=""):
     try:
         from app.turn_pack import _raw_mark_text
         from app.t89_rules import critical_marks
@@ -80,9 +135,75 @@ def marks_for(user, source_ids):
             raw_ids = list(source_ids)
         else:
             raw_ids = [x for x in str(source_ids or "").replace(",", " ").split() if x]
-        return critical_marks(_raw_mark_text(user, raw_ids))
+        return critical_marks(_raw_mark_text(user, raw_ids, events_db=events_db))
     except Exception:
         return []
+
+
+def uncovered_window(user, level=1, events_db=""):
+    """(event_ids, marks) for the uncovered L1 or L2 window from the account db."""
+    path = str(events_db or "").strip()
+    if not path and user:
+        try:
+            from app.memory_v2 import db_path
+            cand = db_path(user)
+            if cand and os.path.isfile(cand):
+                path = cand
+        except Exception:
+            path = ""
+    if not path or not os.path.isfile(path):
+        return [], []
+    try:
+        from app.t89_rules import critical_marks
+        from app.turn_pack import mark_lines_from_raw
+        c = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=3)
+        try:
+            if int(level or 1) == 2:
+                try:
+                    row = c.execute("SELECT MAX(to_rowid) FROM summary_l2_blocks WHERE source IN ('agent')").fetchone()
+                    after = int((row[0] if row else 0) or 0)
+                except sqlite3.Error:
+                    after = 0
+                l1_texts = []
+                try:
+                    l1_texts = [
+                        r[0] for r in c.execute(
+                            "SELECT summary_text FROM summary_l1 WHERE COALESCE(to_rowid, 0) > ? ORDER BY rowid LIMIT 40",
+                            (after,),
+                        ).fetchall() if r and r[0]
+                    ]
+                except sqlite3.Error:
+                    l1_texts = []
+                cap = 80
+            else:
+                try:
+                    row = c.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()
+                    after = int((row[0] if row else 0) or 0)
+                except sqlite3.Error:
+                    after = 0
+                l1_texts = []
+                cap = 40
+            ids, raw_parts = [], list(l1_texts)
+            try:
+                rows = c.execute(
+                    "SELECT event_id, raw_dialogue FROM event_metadata WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                    (after, cap),
+                ).fetchall()
+                for eid, raw in rows:
+                    sid = str(eid or "").split("::")[-1].strip()
+                    if sid:
+                        ids.append(sid)
+                    if raw:
+                        mline = mark_lines_from_raw(raw)
+                        if mline:
+                            raw_parts.append(mline)
+            except sqlite3.Error:
+                pass
+            return list(dict.fromkeys(ids)), critical_marks("\n".join(raw_parts))
+        finally:
+            c.close()
+    except Exception:
+        return [], []
 
 
 def _ids_present(source_ids):
@@ -91,7 +212,7 @@ def _ids_present(source_ids):
     return bool(str(source_ids or "").strip())
 
 
-def prepare_summaries(user, l1, l2, source_ids, session="", db=""):
+def prepare_summaries(user, l1, l2, source_ids, session="", db="", events_db=""):
     """The agent's text, with every known >>> mark stitched in. No server draft."""
     req = request()
     edit1 = str(req.get("l1_edit") or "").strip()
@@ -100,22 +221,41 @@ def prepare_summaries(user, l1, l2, source_ids, session="", db=""):
     body2 = edit2 or str(l2 or "").strip()
     if not body1 and not body2:
         return "", ""
-    if not _ids_present(source_ids):
-        try:
-            import os
-            from app.turn_pack import _DEFAULT_DB, _l1_freeze_load
-            path = db or os.environ.get("SKV_TURN_PACK_DB") or ""
-            if not path and os.path.isdir(os.path.dirname(_DEFAULT_DB)):
-                path = _DEFAULT_DB
-            frozen = _l1_freeze_load(path, user, session or "s")
-            if frozen:
-                source_ids = frozen
-        except Exception:
-            pass
-    marks = marks_for(user, source_ids)
+    if _ids_present(source_ids):
+        marks = marks_for(user, source_ids, events_db) if events_db else marks_for(user, source_ids)
+        out1 = stitch_marks(body1, marks) if body1 else ""
+        out2 = stitch_marks(body2, marks) if body2 else ""
+        return out1, out2
+    frozen = []
+    try:
+        from app.turn_pack import _DEFAULT_DB, _l1_freeze_load
+        path = db or os.environ.get("SKV_TURN_PACK_DB") or ""
+        if not path and os.path.isdir(os.path.dirname(_DEFAULT_DB)):
+            path = _DEFAULT_DB
+        frozen = _l1_freeze_load(path, user, session or "s") or []
+    except Exception:
+        frozen = []
+    marks1, marks2 = [], []
+    if body1:
+        if frozen:
+            marks1 = marks_for(user, frozen, events_db) if events_db else marks_for(user, frozen)
+        if not marks1:
+            w1_ids, w1_marks = uncovered_window(user, 1, events_db=events_db)
+            marks1 = w1_marks or ((marks_for(user, w1_ids, events_db) if events_db else marks_for(user, w1_ids)) if w1_ids else [])
+    if body2:
+        if frozen:
+            marks2 = list(marks_for(user, frozen, events_db) if events_db else marks_for(user, frozen))
+        w2_ids, w2_marks = uncovered_window(user, 2, events_db=events_db)
+        for mk in w2_marks:
+            if mk not in marks2:
+                marks2.append(mk)
+        if not w2_marks and w2_ids:
+            for mk in (marks_for(user, w2_ids, events_db) if events_db else marks_for(user, w2_ids)):
+                if mk not in marks2:
+                    marks2.append(mk)
     # Stitch only into text the agent actually sent. An empty side stays empty.
-    out1 = stitch_marks(body1, marks) if body1 else ""
-    out2 = stitch_marks(body2, marks) if body2 else ""
+    out1 = stitch_marks(body1, marks1) if body1 else ""
+    out2 = stitch_marks(body2, marks2) if body2 else ""
     return out1, out2
 
 
@@ -172,7 +312,7 @@ def _kind_of(duty):
         return "l2"
     if did in ("l1", "l1_overdue", "summary_due") or "l1" in blob or "summary_due" in blob:
         return "l1"
-    if "vote" in blob:
+    if "vote" in blob or "• rate:" in blob or blob.lstrip().startswith("rate:"):
         return "vote"
     if "cube" in blob:
         return "cube"
@@ -216,16 +356,17 @@ def collect(resp, state):
     due = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
     built = resp.get("summary_build") if isinstance(resp.get("summary_build"), dict) else {}
     marks = list(built.get("marks") or [])
+    ideas = list(built.get("key_ideas") or [])
     ids = _ids_of(due.get("l1_source_event_ids") or built.get("source_event_ids") or "")
     if due.get("l1") or due.get("l1_pending"):
         items.append({
-            "kind": "l1", "id": "l1", "marks": marks, "source_event_ids": ids,
+            "kind": "l1", "id": "l1", "marks": marks, "key_ideas": ideas, "source_event_ids": ids,
             "how": _how(1),
             "do": "turn(l1_summary=\"<your stages>\") — the server stitches every >>> mark",
         })
     if due.get("l2") or (built.get("level") == 2 and not built.get("ok")):
         items.append({
-            "kind": "l2", "id": "l2", "marks": marks, "source_event_ids": ids,
+            "kind": "l2", "id": "l2", "marks": marks, "key_ideas": ideas, "source_event_ids": ids,
             "how": _how(2),
             "do": "turn(l2_edit=\"<your text>\") — the server stitches every >>> mark",
         })
@@ -253,7 +394,7 @@ def collect(resp, state):
             continue
         item = {"kind": kind, "id": kind}
         if isinstance(duty, dict):
-            item["id"] = duty.get("id") or kind
+            item["id"] = duty.get("id") or duty.get("duty") or kind
             if duty.get("do"):
                 item["do"] = duty["do"]
             if duty.get("n") is not None:
@@ -273,13 +414,25 @@ def collect(resp, state):
         items.append(item)
     rejected = state.get("rejected")
     if isinstance(rejected, dict) and rejected.get("id"):
-        items.append({
-            "kind": "rejected",
-            "id": rejected.get("id"),
-            "do": "fix the missing fields and send the same close again",
-            "missing": rejected.get("missing") or [],
-            "how": ["The last close was REJECTED. The missing list is exact."],
-        })
+        rkind = str(rejected.get("kind") or rejected.get("id") or "")
+        open_match = next(
+            (it for it in items if it.get("kind") == rkind or str(it.get("id")) == str(rejected.get("id"))),
+            None,
+        )
+        if open_match is not None:
+            items.append({
+                "kind": "rejected",
+                "id": rejected.get("id"),
+                "do": open_match.get("do") or "fix the missing fields and send the same close again",
+                "marks": open_match.get("marks") or [],
+                "key_ideas": open_match.get("key_ideas") or [],
+                "source_event_ids": open_match.get("source_event_ids") or [],
+                "row_ids": open_match.get("row_ids") or [],
+                "missing": rejected.get("missing") or [],
+                "how": ["The last close was REJECTED. The missing list is exact."],
+            })
+        else:
+            state["rejected"] = None
     gate_kind = str(state.get("gate_kind") or "")
     if gate_kind:
         for item in items:
@@ -316,6 +469,8 @@ def _render(item, state, queued, author=""):
             "marks": list(item.get("marks") or []),
             "source_event_ids": list(item.get("source_event_ids") or []),
         }
+        if item.get("key_ideas"):
+            draft["key_ideas"] = list(item.get("key_ideas") or [])
     elif kind == "cube":
         cube_id = author_cube(author or item.get("author_cube") or "")
         draft = {"author_cube": cube_id, "how": item.get("how") or ["Follow the author cube, then cube_create."]}
@@ -347,14 +502,26 @@ def _render(item, state, queued, author=""):
     return out
 
 
+def _err_text(val, fallback):
+    if isinstance(val, dict):
+        return str(val.get("error") or fallback)[:300]
+    return str(val or fallback)[:300]
+
+
 def _close_result(resp, ctx):
     """What this call tried to close, if it tried. None when the call only read."""
     req = request()
     ctx = ctx or {}
+    mode = str(resp.get("mode") or "")
+    summary_posted = bool(ctx.get("_summary_posted") or resp.get("_summary_posted"))
+    is_context = mode in ("context", "event") or (mode == "recap" and not summary_posted)
+    not_saved = (resp.get("saved") is False) or (str(resp.get("verdict") or "") == "revise")
     profile_sent = bool(req.get("profile_sent") or ctx.get("profile_sent"))
     if profile_sent:
+        if is_context:
+            return None
         applied = resp.get("profile_applied") if isinstance(resp.get("profile_applied"), list) else []
-        if applied:
+        if applied and not not_saved:
             noop = all(isinstance(a, dict) and a.get("result") == "ACCEPTED_NOOP" for a in applied)
             return {
                 "status": "ACCEPTED_NOOP" if noop else "ACCEPTED",
@@ -373,6 +540,8 @@ def _close_result(resp, ctx):
             if not missing:
                 missing = [{"field": "profile", "hint": str(errors[0])[:300] if errors else "profile op was not written"}]
             return {"status": "REJECTED", "id": "profile", "kind": "profile", "missing": missing}
+        if not_saved:
+            return None
     edit2 = str(req.get("l2_edit") or ctx.get("l2_edit") or "").strip()
     edit1 = str(req.get("l1_edit") or ctx.get("l1_edit") or "").strip()
     sum2 = str(req.get("l2_summary") or ctx.get("l2_summary") or "").strip()
@@ -391,20 +560,43 @@ def _close_result(resp, ctx):
     edit1 = edit1 or sum1
     built = resp.get("summary_build") if isinstance(resp.get("summary_build"), dict) else None
     if edit2 or (edit1 and not edit2):
+        if is_context and not summary_posted:
+            return None
         level = "l2" if edit2 else "l1"
+        if level == "l1" and resp.get("l1_error"):
+            return {
+                "status": "REJECTED", "id": "l1", "kind": "l1",
+                "missing": [{"field": "l1_summary", "hint": _err_text(resp.get("l1_error"), "l1_summary rejected")}],
+            }
+        if level == "l2" and resp.get("l2_error"):
+            field = "profile_review" if "profile_review" in _err_text(resp.get("l2_error"), "") else "l2_summary"
+            return {
+                "status": "REJECTED", "id": "l2", "kind": "l2",
+                "missing": [{"field": field, "hint": _err_text(resp.get("l2_error"), "l2_summary rejected")}],
+            }
+        if level == "l2" and resp.get("profile_errors"):
+            perr = resp.get("profile_errors")
+            hint = str(perr[0])[:300] if isinstance(perr, list) and perr else str(perr)[:300]
+            return {
+                "status": "REJECTED", "id": "l2", "kind": "l2",
+                "missing": [{"field": "profile_review", "hint": hint}],
+            }
         if built and not built.get("ok"):
             missing = [{"field": "summary", "exact": str(x)} for x in (built.get("missing") or [])]
             return {"status": "REJECTED", "id": level, "kind": level, "missing": missing}
         text = edit2 or edit1
-        if built and built.get("ok"):
-            return {"status": "ACCEPTED", "id": level, "kind": level}
-        if len(text) >= 20:
-            return {"status": "ACCEPTED", "id": level, "kind": level}
-        return {
-            "status": "REJECTED", "id": level, "kind": level,
-            "missing": [{"field": "text", "hint": "send at least 20 characters of your own summary"}],
-        }
+        min_len = 40 if level == "l1" else 20
+        if not (built and built.get("ok")) and len(text) < min_len:
+            return {
+                "status": "REJECTED", "id": level, "kind": level,
+                "missing": [{"field": "text", "hint": "send at least %d characters of your own summary" % min_len}],
+            }
+        if not_saved:
+            return None
+        return {"status": "ACCEPTED", "id": level, "kind": level}
     if _yes(req.get("unsealed_ack") or ctx.get("unsealed_ack")):
+        if not_saved or is_context:
+            return None
         return {"status": "ACCEPTED", "id": "unsealed", "kind": "unsealed"}
     ack = str(req.get("duty_ack") or ctx.get("duty_ack") or "").strip()
     if ack:
@@ -420,14 +612,21 @@ def _close_result(resp, ctx):
                 "missing": [{"field": "profile", "hint": "send profile=[{op,id,reason}]. duty_ack does not change a row"}],
             }
         if kind in ("unsealed", "missed_turns", "unsealed_gap", "all"):
+            if not_saved or is_context:
+                return None
             return {"status": "ACCEPTED", "id": "unsealed", "kind": "unsealed"}
         reason = str(ctx.get("duty_reason") or req.get("duty_reason") or "")
-        if kind in ("cube", "vote") and len(reason.strip()) < 5:
+        norm_kind = "cube" if kind in _HARVEST_ACKS else kind
+        if norm_kind in ("cube", "vote") and len(reason.strip()) < 5:
             return {
-                "status": "REJECTED", "id": kind, "kind": kind,
+                "status": "REJECTED",
+                "id": ack if kind in _HARVEST_ACKS else norm_kind,
+                "kind": norm_kind,
                 "missing": [{"field": "duty_reason", "hint": "duty_ack for this debt needs duty_reason of at least 5 characters"}],
             }
-        return {"status": "ACCEPTED", "id": ack, "kind": kind if kind in _PRIORITY else "other"}
+        if not_saved or is_context:
+            return None
+        return {"status": "ACCEPTED", "id": ack, "kind": norm_kind if norm_kind in _PRIORITY else "other"}
     return None
 
 
@@ -522,6 +721,11 @@ def apply(resp, ctx=None):
     if resp.get("status") == 401:
         return resp
     ctx = dict(ctx or {})
+    summary_posted = bool(resp.pop("_summary_posted", False) or ctx.get("_summary_posted"))
+    ctx["_summary_posted"] = summary_posted
+    rate_just = resp.pop("rate_nudged_now", None)
+    if rate_just is None:
+        rate_just = take_rate_nudged()
     req = request()
     for name in ("l2_edit", "l1_edit", "l1_summary", "l2_summary", "l1_ok", "l2_ok", "l1_action", "l2_action", "duty_ack", "unsealed_ack", "urgent_context", "profile_sent", "duty_reason"):
         if name not in ctx and name in req:
@@ -533,7 +737,12 @@ def apply(resp, ctx=None):
         state = {"miss": {}, "turn": 0, "urgent_turn": 0}
         replaced = True
     state.setdefault("miss", {})
-    state["turn"] = int(state.get("turn") or 0) + 1
+    is_context = str(resp.get("mode") or "") in ("context", "recap", "event")
+    not_saved = (resp.get("saved") is False) or (str(resp.get("verdict") or "") == "revise")
+    if not is_context and not not_saved:
+        state["turn"] = int(state.get("turn") or 0) + 1
+    else:
+        state["turn"] = int(state.get("turn") or 0)
     result = _close_result(resp, ctx)
     accepted = bool(result) and str(result.get("status") or "").startswith("ACCEPTED")
     if result:
@@ -543,8 +752,20 @@ def apply(resp, ctx=None):
             state["miss"][kind] = 0
             state["rejected"] = None
             state["gate_kind"] = ""
+            if kind in ("l1", "l2"):
+                try:
+                    from app import duty_close as _dc
+                    nag_db = os.environ.get("SKV_TURN_PACK_DB") or ctx.get("pack_db") or ctx.get("state_db") or ""
+                    if nag_db:
+                        nag_row = _dc._load(nag_db, ctx.get("user") or "", ctx.get("session") or "", kind)
+                        if nag_row.get("ignored") or nag_row.get("auto"):
+                            nag_row["ignored"] = 0
+                            nag_row["auto"] = 0
+                            _dc._save(nag_db, ctx.get("user") or "", ctx.get("session") or "", kind, nag_row)
+                except Exception:
+                    pass
         else:
-            state["rejected"] = {"id": result.get("id") or kind, "missing": result.get("missing") or []}
+            state["rejected"] = {"id": result.get("id") or kind, "kind": kind, "missing": result.get("missing") or []}
     items = collect(resp, state)
     if accepted:
         kind = result.get("kind")
@@ -554,20 +775,29 @@ def apply(resp, ctx=None):
     bypass = _directive(message)
     urgent = _yes(ctx.get("urgent_context"))
     if urgent and not bypass:
+        cur_turn = int(state.get("turn") or 0) + (1 if is_context else 0)
         last = int(state.get("urgent_turn") or 0)
-        if last == 0 or state["turn"] - last >= URGENT_EVERY:
+        if state.get("urgent_open") and not is_context:
             bypass = True
-            state["urgent_turn"] = state["turn"]
+            state.pop("urgent_open", None)
+            resp["urgent_context"] = "used"
+        elif last == 0 or cur_turn - last >= URGENT_EVERY:
+            bypass = True
+            state["urgent_turn"] = cur_turn
+            if is_context:
+                state["urgent_open"] = True
             resp["urgent_context"] = "used"
         else:
             resp["urgent_context"] = "spent"
+    elif not is_context and state.get("urgent_open"):
+        state.pop("urgent_open", None)
     rejected_now = bool(result and result.get("status") == "REJECTED")
     closed_chosen = bool(
         accepted and chosen and (
             chosen.get("kind") == result.get("kind") or str(chosen.get("id")) == str(result.get("id"))
         )
     )
-    if chosen and not rejected_now and not closed_chosen:
+    if chosen and not is_context and not not_saved and not rejected_now and not closed_chosen:
         kind = chosen.get("kind") or "other"
         state["miss"][kind] = int(state["miss"].get(kind) or 0) + 1
         if int(state["miss"][kind]) >= GATE_AT:
@@ -596,7 +826,12 @@ def apply(resp, ctx=None):
                 resp["next_step"] = "%s accepted." % kind.upper()
     try:
         from app.cubes_v2 import finish_rate_hint
-        finish_rate_hint(ctx.get("user") or "", bool(chosen and chosen.get("kind") == "vote"))
+        finish_rate_hint(
+            ctx.get("user") or "",
+            bool(chosen and chosen.get("kind") == "vote"),
+            cubes=rate_just,
+            db=ctx.get("shared_db") or "",
+        )
     except Exception:
         pass
     if not ctx.get("verbose"):

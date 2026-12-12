@@ -662,11 +662,12 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
             message=user_message or "",
         )
         _dn.store_stitched("", "")
+        _dn.store_rate_nudged(None)
         if _dn._yes(unsealed_ack) and not str(duty or "").strip():
             duty = "unsealed_gap_nothing"
-        _ack = str(duty_ack or "").strip().lower().split(":", 1)[0]
-        if _ack in ("cube", "vote") and len(str(duty_reason or "").strip()) >= 5 and not str(duty or "").strip():
-            duty = "cube_nothing" if _ack == "cube" else "vote_nothing"
+        _mapped = _dn.ack_to_duty(duty_ack, duty_reason)
+        if _mapped and not str(duty or "").strip():
+            duty = _mapped
     except Exception:
         tok = None
     try:
@@ -814,8 +815,10 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         return {"ok": False, "status": 401, "error": "invalid API key"}
     user = (st.get("installed_by") if isinstance(st, dict) else "") or hashlib.sha256(key.encode()).hexdigest()[:16]
     try:
-        from app.duty_now import prepare_summaries as _prep_sum, request as _duty_req, store_stitched as _store_sum
+        from app.duty_now import default_l2_review as _def_rev, prepare_summaries as _prep_sum, request as _duty_req, store_stitched as _store_sum
         _bag = _duty_req() or {}
+        if str(_bag.get("l2_edit") or "").strip():
+            profile_review = _def_rev(profile_review, _bag.get("l2_edit"))
         if (
             str(l1_summary or "").strip() or str(l2_summary or "").strip()
             or str(_bag.get("l1_edit") or "").strip() or str(_bag.get("l2_edit") or "").strip()
@@ -965,6 +968,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 "facts": facts, "next": "nothing saved: fix the draft, call turn again with the same user_message"}, user, user_message, facts, launch_ok=False)), user)
     pc = {}
     _pw = []
+    _l2_drop_err = ""
     if True:   # profile check (always: also yields the [PROFILE ✗] seal mark) BEFORE the seal is reserved: a rejection burns no seal
         from app import profile as _prof
         pc = _prof.precheck(user, profile, profile_review, bool(l2_summary))
@@ -977,8 +981,14 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                     if _item not in _ig:
                         _ig.append(_item)
             if any("profile_review required" in str(e) for e in pc["errors"]):
+                _l2_drop_err = next((str(e) for e in pc["errors"] if "profile_review required" in str(e)), "L2 rejected: profile_review required")
                 l2_summary = ""
                 profile_review = None
+                try:
+                    from app.duty_now import store_stitched as _store_sum
+                    _store_sum(l1_summary, "")
+                except Exception:
+                    pass
             pc = _prof.precheck(user, profile, profile_review, bool(l2_summary))
             if pc.get("errors") and not _prof.separable(pc["errors"]):
                 c.close()
@@ -987,6 +997,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                         "profile_results": list(pc.get("profile_results") or []),
                         "next": "nothing saved, no seal used: fix profile / profile_review and call turn again with the same user_message"}, user, user_message, facts, launch_ok=False)), user)
             if pc.get("errors"):
+                if l2_summary:
+                    _l2_drop_err = _l2_drop_err or "L2 rejected: profile_review required"
+                    try:
+                        from app.duty_now import store_stitched as _store_sum
+                        _store_sum(l1_summary, "")
+                    except Exception:
+                        pass
                 profile = None
                 l2_summary = ""
                 profile_review = None
@@ -1018,10 +1035,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             c.commit()
         _note_board_task(user, eid, user_message, clean, duty, task_done)
         c.close()
-        return _stamp_user(_hb(_decorate({
+        _gout = {
             "verdict": "revise", "status": "revise", "saved": bool(eid), "seal": None, "facts": [],
             "event_id": eid or None, "reason": reason, "next": reason,
-        }, user, user_message, [], launch_ok=False)), user)
+        }
+        if _l2_drop_err:
+            _gout["l2_error"] = {"error": _l2_drop_err}
+        return _stamp_user(_hb(_decorate(_gout, user, user_message, [], launch_ok=False)), user)
     seal_n = last_seal if (same and last_verdict == "pass" and last_seal) else _next_seal(key, user, same)
     # Web extension: the model only saw SKV memory if the user inserted the memory block (or the reply cites [ev:]).
     # Otherwise the seal must not claim READ: [READ ?] + a warning naming how many facts the model did not see.
@@ -1116,6 +1136,15 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             "error": None if ok else saved, **({"second_look_stats": _sls} if _slq and _sls else {})}
     if isinstance(saved, dict) and isinstance(saved.get("portfolio"), dict) and saved.get("portfolio"):
         r["portfolio"] = saved["portfolio"]
+    if isinstance(saved, dict) and saved.get("rate_nudged_now"):
+        r["rate_nudged_now"] = saved["rate_nudged_now"]
+        try:
+            from app.duty_now import store_rate_nudged as _store_rate
+            _store_rate(saved["rate_nudged_now"])
+        except Exception:
+            pass
+    if _l2_drop_err and not r.get("l2_error"):
+        r["l2_error"] = {"error": _l2_drop_err}
     if _pw:
         extra = list(r.get("profile_warnings") or []) if isinstance(r.get("profile_warnings"), list) else []
         r["profile_warnings"] = extra + [str(x) for x in _pw]

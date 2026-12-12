@@ -281,8 +281,8 @@ def on_remember(conn, uid, step, topic="", task_done=False, wrote_cube=False, du
         if len(s.get("rate_ignored") or []) >= 3:
             notes.append("missed_turns: %d RATE reminders ignored" % len(s["rate_ignored"]))
     closed = wrote_cube
-    if duty == "cube_nothing":
-        if (duty_reason or "").strip():
+    if duty in ("cube_nothing", "cube_harvest", "skills_harvest", "skills_none", "skills_skip"):
+        if (duty_reason or "").strip() or duty != "cube_nothing":
             closed = True
         else:
             notes.append("cube_nothing needs a reason (duty_reason); without one the duty stays open")
@@ -421,19 +421,37 @@ def rate_missed_duty(conn, uid):
             "do": "%d RATE reminders were ignored. Vote or send duty=vote_nothing with a reason." % n}
 
 
+SHARED_DB = "/data/skv/metadata_store/shared_master.db"
 _RATE_JUST = contextvars.ContextVar("skv_rate_just", default=())
+_RATE_DB = contextvars.ContextVar("skv_rate_db", default=None)
 
 
-def finish_rate_hint(user, shown):
-    """Keep the one-shot vote nudge only when this turn actually showed it."""
+def take_rate_just():
     just = tuple(_RATE_JUST.get() or ())
     _RATE_JUST.set(())
+    _RATE_DB.set(None)
+    return just
+
+
+def finish_rate_hint(user, shown, cubes=None, db=""):
+    """Keep the one-shot vote nudge only when this turn actually showed it."""
+    ctx_just = tuple(_RATE_JUST.get() or ())
+    ctx_db = _RATE_DB.get()
+    _RATE_JUST.set(())
+    _RATE_DB.set(None)
+    just = tuple(cubes or ()) if cubes is not None else ctx_just
     if shown or not just or not user:
         return
     try:
-        from app import shelves
-        path = os.path.join(shelves.BASE_DIR, shelves._name(user) + ".db")
-        if not os.path.isfile(path):
+        if db:
+            path = db
+        elif cubes is not None:
+            path = os.environ.get("SKV_SHARED_DB") or SHARED_DB
+        elif ctx_db is not None:
+            path = ctx_db
+        else:
+            path = os.environ.get("SKV_SHARED_DB") or SHARED_DB
+        if not path or not os.path.isfile(path):
             return
         import sqlite3
         conn = sqlite3.connect(path, timeout=5)
@@ -466,10 +484,16 @@ def duty_hints(conn, uid):
     fresh = [c for c in s["rate_pending"] if c not in (s.get("rate_nudged") or [])]
     if fresh:
         s["rate_nudged"] = list(s.get("rate_nudged") or []) + fresh
-        _RATE_JUST.set(tuple(fresh[:2]))
+        _RATE_JUST.set(tuple(fresh))
+        try:
+            row = conn.execute("PRAGMA database_list").fetchone()
+            _RATE_DB.set((row[2] if row and len(row) > 2 else "") or "")
+        except Exception:
+            _RATE_DB.set("")
         h.append("• RATE: new cubes " + ", ".join(fresh[:2]) + " were opened/used by you. Vote +1/-1 or duty=vote_nothing with a reason.")
     else:
         _RATE_JUST.set(())
+        _RATE_DB.set(None)
     if held or own or fresh:
         _save_state(conn, uid, s)
     return h

@@ -1982,9 +1982,12 @@ def seal_first(obj):
 
 
 def copy_l1_error(resp, saved):
-    """A rejected L1 stays visible on the turn reply."""
-    if isinstance(resp, dict) and isinstance(saved, dict) and saved.get("l1_error"):
-        resp["l1_error"] = saved["l1_error"]
+    """A rejected L1 or L2 stays visible on the turn reply."""
+    if isinstance(resp, dict) and isinstance(saved, dict):
+        if saved.get("l1_error"):
+            resp["l1_error"] = saved["l1_error"]
+        if saved.get("l2_error") and not resp.get("l2_error"):
+            resp["l2_error"] = saved["l2_error"]
     return resp
 
 
@@ -2235,24 +2238,26 @@ def mark_lines_from_raw(raw):
     return "\n".join(lines)
 
 
-def _raw_mark_text(user, event_ids):
+def _raw_mark_text(user, event_ids, events_db=""):
     ids = []
     for ev in event_ids or []:
         sid = str(ev or "").split("::")[-1].strip()
         if sid.startswith("remember_") or sid.startswith("critical_"):
             ids.append(sid)
     ids = list(dict.fromkeys(ids))[:40]
-    if not user or not ids:
+    if (not user and not events_db) or not ids:
         return ""
     try:
-        from app.memory_v2 import db_path
-        path = db_path(user)
+        path = str(events_db or "").strip()
+        if not path and user:
+            from app.memory_v2 import db_path
+            path = db_path(user)
         if not path or not os.path.isfile(path):
             return ""
         c = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=3)
         try:
             lines = []
-            owner = str(user)
+            owner = str(user or "")
             for sid in ids:
                 row = c.execute(
                     "SELECT raw_dialogue FROM event_metadata WHERE event_id=? OR event_id=? LIMIT 1",
@@ -2503,8 +2508,6 @@ def _finish(resp, ctx):
                 level = 2
             else:
                 level = 1
-            material = "\n".join(str(f.get("fact") or "") for f in facts if isinstance(f, dict))
-            mark_ids = [f.get("ev") for f in facts if isinstance(f, dict)]
             recap_ids = _recap_ids_now(resp)
             auto_raw = list(recap_ids)
             for raw_eid in (resp.get("event_id"), ctx.get("event_id")):
@@ -2519,18 +2522,39 @@ def _finish(resp, ctx):
             else:
                 shown_raw = ""
                 id_where = "summary_build.source_event_ids"
+            ev_db = _events_db_for(user, ctx)
+            frozen_raw = _l1_freeze_load(db, user, session) if level == 1 else []
+            win_ids, win_marks = [], []
+            if not _uniq_ids(ctx.get("source_event_ids")) and not _uniq_ids(shown_raw) and not frozen_raw:
+                try:
+                    from app.duty_now import uncovered_window as _uncov_win
+                    win_ids, win_marks = _uncov_win(user, level, events_db=ev_db)
+                    if win_ids:
+                        shown_raw = win_ids
+                except Exception:
+                    win_ids, win_marks = [], []
             resolved = resolve_l1_ids(
                 ctx.get("source_event_ids"),
                 shown_raw,
-                _l1_freeze_load(db, user, session),
+                frozen_raw,
                 auto_raw,
-                _events_db_for(user, ctx),
+                ev_db,
             )
             id_list = resolved["required"]
+            basis_ids = set(resolved["from_frozen"] + resolved["from_agent"])
+            used_set = set(resolved["used"])
+            if basis_ids or ev_db:
+                win_facts = [f for f in facts if isinstance(f, dict) and _norm_eid(f.get("ev")) in used_set]
+            else:
+                win_facts = [f for f in facts if isinstance(f, dict)]
+            fact_marks = [mark_lines_from_raw(str(f.get("fact") or "")) for f in win_facts]
+            material = "\n".join(x for x in fact_marks if x)
+            mark_ids = [f.get("ev") for f in win_facts if f.get("ev")]
             mark_ids.extend(id_list)
-            raw_marks = _raw_mark_text(user, mark_ids)
-            if raw_marks:
-                material = (material + "\n" + raw_marks).strip()
+            raw_marks = _raw_mark_text(user, mark_ids, events_db=ev_db)
+            for extra_marks in (raw_marks, "\n".join(win_marks)):
+                if extra_marks:
+                    material = (material + "\n" + extra_marks).strip()
             draft = draft_l2 if level == 2 else draft_l1
             built = _t89.summary_build(level, draft or "", id_list, material, covered_ids=resolved["used"])
             if id_where == "summary_due.l1_source_event_ids":
@@ -2546,7 +2570,7 @@ def _finish(resp, ctx):
             resp["summary_build"] = built
             if built.get("ok"):
                 _l1_freeze_save(db, user, session, [])
-            elif _uniq_ids(shown_raw):
+            elif level == 1 and _uniq_ids(shown_raw):
                 _l1_freeze_save(db, user, session, shown_raw)
         if ctx.get("load_portfolio") and first and user and not isinstance(resp.get("portfolio"), dict):
             from app import shelves as _sh

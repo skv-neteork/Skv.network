@@ -1581,12 +1581,16 @@ async def remember(req: RememberRequest, request: Request = None):
         except Exception:
             pass
     path = f"/data/skv/metadata_store/{name}.db"
-    if req.l1_summary or req.l2_map:
+    from app.duty_now import validate_remember_summaries as _val_sum
+    _l1_text, _l2_text, _v_l1_err, _l2_error = _val_sum(req.l1_summary, req.l2_map)
+    if _v_l1_err:
+        _l1_error = _v_l1_err
+    if _l1_text or _l2_text:
         _l1_sid = None
         try:
             from app import memory_v2 as _mv2
             _l2_overwrite = bool(_mv2.config().get("l2_legacy_overwrite", True))
-            if req.l2_map and _mv2.enabled():
+            if _l2_text and _mv2.enabled():
                 from app import memory_v2_windows as _mvw
                 _mvw.before_legacy_l2_overwrite(req.user_id)   # keep the old L2 text as a block
         except Exception as _e:
@@ -1594,13 +1598,13 @@ async def remember(req: RememberRequest, request: Request = None):
             print(f"[memory_v2] l2 snapshot skipped: {_e}", flush=True)
         conn = sqlite3.connect(path, timeout=30)
         cur = conn.cursor()
-        if req.l1_summary:
+        if _l1_text:
             cur.execute("CREATE TABLE IF NOT EXISTS summary_l1 (session_id TEXT PRIMARY KEY, user_id TEXT, topic TEXT, summary_text TEXT, summary_json TEXT, message_count INTEGER, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
             _l1_sid = (req.session_id or "remember") + "_" + str(__import__("time").time_ns())
             cur.execute("INSERT OR REPLACE INTO summary_l1 (session_id, user_id, topic, summary_text, message_count) VALUES (?,?,?,?,?)",
                         (_l1_sid, req.user_id, req.topic or "session", req.l1_summary, 1))
             saved.append("l1")
-        if req.l2_map:
+        if _l2_text:
             cur.execute("CREATE TABLE IF NOT EXISTS summary_l2 (user_id TEXT PRIMARY KEY, map_json TEXT, themes_json TEXT, timeline_json TEXT, session_count INTEGER, last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
             if _l2_overwrite:
                 cur.execute("INSERT OR REPLACE INTO summary_l2 (user_id, map_json, themes_json, timeline_json, session_count) VALUES (?,?,?,?,?)",
@@ -1612,7 +1616,7 @@ async def remember(req: RememberRequest, request: Request = None):
             if _mv2.enabled():
                 from app import memory_v2_windows as _mvw
                 _ev = next((x for x in saved if "::" in x), None)
-                _mvw.on_remember(req.user_id, _ev, _l1_sid, req.l2_map or None)
+                _mvw.on_remember(req.user_id, _ev, _l1_sid, req.l2_map if _l2_text else None)
         except Exception as _e:
             print(f"[memory_v2] on_remember skipped: {_e}", flush=True)
         if req.source_event_ids or _l1_sid:   # named sources, plus a cover through this turn's head
@@ -1626,7 +1630,7 @@ async def remember(req: RememberRequest, request: Request = None):
                     _sl.ensure(_sc)
                     if _rows and _l1_sid:
                         _sl._put(_sc, "l1:" + _l1_sid, "l1", _ids, "agent", force=True)
-                    if _rows and req.l2_map:
+                    if _rows and _l2_text:
                         _b = _sc.execute("SELECT id FROM summary_l2_blocks WHERE source='agent' ORDER BY id DESC LIMIT 1").fetchone()
                         if _b:
                             _sc.execute("UPDATE summary_l2_blocks SET from_rowid=?, to_rowid=? WHERE id=?", (min(_rows), max(_rows), _b[0]))
@@ -1783,6 +1787,7 @@ async def remember(req: RememberRequest, request: Request = None):
             pass
     _duty_notes = []
     _rate_missed = None
+    _rate_just = []
     try:
         from app import cubes_v2 as _cv2
         _dc = sqlite3.connect(SHARED_DB, timeout=30)
@@ -1792,8 +1797,10 @@ async def remember(req: RememberRequest, request: Request = None):
         if _wrote:
             _dc.execute("INSERT INTO agent_duty (user_id, step, duty, reason, created_at) VALUES (?,?,?,?,datetime('now'))", (req.user_id, _duty_step(req.user_id), "cube", (_cube_info or {}).get("cube_id") or ""))
         _duty_notes = _cv2.on_remember(_dc, req.user_id, _duty_step(req.user_id), topic=req.topic or req.cube_topic if not _wrote else req.topic,
-                                       task_done=bool(req.task_done) or _l1_end or bool(req.l2_map), wrote_cube=_wrote, duty=req.duty, duty_reason=req.duty_reason, turn=bool(req.query or req.response))
-        _duty_notes += [h for h in _cv2.duty_hints(_dc, req.user_id) if h.startswith("• RATE")]
+                                       task_done=bool(req.task_done) or _l1_end or bool(_l2_text), wrote_cube=_wrote, duty=req.duty, duty_reason=req.duty_reason, turn=bool(req.query or req.response))
+        _hints = _cv2.duty_hints(_dc, req.user_id)
+        _rate_just = list(_cv2.take_rate_just())
+        _duty_notes += [h for h in _hints if h.startswith("• RATE")]
         _rate_missed = _cv2.rate_missed_duty(_dc, req.user_id)
         _dc.commit(); _dc.close()
     except Exception as _e:
@@ -1801,6 +1808,8 @@ async def remember(req: RememberRequest, request: Request = None):
     _out = {"status": "ok", "saved": saved}
     if _l1_error:
         _out["l1_error"] = _l1_error
+    if _l2_error:
+        _out["l2_error"] = _l2_error
     if _prof_note:
         _out["profile_note"] = _prof_note
     for _pk, _pv in _prof_extra.items():
@@ -1830,10 +1839,13 @@ async def remember(req: RememberRequest, request: Request = None):
         _out["cube_duty"] = _duty_notes
     if _rate_missed:
         _out["rate_missed"] = _rate_missed
+    if _rate_just:
+        _out["rate_nudged_now"] = _rate_just
     try:   # close the per-account timer on any harvest alias; the reminder is attached in the room layer
         from app import cube_harvest as _ch
         from app.room.skills_harvest import RESOLVING_DUTIES as _harvest_duties
-        if (req.duty or "").strip().lower() in _harvest_duties:
+        _dlow = (req.duty or "").strip().lower()
+        if _dlow in _harvest_duties or (_dlow == "cube_nothing" and len((req.duty_reason or "").strip()) >= 5):
             _out.update(_ch.done(req.user_id, req.duty_reason or ""))
     except Exception as _e:
         print(f"[cube_harvest] skipped: {_e}", flush=True)

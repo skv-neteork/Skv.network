@@ -260,7 +260,7 @@ def turn_note(conn, key_id, actor_id, user_id="", duty="", now=None, cube_check=
     now = time.time() if now is None else now
     d = (duty or "").strip().lower()
     row = _row(conn, key_id, actor_id)
-    if d in RESOLVING_DUTIES:
+    if d in RESOLVING_DUTIES or d == "cube_nothing":
         if row is None:
             _prompt(conn, key_id, actor_id, now, True)
         _resolve(conn, key_id, actor_id, now, d)

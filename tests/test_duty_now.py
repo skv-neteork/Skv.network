@@ -706,6 +706,41 @@ class DutyNow(unittest.TestCase):
         self.assertIn("profile", out["gate_info"]["why"])
         self.assertEqual(out["gate_info"]["unlock_call"], "confirm or retract the row")
 
+        # Legacy polluted gate_kind="other" is cleaned when not gated
+        self.assertEqual(state.get("gate_kind"), "")
+
+        # Cube with empty do + valid author_cube -> gates on 4th miss with non-empty unlock_call
+        old_ac = D.author_cube
+        try:
+            D.author_cube = lambda raw="": raw or "cube_auth_123"
+            cube_ok = {
+                "saved": True,
+                "facts": [{"fact": "hide me"}],
+                "cubes": [{"cube_id": "cube_abcdef1234"}],
+                "duties": [{"id": "cube", "kind": "cube", "do": ""}],
+            }
+            cube_state = {"miss": {"cube": 3}, "turn": 3}
+            out_ok = D.apply(dict(cube_ok), {"state": cube_state, "message": "fourth cube"})
+            self.assertEqual(out_ok["context_gate"], "GATED")
+            self.assertIn("cube_get(cube_id=\"cube_auth_123\")", out_ok["gate_info"]["unlock_call"])
+
+            # Cube with empty do AND empty author_cube -> uncloseable, NEVER gates or increments miss
+            D.author_cube = lambda raw="": ""
+            cube_bad = {
+                "saved": True,
+                "facts": [{"fact": "keep this fact"}],
+                "duties": [{"id": "cube", "kind": "cube", "do": ""}],
+            }
+            bad_state = {"miss": {"cube": 5}, "turn": 5, "gate_kind": "cube"}
+            out_bad = D.apply(dict(cube_bad), {"state": bad_state, "message": "uncloseable cube"})
+            self.assertNotIn("context_gate", out_bad)
+            self.assertNotIn("gate_info", out_bad)
+            self.assertEqual(out_bad["facts"][0]["fact"], "keep this fact")
+            self.assertEqual(bad_state["miss"]["cube"], 5)
+            self.assertEqual(bad_state["gate_kind"], "")
+        finally:
+            D.author_cube = old_ac
+
 
 if __name__ == "__main__":
     unittest.main()

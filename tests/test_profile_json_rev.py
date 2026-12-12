@@ -159,7 +159,7 @@ class ProfileJsonRev(unittest.TestCase):
         self.assertEqual(got["duty_result"]["status"], "ACCEPTED")
 
     def test_broken_profile_is_revise_without_draft_and_with_draft(self):
-        import inspect
+        import tempfile
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mcp"))
         import mcp_skv
         ops = [{"op": "retract", "id": "p_missing", "reason": "no"}]
@@ -180,6 +180,7 @@ class ProfileJsonRev(unittest.TestCase):
             self.assertIsNone(mcp_skv._no_draft_profile("", None))
             self.assertIsNone(mcp_skv._no_draft_profile([], {}))
             self.assertIsNone(mcp_skv._no_draft_profile("[]", "null"))
+            self.assertIsNone(mcp_skv._no_draft_profile("[ ]", "{ \n }"))
         finally:
             mcp_skv._req = old
         self.assertEqual(seen.get("path"), "/profile/precheck")
@@ -193,8 +194,56 @@ class ProfileJsonRev(unittest.TestCase):
         })
         self.assertEqual(drafted["verdict"], "revise")
         self.assertTrue(drafted["profile_errors"])
-        src = inspect.getsource(mcp_skv._turn_core)
-        self.assertGreaterEqual(src.count("_no_draft_profile("), 2)
+
+        # Real _turn_core(draft="", compact=False and True) keeps context contract + posts l1_summary
+        calls = []
+        def fake_turn_req(method, path, body=None, **kwargs):
+            calls.append((method, path, body))
+            if path == "/profile/precheck":
+                return {
+                    "ok": False,
+                    "errors": ["profile[0]: reason too short"],
+                    "profile_ignored": [{"op_index": 0, "reason": "reason_short"}],
+                }
+            if path == "/remember":
+                return {"status": "ok", "l1_accepted": True}
+            return {"results": []}
+
+        patches = {
+            "_req": fake_turn_req,
+            "_not_installed_reply": lambda *a, **k: "",
+            "_turn_hits": lambda *a, **k: ("q", [{"event_id": "u1::e1", "time": "2026-12-12", "summary": "saved fact"}]),
+            "_board_relevant": lambda *a, **k: {},
+            "_profile_rel": lambda *a, **k: {},
+            "_ensure_gap_counts": lambda d, *a: d,
+            "_last_seal": lambda: 10,
+        }
+        saved_attrs = {k: getattr(mcp_skv, k) for k in patches}
+        with tempfile.TemporaryDirectory() as td:
+            old_db = getattr(mcp_skv, "COMPACT_DB", "")
+            mcp_skv.COMPACT_DB = os.path.join(td, "compact.db")
+            for k, v in patches.items():
+                setattr(mcp_skv, k, v)
+            try:
+                for is_compact in (False, True):
+                    calls.clear()
+                    raw_res = mcp_skv._turn_core(
+                        user_message="hello", draft="", compact=is_compact,
+                        profile=ops, l1_summary="A valid summary over forty chars explaining stage one.",
+                        source_event_ids="e1",
+                    )
+                    res = json.loads(raw_res)
+                    self.assertEqual(res["mode"], "context")
+                    self.assertEqual(res["verdict"], "revise")
+                    self.assertFalse(res["saved"])
+                    self.assertTrue(res["facts"], is_compact)
+                    self.assertIn("self_check", res)
+                    self.assertTrue(res["profile_errors"])
+                    self.assertTrue(any(p == "/remember" and b.get("l1_summary") for _, p, b in calls), is_compact)
+            finally:
+                mcp_skv.COMPACT_DB = old_db
+                for k, v in saved_attrs.items():
+                    setattr(mcp_skv, k, v)
 
     def test_split_portfolio_peels_a_profile_json_string(self):
         from app.t89_rules import split_portfolio

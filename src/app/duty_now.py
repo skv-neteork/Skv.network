@@ -476,8 +476,9 @@ def _render(item, state, queued, author=""):
         draft = {"author_cube": cube_id, "how": item.get("how") or ["Follow the author cube, then cube_create."]}
         item = dict(item)
         item["do"] = item.get("do") or (
-            "cube_get(cube_id=\"%s\") then cube_create(..., author_cube=\"%s\") or duty=cube_nothing with a reason"
-            % (cube_id, cube_id)
+            ("cube_get(cube_id=\"%s\") then cube_create(..., author_cube=\"%s\") or duty=cube_nothing with a reason"
+             % (cube_id, cube_id))
+            if str(cube_id or "").strip() else ""
         )
     elif kind == "vote":
         draft = {"cube_id": item.get("cube_id") or "", "how": item.get("how") or ["Vote on the cube you used."]}
@@ -712,7 +713,7 @@ def _key(user, session):
 _GATE_KINDS = ("l1", "l2", "profile", "unsealed", "cube", "vote")
 
 
-def _gateable(item):
+def _gateable(item, author=""):
     """Miss and GATED only for a debt the agent can actually close."""
     if not isinstance(item, dict):
         return False
@@ -725,7 +726,9 @@ def _gateable(item):
     if do:
         return True
     # _render fills the cube close when the packet omitted do.
-    return kind == "cube"
+    if kind == "cube":
+        return bool(str(author_cube(author or item.get("author_cube") or "") or "").strip())
+    return False
 
 
 def apply(resp, ctx=None):
@@ -816,7 +819,9 @@ def apply(resp, ctx=None):
             chosen.get("kind") == result.get("kind") or str(chosen.get("id")) == str(result.get("id"))
         )
     )
-    gateable = _gateable(chosen)
+    author = ctx.get("author_cube") or ""
+    shown = _render(chosen, state, queued, author) if chosen else None
+    gateable = bool(shown and _gateable(chosen, author) and str(shown.get("do") or "").strip())
     if chosen and gateable and not is_context and not not_saved and not rejected_now and not closed_chosen:
         kind = chosen.get("kind") or "other"
         state["miss"][kind] = int(state["miss"].get(kind) or 0) + 1
@@ -833,14 +838,15 @@ def apply(resp, ctx=None):
         _blank_context(resp)
         resp["context_gate"] = "GATED"
     else:
+        if state.get("gate_kind") and (not chosen or not gateable or state.get("gate_kind") not in _GATE_KINDS):
+            state["gate_kind"] = ""
         resp.pop("context_gate", None)
         resp.pop("gate_info", None)
     if chosen:
-        resp["duty_now"] = _render(chosen, state, queued, ctx.get("author_cube") or "")
-        resp["duty_now"]["reminded"] = int(state["miss"].get(chosen.get("kind") or "other") or 0)
-        resp["next_step"] = resp["duty_now"].get("do") or ""
+        shown["reminded"] = int(state["miss"].get(chosen.get("kind") or "other") or 0)
+        resp["duty_now"] = shown
+        resp["next_step"] = shown.get("do") or ""
         if gated:
-            shown = resp["duty_now"]
             resp["gate_info"] = {
                 "withheld": ["memory.hits", "facts", "ctx", "cubes"],
                 "why": "debt '%s' (%s) open for %s turns (gate_at=%s)" % (

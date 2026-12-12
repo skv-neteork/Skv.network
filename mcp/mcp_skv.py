@@ -3495,6 +3495,8 @@ def profile_revise_response(profile, pc, profile_review=None):
     errs = list(pc.get("errors") or pc.get("profile_errors") or [])
     sent = bool(profile) or bool(profile_review)
     broken = bool(sent and pc.get("ok") is False and not errs)
+    if broken and pc.get("error"):
+        errs = [str(pc["error"])]
     if not errs and not broken:
         return None
     pc = dict(pc)
@@ -3532,7 +3534,16 @@ def _profile_blank(value):
     if value is None:
         return True
     if isinstance(value, str):
-        return value.strip() in ("", "[]", "{}", "null")
+        s = value.strip()
+        if s in ("", "[]", "{}", "null"):
+            return True
+        if (s[:1] == "[" and s[-1:] == "]") or (s[:1] == "{" and s[-1:] == "}"):
+            try:
+                parsed = json.loads(s)
+                return parsed is None or (isinstance(parsed, (list, dict)) and not parsed)
+            except Exception:
+                return False
+        return False
     if isinstance(value, (list, dict)) and not value:
         return True
     return False
@@ -3715,26 +3726,26 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         pass
     if not draft and compact:
         _badp = _no_draft_profile(profile, profile_review)
-        if _badp:
-            _badp["compact"] = True
-            _badp["mode"] = "context"
-            return _dumps(_with_gap(_badp))
-        cg_commit()
+        if not _badp:
+            cg_commit()
         _cres = _with_gap({"mode": "context", "compact": True, "facts": facts, **_nim, **cg, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, True), "next": "self-check, then turn(user_message, answer=<final>, compact=true)", **_rsx})
         try:
             _DIET.log_context(COMPACT_DB, _caller_id() or "env", session_id or "mcp", _cres, "context_seal" if _rsx else "context")
         except Exception:
             pass
         _cres = _accept_summary_on_context(_cres, session_id, l1_summary, l2_summary, source_event_ids)
+        if _badp:
+            _cres.update({k: v for k, v in _badp.items() if k != "next"})
+            _cres["next"] = _badp.get("next") or "profile ops were not applied on context-only turn; fix profile or pass draft/answer (or use profile_apply)"
         return _dumps(_cres)
     if not draft:
         _badp = _no_draft_profile(profile, profile_review)
-        if _badp:
-            _badp["mode"] = "context"
-            return _dumps(_with_gap(_badp))
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
                        **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx})
         _plain = _accept_summary_on_context(_plain, session_id, l1_summary, l2_summary, source_event_ids)
+        if _badp:
+            _plain.update({k: v for k, v in _badp.items() if k != "next"})
+            _plain["next"] = _badp.get("next") or "profile ops were not applied on context-only turn; fix profile or pass draft/answer (or use profile_apply)"
         return _dumps(_plain)
     clean = re.sub(r"\n?🔐 SKV \|[^\n]*", "", draft).rstrip()
     # deterministic check: cited ids must exist in THIS account

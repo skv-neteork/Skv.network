@@ -9,7 +9,7 @@ import unittest
 
 from app import api_keys as A
 from app import shelves
-from app.room.identity import resolve_call
+from app.room.identity import identify, resolve_call
 from app.room.schema import ensure
 
 
@@ -140,6 +140,33 @@ class RebindAgentsTests(unittest.TestCase):
         other = resolve_call(ac, "k%d" % new_id, "ch_other", "Грок", agent_token=secret)
         ac.close()
         self.assertEqual(other.get("error"), "BAD_TOKEN")
+
+    def test_grace_key_is_not_rotated_again(self):
+        old, _token = self._insert_key("Грок", "ch_this")
+        A.rotate(UID, key_id=old, conn=self.master)
+        with self.assertRaises(ValueError):
+            A.rotate(UID, key_id=old, conn=self.master)
+        active = self.master.execute(
+            "SELECT is_active FROM user_api_keys WHERE rowid=?", (old,)
+        ).fetchone()[0]
+        self.assertEqual(active, 1)
+
+    def test_new_key_without_a_token_asks_to_identify(self):
+        old, _token = self._insert_key("Грок", "ch_this")
+        self._add_agent("k%d" % old, "grok-chat", "ch_this")
+        self._add_agent("k%d" % old, "grok-build", "ch_this")
+        issued = A.rotate(UID, key_id=old, conn=self.master)
+        new_id = _key_row(self.master, A.hash_key(issued["api_key"]))[0]
+        ac = sqlite3.connect(self.account)
+        who = resolve_call(ac, "k%d" % new_id, "ch_this", "Грок")
+        self.assertEqual(who.get("error"), "IDENTIFY_REQUIRED")
+        self.assertTrue(who.get("multi"))
+        named = identify(ac, "k%d" % new_id, "ch_this", "grok-chat")
+        ac.close()
+        self.assertEqual(named["name"], "grok-chat")
+        self.assertTrue(named["agent_token"])
+        self.assertEqual(self._names("k%d" % new_id), ["grok-chat"])
+        self.assertEqual(self._names("k%d" % old), ["grok-build"])
 
     def test_session_key_is_not_rotated(self):
         sid, _token = self._insert_key("__session__", "session", kind="session")

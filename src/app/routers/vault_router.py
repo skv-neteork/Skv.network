@@ -54,7 +54,11 @@ def _key_kind(request: Request):
         from app.api_keys import hash_key
         c = sqlite3.connect(vault.MASTER_DB, timeout=10)
         try:
-            row = c.execute("SELECT kind FROM user_api_keys WHERE api_key=? AND is_active=1", (hash_key(key),)).fetchone()
+            row = c.execute(
+                "SELECT kind FROM user_api_keys WHERE api_key=? AND is_active=1 "
+                "AND (expires_at IS NULL OR expires_at > datetime('now'))",
+                (hash_key(key),),
+            ).fetchone()
         finally:
             c.close()
         return (row[0] or "") if row else ""

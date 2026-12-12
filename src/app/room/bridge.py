@@ -101,7 +101,8 @@ def lookup_key(token):
         ensure_schema(conn)
         row = conn.execute(
             "SELECT rowid, user_id, chain_id, name, kind FROM user_api_keys "
-            "WHERE api_key IN (?, ?) AND is_active=1 LIMIT 1",
+            "WHERE api_key IN (?, ?) AND is_active=1 "
+            "AND (expires_at IS NULL OR expires_at > datetime('now')) LIMIT 1",
             (token, hash_key(token)),
         ).fetchone()
     finally:
@@ -425,11 +426,11 @@ def rest_attach(info, conn, result, agent_token="", session_id="rest", kind="tur
     if result.get("saved") is False and not result.get("event_id"):
         return result
     if "not saved again" in str(result.get("note") or ""):
-        if not agent_token and explicit_count(conn, info.get("key_id") or "") > 0:
+        if not agent_token and explicit_count(conn, info.get("key_id") or "", info.get("chain_id") or "") > 0:
             return _hinted(result, REST_IDENTIFY_HINT)
         return result
     if not agent_token:
-        if explicit_count(conn, info.get("key_id") or "") == 0:
+        if explicit_count(conn, info.get("key_id") or "", info.get("chain_id") or "") == 0:
             if soft_nudge_due(info.get("key_id"), session_id or "rest"):
                 return _hinted(result, SOFT_IDENTIFY_HINT)
             return result
@@ -445,7 +446,7 @@ def rest_attach(info, conn, result, agent_token="", session_id="rest", kind="tur
 def rest_step_zero(info, conn, agent_token="", session_id="rest", force=False, context_state="normal"):
     """Room block for REST step_zero: what the other agents on this line did."""
     if not agent_token:
-        if explicit_count(conn, info.get("key_id") or "") == 0:
+        if explicit_count(conn, info.get("key_id") or "", info.get("chain_id") or "") == 0:
             return {"ok": True, "step_zero": False, "text": "", "while_away": None}
         return {"ok": True, "step_zero": False, "text": "", "while_away": None, "identify_hint": REST_IDENTIFY_HINT}
     who = gate(info, conn, agent_token, session_id or "rest")
@@ -484,7 +485,7 @@ def rest_step_zero_light(info, conn, agent_token="", session_id="rest", now=None
             identified = not bool(who.get("implicit"))
         else:
             hint = REST_IDENTIFY_HINT if (who or {}).get("error") == "IDENTIFY_REQUIRED" else REST_BAD_TOKEN_HINT
-    elif explicit_count(conn, key_id) > 0:
+    elif explicit_count(conn, key_id, (info or {}).get("chain_id") or "") > 0:
         hint = REST_IDENTIFY_HINT
     out = build_light_pack(conn, key_id=key_id, actor_id=actor_id, now=now)
     if identified:

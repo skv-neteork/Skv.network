@@ -21,7 +21,7 @@ async def agent_shell(data: dict, authorization: str = Header(None), x_api_key: 
     import sqlite3 as _sq
     conn = _sq.connect(SHARED_DB, timeout=5)
     cur = conn.cursor()
-    cur.execute(_ak.SQL_USER, _ak.args(token))
+    cur.execute(_ak.SQL_USER, _ak.args_keys_only(token))
     row = cur.fetchone()
     conn.close()
     if not row:

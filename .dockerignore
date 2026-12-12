@@ -1,0 +1,8 @@
+.git/
+backups/
+runtime/
+**/node_modules/
+var/
+src/app/*.backup*
+docs/drafts/
+mcp_stage/

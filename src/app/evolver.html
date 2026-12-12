@@ -42,9 +42,10 @@
     </ul>
     
     <script>
-        fetch('/api/v4/graph/health').then(r => r.json()).then(h => {
-            document.getElementById('health').innerHTML = 
-                `<div class="metric"><span class="${h.status==='healthy'?'healthy':''}">${h.status}</span> | ${h.nodes} nodes | ${h.edges} edges | ${h.constitutional_cubes} constitutional</div>`;
+        fetch('/api/v7/health').then(r => r.json()).then(h => {
+            const ok = h && h.status === 'ok';
+            document.getElementById('health').innerHTML =
+                `<div class="metric"><span class="${ok ? 'healthy' : ''}">${ok ? 'ok' : 'down'}</span>${h && h.db ? ' | db' : ''}</div>`;
         });
     </script>
 </body>

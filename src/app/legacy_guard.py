@@ -18,7 +18,6 @@ COMPUTE_EXACT = {
     "/api/consult", "/api/deepseek", "/api/bureau/think", "/api/constructor/think",
     "/api/validate/formula", "/api/anketa/generate", "/api/v4/search", "/api/v4/search_memory",
     "/api/exec",            # already returns 403 (disabled)
-    "/api/execute/code",    # sandboxed python, own token check in v4 AuthMiddleware
 }
 
 

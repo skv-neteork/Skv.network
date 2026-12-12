@@ -14,6 +14,7 @@ __pycache__/
 
 # --- 31.10.2026: keep archives, backups, secrets, runtime and junk out of git ---
 archive/
+backups/
 backups_*
 *.bak
 *.bak.*

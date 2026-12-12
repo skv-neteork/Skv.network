@@ -885,9 +885,10 @@ Start order: constitution_install (only after your explicit yes) → identify(na
                 const who = (k.grace && k.holders) ? k.holders.map(h => esc((h && (h.name || h.id)) || '')).filter(Boolean).join(', ') : '';
                 const stay = k.grace ? `<div class="key-note">active until ${esc(k.expires || '')}${who ? ': ' + who : ''}</div>` : '';
                 const id = k.id;
-                const renameBtn = (k.kind === 'agent' || k.kind === 'legacy') && k.active
+                const canRename = (k.kind === 'agent' || k.kind === 'legacy') && k.active && !k.grace;
+                const renameBtn = canRename
                     ? `<button type="button" class="key-btn" data-act="rename" data-id="${id}" data-name="${esc(name)}">Rename</button>` : '';
-                const rotateBtn = (k.kind === 'agent' || k.kind === 'legacy') && k.active
+                const rotateBtn = canRename
                     ? `<button type="button" class="key-btn" data-act="rotate" data-id="${id}" data-name="${esc(name)}">Rotate</button>` : '';
                 const revokeBtn = k.active
                     ? `<button type="button" class="key-btn danger" data-act="revoke" data-id="${id}" data-name="${esc(name)}">Revoke</button>` : '';
@@ -966,7 +967,7 @@ Start order: constitution_install (only after your explicit yes) → identify(na
             else if (b.dataset.act === 'revoke') openRevokeModal(id, name);
         });
         async function rotateKey(id, name) {
-            if (!(await skvConfirm('Rotate «' + name + '»: new API key, same name and same memory. The old key stops working. Continue?'))) return;
+            if (!(await skvConfirm('Rotate «' + name + '»: new API key, same name and same memory. The previous key stays active until it expires. Continue?'))) return;
             try {
                 const data = await apiCall('/api/v7/profile/keys/' + id + '/rotate', 'POST');
                 const profile = await apiCall('/api/v7/profile', 'GET');

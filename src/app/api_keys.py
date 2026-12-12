@@ -288,20 +288,23 @@ def rotate(user_id, key_id=None, name=None, conn=None):
         row = None
         if key_id is not None:
             row = conn.execute(
-                "SELECT rowid, name, chain_id, kind FROM user_api_keys WHERE rowid=? AND user_id=? AND is_active=1",
+                "SELECT rowid, name, chain_id, kind, expires_at FROM user_api_keys "
+                "WHERE rowid=? AND user_id=? AND is_active=1",
                 (int(key_id), user_id),
             ).fetchone()
         elif name:
             name = normalize_name(name)
             row = conn.execute(
-                "SELECT rowid, name, chain_id, kind FROM user_api_keys WHERE user_id=? AND is_active=1 "
+                "SELECT rowid, name, chain_id, kind, expires_at FROM user_api_keys WHERE user_id=? AND is_active=1 "
                 "AND kind='agent' AND lower(name)=lower(?) "
                 "ORDER BY (expires_at IS NULL) DESC, rowid DESC LIMIT 1",
                 (user_id, name),
             ).fetchone()
         if not row:
             raise ValueError("key not found")
-        rid, nm, cid, kind = row
+        rid, nm, cid, kind, exp_at = row
+        if exp_at:
+            raise ValueError("this key is already in its grace window")
         if kind == "session" or nm == SESSION_NAME:
             raise ValueError("cannot rotate session key here — sign in again")
         if kind not in ("agent", "legacy", None, ""):
@@ -429,17 +432,19 @@ def list_keys(user_id, conn=None, include_session=False):
             "CASE WHEN kind='agent' THEN 0 WHEN kind='legacy' THEN 1 ELSE 2 END, created_at, rowid",
             (user_id,),
         ).fetchall()
+        now = conn.execute("SELECT datetime('now')").fetchone()[0]
         out = []
         for rid, p, a, c, e, lab, cid, kind, name in rows:
             kind = kind or ("session" if lab in ("login", "session") or name == SESSION_NAME else "agent")
             if kind == "session" and not include_session:
                 continue
             disp_name = name or lab or (PRIMARY_NAME if kind == "agent" else kind)
+            alive = bool(a) and (not e or str(e) > str(now))
             item = {
                 "id": rid,
                 "key": display(p, rid),
                 "prefix": p,
-                "active": bool(a),
+                "active": alive,
                 "created": c,
                 "expires": e,
                 "label": lab,
@@ -449,7 +454,7 @@ def list_keys(user_id, conn=None, include_session=False):
             }
             if kind == "legacy":
                 item["note"] = "старый ключ от входа — можно отозвать; для агентов используй именованный ключ"
-            if a and e:
+            if alive and e:
                 item["grace"] = True
                 item["holders"] = grace_holders(user_id, "k%d" % rid)
             out.append(item)

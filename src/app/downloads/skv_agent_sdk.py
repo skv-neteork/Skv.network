@@ -60,7 +60,7 @@ class SKVAgent:
     
     def health(self) -> Dict:
         """Check SKV system health."""
-        r = requests.get(f"{self.base_url}/api/v4/graph/health", timeout=10)
+        r = requests.get(f"{self.base_url}/api/v7/health", timeout=10)
         return r.json()
 
 

@@ -46,8 +46,11 @@ def _row(conn, key_id, name):
     return {"id": r[0], "token_hash": r[1], "session_id": r[2] or "", "last_seen_at": r[3], "role": r[4]}
 
 
-def explicit_count(conn, key_id):
+def explicit_count(conn, key_id, chain_id=""):
+    """Agents on this line. A chain counts every key of the line, not only the request key."""
     ensure(conn)
+    if chain_id:
+        return conn.execute("SELECT COUNT(*) FROM agents WHERE chain_id=?", (chain_id,)).fetchone()[0]
     return conn.execute("SELECT COUNT(*) FROM agents WHERE key_id=?", (key_id,)).fetchone()[0]
 
 
@@ -70,6 +73,17 @@ def identify(conn, key_id, chain_id, name, role="assistant", client_hint="", ses
     session_id = (session_id or "").strip() or secrets.token_hex(8)
     now_dt = as_dt(now)
     cur = _row(conn, key_id, name)
+    if not cur and chain_id:
+        found = conn.execute(
+            "SELECT id, key_id FROM agents WHERE chain_id=? AND name=?",
+            (chain_id, name),
+        ).fetchone()
+        if found and found[1] != key_id:
+            conn.execute(
+                "UPDATE agents SET key_id=? WHERE key_id=? AND id=?",
+                (key_id, found[1], found[0]),
+            )
+            cur = _row(conn, key_id, name)
     token = secrets.token_urlsafe(32)
     th = token_hash(token)
     stamp = iso(now_dt)
@@ -109,7 +123,7 @@ def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id=""
     ensure(conn)
     now_dt = as_dt(now)
     session_id = (session_id or "").strip() or "mcp"
-    n_explicit = explicit_count(conn, key_id)
+    n_explicit = explicit_count(conn, key_id, chain_id)
     if agent_token:
         th = token_hash(agent_token)
         row = conn.execute(

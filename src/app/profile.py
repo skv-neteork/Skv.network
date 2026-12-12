@@ -947,7 +947,18 @@ def _apply_ops(c, ops, eid, author, agent_name):
         op = n["op"]
         if op == "noop":
             _close_row_duties(c, n.get("id"))
-            applied.append(_stamp_applied({"op": "add", "id": "prof:" + str(n.get("id") or ""), "result": "ACCEPTED_NOOP"}, n))
+            row = _stamp_applied({"op": "add", "id": "prof:" + str(n.get("id") or ""), "result": "ACCEPTED_NOOP"}, n)
+            _resolve_extra_duty(c, n, row)
+            applied.append(row)
+            for e in n.get("ev") or []:
+                ee = eid if e == "__current__" else e
+                if not ee:
+                    continue
+                c.execute(
+                    "UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? "
+                    "WHERE status='open' AND kind='profile_candidate' AND event_id=?",
+                    ("ACCEPTED_NOOP " + row["id"], _now(), ee),
+                )
             continue
         if op == "dismiss":
             c.execute("UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? WHERE id=?", ("dismissed: " + n["reason"], _now(), n["duty_id"]))

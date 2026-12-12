@@ -9,6 +9,7 @@
 - help requests (on top of cube_tasks) answered by solution cubes; verify by requester; reputation after 3 confirmations;
 - projects = linked nodes (part_of), private or open, roles owner/member/helper.
 All functions take an open sqlite3 connection to shared_master.db and do not commit unless stated."""
+import contextvars
 import json, os, re, time, uuid
 
 EXPERIENCE_KINDS = ("moment", "fact", "culture", "lifehack", "warning", "code")
@@ -420,6 +421,35 @@ def rate_missed_duty(conn, uid):
             "do": "%d RATE reminders were ignored. Vote or send duty=vote_nothing with a reason." % n}
 
 
+_RATE_JUST = contextvars.ContextVar("skv_rate_just", default=())
+
+
+def finish_rate_hint(user, shown):
+    """Keep the one-shot vote nudge only when this turn actually showed it."""
+    just = tuple(_RATE_JUST.get() or ())
+    _RATE_JUST.set(())
+    if shown or not just or not user:
+        return
+    try:
+        from app import shelves
+        path = os.path.join(shelves.BASE_DIR, shelves._name(user) + ".db")
+        if not os.path.isfile(path):
+            return
+        import sqlite3
+        conn = sqlite3.connect(path, timeout=5)
+        try:
+            s = _state(conn, user)
+            nudged = [c for c in (s.get("rate_nudged") or []) if c not in just]
+            if nudged != list(s.get("rate_nudged") or []):
+                s["rate_nudged"] = nudged
+                _save_state(conn, user, s)
+                conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        return
+
+
 def duty_hints(conn, uid):
     s = _state(conn, uid)
     h = []
@@ -436,7 +466,10 @@ def duty_hints(conn, uid):
     fresh = [c for c in s["rate_pending"] if c not in (s.get("rate_nudged") or [])]
     if fresh:
         s["rate_nudged"] = list(s.get("rate_nudged") or []) + fresh
+        _RATE_JUST.set(tuple(fresh[:2]))
         h.append("• RATE: new cubes " + ", ".join(fresh[:2]) + " were opened/used by you. Vote +1/-1 or duty=vote_nothing with a reason.")
+    else:
+        _RATE_JUST.set(())
     if held or own or fresh:
         _save_state(conn, uid, s)
     return h

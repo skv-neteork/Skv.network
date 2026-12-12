@@ -173,6 +173,63 @@ class DutyNow(unittest.TestCase):
         raw = {"status": 401, "error": "no", "duties": [{"id": "x"}]}
         self.assertEqual(D.apply(raw, {"state": {}}), raw)
 
+    def test_l1_summary_closes_and_ok_without_text_is_rejected(self):
+        body = _resp()
+        body["summary_due"] = {"l1": "write the stages"}
+        body["summary_build"] = {"level": 1, "ok": True, "marks": []}
+        tok = D.set_request(l1_summary="stage one then stage two in my own words")
+        try:
+            out = D.apply(body, {"state": {}})
+            self.assertEqual(out["duty_result"]["status"], "ACCEPTED")
+            self.assertEqual(out["duty_result"]["id"], "l1")
+        finally:
+            D.reset_request(tok)
+        state = {}
+        tok = D.set_request(l2_ok=True)
+        try:
+            for _ in range(4):
+                out = D.apply(_resp(), {"state": state, "message": "continue"})
+                self.assertEqual(out["duty_result"]["status"], "REJECTED")
+                self.assertEqual(out["duty_result"]["missing"][0]["field"], "l2_edit")
+                self.assertNotIn("context_gate", out)
+        finally:
+            D.reset_request(tok)
+
+    def test_gate_hides_the_memory_block(self):
+        state = {"miss": {"l2": 3}, "turn": 3, "urgent_turn": 0, "gate_kind": "l2"}
+        body = _resp()
+        body["ctx"] = {"events": ["old day"], "note": "never leak the vault"}
+        body["recall"] = ["yesterday"]
+        body["cube_picks"] = [{"id": "cube_x"}]
+        out = D.apply(body, {"state": state, "message": "continue"})
+        self.assertEqual(out["context_gate"], "GATED")
+        self.assertEqual(out["recall"], [])
+        self.assertEqual(out["cube_picks"], [])
+        self.assertNotIn("events", out["ctx"])
+        self.assertIn("never leak the vault", out["ctx"]["note"])
+
+    def test_empty_source_ids_use_the_frozen_set(self):
+        import tempfile
+        from app.turn_pack import _l1_freeze_save
+        tmp = tempfile.mktemp(suffix=".db")
+        _l1_freeze_save(tmp, "user-a", "s", ["ev9"])
+        tok = D.set_request(l2_edit="agent text that is real")
+        seen = {}
+        old = D.marks_for
+        try:
+            def fake(user, ids):
+                seen["ids"] = list(ids) if not isinstance(ids, str) else ids
+                return [">>> frozen mark"]
+            D.marks_for = fake
+            _empty, body = D.prepare_summaries("user-a", "", "", None, session="s", db=tmp)
+            self.assertIn("ev9", seen["ids"])
+            self.assertIn(">>> frozen mark", body)
+        finally:
+            D.marks_for = old
+            D.reset_request(tok)
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
     def test_duplicate_blocks_shrink(self):
         fat = _resp()
         fat["profile_duties"] = [{"id": "pd_1", "kind": "profile_unconfirmed", "do": "confirm " * 40, "ids": ["prof:p_1"]}]

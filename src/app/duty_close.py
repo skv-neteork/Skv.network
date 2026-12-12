@@ -659,11 +659,7 @@ def resolve_summaries(l1_summary="", l2_summary="", l1_ok=False, l1_edit="", l2_
     if edit1:
         out["l1_summary"] = edit1
     elif ok1 and not out["l1_summary"]:
-        draft = load_draft(user, session, "l1", db)
-        if draft:
-            out["l1_summary"] = draft
-        else:
-            out["l1_error"] = {"error": "no l1_draft to accept", "accepted_form": L1_FORM}
+        out["l1_error"] = {"error": "send your own text in l1_summary or l1_edit. l1_ok does not accept a server draft", "accepted_form": L1_FORM}
     act2 = _parse_action(l2_action)
     edit2 = str(l2_edit or "").strip()
     ok2 = _yes(l2_ok)
@@ -676,11 +672,7 @@ def resolve_summaries(l1_summary="", l2_summary="", l1_ok=False, l1_edit="", l2_
     if edit2:
         out["l2_summary"] = edit2
     elif ok2 and not out["l2_summary"]:
-        draft = load_draft(user, session, "l2", db)
-        if draft:
-            out["l2_summary"] = draft
-        else:
-            out["l2_error"] = {"error": "no l2_draft to accept", "accepted_form": L2_FORM}
+        out["l2_error"] = {"error": "send your own text in l2_edit or l2_summary. l2_ok does not accept a server draft", "accepted_form": L2_FORM}
     return out
 
 
@@ -1072,13 +1064,9 @@ def _settle(resp, ctx, db, user, session, turn_no):
     if edit:
         summary = edit
         via_ok = False
-    if via_ok and not summary:
-        summary = row.get("draft") or ""
-        if not summary:
-            resp["l1_error"] = {"error": "no l1_draft to accept", "accepted_form": L1_FORM}
-    # The summary check feeds l1_summary on the same turn. That text is not a close.
-    if not via_ok and not edit:
-        summary = ""
+    if via_ok and not summary and not edit:
+        resp["l1_error"] = {"error": "send your own text in l1_summary or l1_edit. l1_ok does not accept a server draft", "accepted_form": L1_FORM}
+        via_ok = False
     if summary and not via_ok and len(summary) < 40 and not resp.get("l1_error"):
         resp["l1_error"] = {"error": "l1 text is shorter than 40 characters", "accepted_form": L1_FORM}
         summary = ""
@@ -1095,10 +1083,9 @@ def _settle(resp, ctx, db, user, session, turn_no):
     if l2_edit:
         l2_summary = l2_edit
         l2_ok = False
-    if l2_ok and not l2_summary:
-        l2_summary = _load(db, user, session, "l2").get("draft") or ""
-        if not l2_summary:
-            resp["l2_error"] = {"error": "no l2_draft to accept", "accepted_form": L2_FORM}
+    if l2_ok and not l2_summary and not l2_edit:
+        resp["l2_error"] = {"error": "send your own text in l2_edit or l2_summary. l2_ok does not accept a server draft", "accepted_form": L2_FORM}
+        l2_ok = False
     if l2_summary and not l2_ok and len(l2_summary) < 40 and not resp.get("l2_error"):
         resp["l2_error"] = {"error": "l2 text is shorter than 40 characters", "accepted_form": L2_FORM}
         l2_summary = ""

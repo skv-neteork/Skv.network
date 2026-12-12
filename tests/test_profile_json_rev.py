@@ -122,6 +122,22 @@ class ProfileJsonRev(unittest.TestCase):
         status = self.conn.execute("SELECT status FROM profile_duties WHERE id='pd_row'").fetchone()[0]
         self.assertEqual(status, "resolved")
 
+    def test_repeat_add_closes_a_profile_candidate(self):
+        text = "always keep the candidate event"
+        got = self.P.apply("u1", "u1::e1", "msg", "ans", [self._add(text)])
+        self.assertFalse(got.get("profile_errors"), got.get("profile_errors"))
+        self.conn.execute(
+            "INSERT INTO profile_duties (id, kind, event_id, signal, status, opened_turn) VALUES (?,?,?,?,?,?)",
+            ("pd_cand", "profile_candidate", "u1::e9", "always", "open", 1),
+        )
+        self.conn.commit()
+        op = self._add(text)
+        op["ev"] = ["u1::e9"]
+        got = self.P.apply("u1", "u1::e9", "msg", "ans", [op])
+        self.assertEqual(got["duty_result"]["status"], "ACCEPTED_NOOP")
+        status = self.conn.execute("SELECT status FROM profile_duties WHERE id='pd_cand'").fetchone()[0]
+        self.assertEqual(status, "resolved")
+
     def test_bare_brace_stays_invalid_json(self):
         errs, _kept = self.P.validate(self.conn, "u1", "{")
         self.assertEqual(getattr(errs, "ignored", [])[0]["reason"], "invalid_json")

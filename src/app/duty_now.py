@@ -85,7 +85,13 @@ def marks_for(user, source_ids):
         return []
 
 
-def prepare_summaries(user, l1, l2, source_ids):
+def _ids_present(source_ids):
+    if isinstance(source_ids, (list, tuple)):
+        return any(str(x or "").strip() for x in source_ids)
+    return bool(str(source_ids or "").strip())
+
+
+def prepare_summaries(user, l1, l2, source_ids, session="", db=""):
     """The agent's text, with every known >>> mark stitched in. No server draft."""
     req = request()
     edit1 = str(req.get("l1_edit") or "").strip()
@@ -94,6 +100,18 @@ def prepare_summaries(user, l1, l2, source_ids):
     body2 = edit2 or str(l2 or "").strip()
     if not body1 and not body2:
         return "", ""
+    if not _ids_present(source_ids):
+        try:
+            import os
+            from app.turn_pack import _DEFAULT_DB, _l1_freeze_load
+            path = db or os.environ.get("SKV_TURN_PACK_DB") or ""
+            if not path and os.path.isdir(os.path.dirname(_DEFAULT_DB)):
+                path = _DEFAULT_DB
+            frozen = _l1_freeze_load(path, user, session or "s")
+            if frozen:
+                source_ids = frozen
+        except Exception:
+            pass
     marks = marks_for(user, source_ids)
     # Stitch only into text the agent actually sent. An empty side stays empty.
     out1 = stitch_marks(body1, marks) if body1 else ""
@@ -105,6 +123,11 @@ def _yes(value):
     if value is True:
         return True
     return str(value or "").strip().lower() in ("1", "true", "yes", "all")
+
+
+def _action_ok(value):
+    text = str(value or "").strip().lower()
+    return text in ("ok", "accept", "yes", "1", "true")
 
 
 def _directive(message):
@@ -352,6 +375,20 @@ def _close_result(resp, ctx):
             return {"status": "REJECTED", "id": "profile", "kind": "profile", "missing": missing}
     edit2 = str(req.get("l2_edit") or ctx.get("l2_edit") or "").strip()
     edit1 = str(req.get("l1_edit") or ctx.get("l1_edit") or "").strip()
+    sum2 = str(req.get("l2_summary") or ctx.get("l2_summary") or "").strip()
+    sum1 = str(req.get("l1_summary") or ctx.get("l1_summary") or "").strip()
+    if (_yes(req.get("l2_ok")) or _yes(ctx.get("l2_ok")) or _action_ok(req.get("l2_action") or ctx.get("l2_action"))) and not (edit2 or sum2):
+        return {
+            "status": "REJECTED", "id": "l2", "kind": "l2",
+            "missing": [{"field": "l2_edit", "hint": "send your own text in l2_edit or l2_summary. l2_ok does not accept a server draft"}],
+        }
+    if (_yes(req.get("l1_ok")) or _yes(ctx.get("l1_ok")) or _action_ok(req.get("l1_action") or ctx.get("l1_action"))) and not (edit1 or sum1):
+        return {
+            "status": "REJECTED", "id": "l1", "kind": "l1",
+            "missing": [{"field": "l1_summary", "hint": "send your own text in l1_summary or l1_edit. l1_ok does not accept a server draft"}],
+        }
+    edit2 = edit2 or sum2
+    edit1 = edit1 or sum1
     built = resp.get("summary_build") if isinstance(resp.get("summary_build"), dict) else None
     if edit2 or (edit1 and not edit2):
         level = "l2" if edit2 else "l1"
@@ -407,6 +444,27 @@ def _blank_context(resp):
     profile = resp.get("profile")
     if isinstance(profile, list):
         resp["profile"] = [row for row in profile if _prohibition(row)][:3]
+    if "ctx" in resp:
+        resp["ctx"] = _scrub_memory(resp.get("ctx"))
+    for key in ("recall", "facts_seen", "cube_picks"):
+        if key in resp:
+            resp[key] = _scrub_memory(resp.get(key))
+
+
+def _scrub_memory(value):
+    """Drop historical memory and keep prohibition lines."""
+    if isinstance(value, list):
+        return [item for item in value if _prohibition(item)][:3]
+    if isinstance(value, str):
+        return "\n".join(line for line in value.splitlines() if _prohibition(line))[:800]
+    if isinstance(value, dict):
+        kept = {}
+        for key, item in value.items():
+            scrubbed = _scrub_memory(item)
+            if scrubbed:
+                kept[key] = scrubbed
+        return kept
+    return ""
 
 
 def _load(db, user, session):
@@ -465,7 +523,7 @@ def apply(resp, ctx=None):
         return resp
     ctx = dict(ctx or {})
     req = request()
-    for name in ("l2_edit", "l1_edit", "duty_ack", "unsealed_ack", "urgent_context", "profile_sent", "duty_reason"):
+    for name in ("l2_edit", "l1_edit", "l1_summary", "l2_summary", "l1_ok", "l2_ok", "l1_action", "l2_action", "duty_ack", "unsealed_ack", "urgent_context", "profile_sent", "duty_reason"):
         if name not in ctx and name in req:
             ctx[name] = req[name]
     own_state = "state" not in ctx
@@ -528,8 +586,14 @@ def apply(resp, ctx=None):
     if chosen:
         resp["duty_now"] = _render(chosen, state, queued, ctx.get("author_cube") or "")
         resp["duty_now"]["reminded"] = int(state["miss"].get(chosen.get("kind") or "other") or 0)
+        resp["next_step"] = resp["duty_now"].get("do") or ""
     else:
         resp.pop("duty_now", None)
+    try:
+        from app.cubes_v2 import finish_rate_hint
+        finish_rate_hint(ctx.get("user") or "", bool(chosen and chosen.get("kind") == "vote"))
+    except Exception:
+        pass
     if not ctx.get("verbose"):
         for key in _DROP:
             resp.pop(key, None)

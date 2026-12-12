@@ -647,6 +647,8 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
         tok = _dn.set_request(
             l1_edit=l1_edit or "",
             l2_edit=l2_edit or "",
+            l1_summary=l1_summary or "",
+            l2_summary=l2_summary or "",
             duty_ack=duty_ack or "",
             unsealed_ack=unsealed_ack or "",
             urgent_context=urgent_context or "",
@@ -657,6 +659,9 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
         _dn.store_stitched("", "")
         if _dn._yes(unsealed_ack) and not str(duty or "").strip():
             duty = "unsealed_gap_nothing"
+        _ack = str(duty_ack or "").strip().lower().split(":", 1)[0]
+        if _ack in ("cube", "vote") and len(str(duty_reason or "").strip()) >= 5 and not str(duty or "").strip():
+            duty = "cube_nothing" if _ack == "cube" else "vote_nothing"
     except Exception:
         tok = None
     try:
@@ -810,7 +815,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             str(l1_summary or "").strip() or str(l2_summary or "").strip()
             or str(_bag.get("l1_edit") or "").strip() or str(_bag.get("l2_edit") or "").strip()
         ):
-            l1_summary, l2_summary = _prep_sum(user, l1_summary, l2_summary, source_event_ids)
+            l1_summary, l2_summary = _prep_sum(user, l1_summary, l2_summary, source_event_ids, session=session_id or "rest")
             _store_sum(l1_summary, l2_summary)
     except Exception:
         pass

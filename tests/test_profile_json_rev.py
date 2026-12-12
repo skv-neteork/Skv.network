@@ -157,6 +157,27 @@ class ProfileJsonRev(unittest.TestCase):
         got = self.P.apply("u1", "u1::e2", "msg", "ans", [{"op": "confirm", "id": bare}])
         self.assertFalse(got.get("profile_errors"), got.get("profile_errors"))
         self.assertEqual(got["duty_result"]["status"], "ACCEPTED")
+        # Duty ref_ids with bare or prof:-prefixed row ids normalize cleanly without prof:prof:
+        self.conn.execute(
+            "INSERT INTO profile_duties (id, kind, status, ref_ids, opened_turn) VALUES (?,?,?,?,?)",
+            ("pd_pref", "server_fallback", "open", json.dumps([full, bare]), 1),
+        )
+        self.conn.commit()
+        listed = self.P.duties(self.conn, 1)
+        d_pref = next(d for d in listed if d["id"] == "pd_pref")
+        self.assertEqual(d_pref["ids"], [full, full])
+        # Dismiss and row-duty close accept prof:-prefixed duty_id / row_id as well
+        self.P._close_row_duties(self.conn, "  " + full + "  ")
+        st = self.conn.execute("SELECT status FROM profile_duties WHERE id='pd_pref'").fetchone()[0]
+        self.assertEqual(st, "resolved")
+        self.conn.execute(
+            "INSERT INTO profile_duties (id, kind, status, ref_ids, opened_turn) VALUES (?,?,?,?,?)",
+            ("pd_dis", "profile_candidate", "open", "[]", 1),
+        )
+        self.conn.commit()
+        err_d, ops_d = self.P.validate(self.conn, "u1", [{"op": "dismiss", "duty_id": "prof:pd_dis", "reason": "one-off request, not a rule"}])
+        self.assertFalse(list(err_d), list(err_d))
+        self.assertEqual(ops_d[0]["duty_id"], "pd_dis")
 
     def test_broken_profile_is_revise_without_draft_and_with_draft(self):
         import tempfile

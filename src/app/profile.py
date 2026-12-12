@@ -183,6 +183,7 @@ def _norm_pid(raw):
 
 
 def _row(c, pid):
+    pid = _norm_pid(pid)
     r = c.execute("SELECT * FROM profile_rows WHERE id=?", (pid,)).fetchone()
     if not r:
         return None
@@ -203,6 +204,7 @@ def version(c):
 
 
 def _head(c, pid):
+    pid = _norm_pid(pid)
     seen = set()
     while pid and pid not in seen:
         seen.add(pid)
@@ -599,7 +601,7 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
             _note(errs, ignored, i, "bad_op", p + ": op must be one of " + "|".join(OPS)); continue
         n = {"op": op, "reason": str(o.get("reason") or "").strip()[:300], "op_index": i}
         if op == "dismiss":
-            did = str(o.get("duty_id") or "").strip()
+            did = _norm_pid(o.get("duty_id"))
             if not did:
                 _note(errs, ignored, i, "missing_duty_id", p + ": " + HINTS["missing_duty_id"]); continue
             try:
@@ -666,7 +668,7 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
                 prev = matching_fact(active, text) or matching_fact(out, text)
                 if prev and prev.get("id"):
                     n["op"] = "supersede"
-                    n["id"] = str(prev["id"]).replace("prof:", "")
+                    n["id"] = _norm_pid(prev["id"])
                     if len(n["reason"]) < 5:
                         n["reason"] = "newer fact replaces the overlapping fact"
                     out.append(n)
@@ -679,7 +681,7 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
                 if dup and dup.get("id"):
                     # The row is already there. A repeat add closes the duty and bumps the version.
                     n["op"] = "noop"
-                    n["id"] = str(dup["id"]).replace("prof:", "")
+                    n["id"] = _norm_pid(dup["id"])
                     n["result"] = "ACCEPTED_NOOP"
                     out.append(n)
                     continue
@@ -700,7 +702,7 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
             if op in ("supersede", "retract") and len(n["reason"]) < 5:
                 _note(errs, ignored, i, "reason_short", p + ": %s needs reason (>=5 chars); the row is unchanged" % op); continue
             n["id"] = pid
-            extra_duty = str(o.get("duty_id") or "").strip()
+            extra_duty = _norm_pid(o.get("duty_id"))
             if extra_duty:
                 n["duty_id"] = extra_duty
             if op == "supersede":
@@ -929,7 +931,7 @@ def _resolve_extra_duty(c, n, row):
 
 def _close_row_duties(c, pid):
     """Close open duties whose ref_ids name this row. A repeat add must not leave the nag up."""
-    pid = str(pid or "").replace("prof:", "")
+    pid = _norm_pid(pid)
     if not pid:
         return
     for did, ref in c.execute("SELECT id, ref_ids FROM profile_duties WHERE status='open'").fetchall():
@@ -937,7 +939,7 @@ def _close_row_duties(c, pid):
             ids = json.loads(ref or "[]")
         except Exception:
             ids = []
-        flat = {str(x).replace("prof:", "") for x in ids}
+        flat = {_norm_pid(x) for x in ids}
         if pid in flat:
             c.execute(
                 "UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? WHERE id=? AND status='open'",
@@ -952,7 +954,8 @@ def _apply_ops(c, ops, eid, author, agent_name):
         op = n["op"]
         if op == "noop":
             _close_row_duties(c, n.get("id"))
-            row = _stamp_applied({"op": "add", "id": "prof:" + str(n.get("id") or ""), "result": "ACCEPTED_NOOP"}, n)
+            npid = _norm_pid(n.get("id"))
+            row = _stamp_applied({"op": "add", "id": "prof:" + npid, "result": "ACCEPTED_NOOP"}, n)
             _resolve_extra_duty(c, n, row)
             applied.append(row)
             for e in n.get("ev") or []:
@@ -973,25 +976,28 @@ def _apply_ops(c, ops, eid, author, agent_name):
             _log(c, pid, "add", None, _row(c, pid), eid, author)
             applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + pid}, n)))
         elif op == "supersede":
-            old = _row(c, n["id"])
-            pid, evs = _new_row(c, n, eid, author, agent_name, conf, supersedes=n["id"])
-            c.execute("UPDATE profile_rows SET status='superseded', superseded_by=?, reason=?, updated_at=? WHERE id=?", (pid, n["reason"], _now(), n["id"]))
-            _log(c, n["id"], "supersede", old, _row(c, pid), eid, author)
-            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + pid, "supersedes": "prof:" + n["id"]}, n)))
+            tid = _norm_pid(n["id"])
+            old = _row(c, tid)
+            pid, evs = _new_row(c, n, eid, author, agent_name, conf, supersedes=tid)
+            c.execute("UPDATE profile_rows SET status='superseded', superseded_by=?, reason=?, updated_at=? WHERE id=?", (pid, n["reason"], _now(), tid))
+            _log(c, tid, "supersede", old, _row(c, pid), eid, author)
+            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + pid, "supersedes": "prof:" + tid}, n)))
         elif op == "retract":
-            old = _row(c, n["id"])
-            c.execute("UPDATE profile_rows SET status='retracted', reason=?, updated_at=? WHERE id=?", (n["reason"], _now(), n["id"]))
-            _log(c, n["id"], "retract", old, _row(c, n["id"]), eid, author)
-            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + n["id"]}, n)))
+            tid = _norm_pid(n["id"])
+            old = _row(c, tid)
+            c.execute("UPDATE profile_rows SET status='retracted', reason=?, updated_at=? WHERE id=?", (n["reason"], _now(), tid))
+            _log(c, tid, "retract", old, _row(c, tid), eid, author)
+            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + tid}, n)))
         elif op == "confirm":
-            old = _row(c, n["id"])
+            tid = _norm_pid(n["id"])
+            old = _row(c, tid)
             evs = list(dict.fromkeys(json.loads(old["source_event_ids"] or "[]") + [eid if e == "__current__" else e for e in n.get("ev") or []]))
             evs = [e for e in evs if e and e != "unlinked"]
             c.execute("UPDATE profile_rows SET author=CASE WHEN author='server_fallback' THEN 'agent' ELSE author END, confidence=max(confidence, 0.9), "
-                      "source_event_ids=?, updated_at=? WHERE id=?", (json.dumps(evs or ["unlinked"]), _now(), n["id"]))
-            _links(c, n["id"], evs, "agent")
-            _log(c, n["id"], "confirm", old, _row(c, n["id"]), eid, author)
-            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + n["id"]}, n)))
+                      "source_event_ids=?, updated_at=? WHERE id=?", (json.dumps(evs or ["unlinked"]), _now(), tid))
+            _links(c, tid, evs, "agent")
+            _log(c, tid, "confirm", old, _row(c, tid), eid, author)
+            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + tid}, n)))
         if op in ("add", "supersede"):
             for e in n.get("ev") or []:
                 ee = eid if e == "__current__" else e
@@ -1110,7 +1116,7 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
                 _st_set(c, "l2_warned", int(_st(c, "l2_warned", 0) or 0) + 1)
             elif review:
                 _st_set(c, "l2_warned", max(int(_st(c, "l2_warned", 0) or 0), 0))
-        new_ids = [a["id"][5:] for a in applied if a.get("op") in ("add", "supersede") and a.get("result") != "ACCEPTED_NOOP"]
+        new_ids = [_norm_pid(a["id"]) for a in applied if a.get("op") in ("add", "supersede") and a.get("result") != "ACCEPTED_NOOP"]
         for key in _conflicts(c, new_ids):
             _open_duty(c, "profile_conflict", eid, "rows contradict: " + key, key, tn)
         sig = ""
@@ -1174,7 +1180,7 @@ def duties(c, tn=None):
     for did, kind, ev, sig, ref, opened in c.execute("SELECT id, kind, event_id, signal, ref_ids, opened_turn FROM profile_duties WHERE status='open' ORDER BY opened_turn").fetchall():
         d = {"id": did, "kind": kind, "event_id": (ev or "").split("::")[-1] or None, "signal": sig}
         if ref:
-            d["ids"] = ["prof:" + x for x in json.loads(ref)]
+            d["ids"] = ["prof:" + _norm_pid(x) for x in json.loads(ref) if _norm_pid(x)]
         age = tn - int(opened or 0)
         if kind == "profile_candidate":
             left = cfg("candidate_resolve_turns") - age

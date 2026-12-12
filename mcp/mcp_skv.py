@@ -3569,13 +3569,13 @@ def _no_draft_profile(profile, profile_review=None):
         "verdict": "revise",
         "saved": False,
         "seal": None,
-        "profile_errors": ["profile ops require draft/answer or use profile_apply"],
+        "profile_errors": ["profile ops require draft or answer in turn()"],
         "profile_results": [{
             "op_index": 0,
             "op": "",
             "status": "rejected",
             "error": "needs_draft",
-            "hint": "profile ops require draft/answer or use profile_apply",
+            "hint": "pass draft or answer to turn() alongside profile ops",
         }],
     }
 

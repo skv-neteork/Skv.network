@@ -25,7 +25,30 @@ def _clean_text(text):
     s = re.sub(r"\s+", " ", str(text or "")).strip()
     # Strip trailing [ev:...] already embedded by _compact_facts so it is not duplicated
     s = re.sub(r"\s*\[ev:[^\]]+\]\s*$", "", s).strip()
-    return s
+    return _qa_lead_answer(s)
+
+
+_QA_RE = re.compile(r"^Q:\s*(.*?)\s+A:\s*(.*)$", re.S)
+
+
+def _qa_lead_answer(s, q_chars=40):
+    """Recap events are stored as 'Q: <user> A: <answer> 🔐 SKV ... [ev:..]'.
+
+    Lead with the answer and keep the question as a short suffix; drop the seal.
+    Non-Q/A text is returned unchanged.
+    """
+    m = _QA_RE.match(s)
+    if not m:
+        return s
+    q, a = m.group(1).strip(), m.group(2)
+    a = re.sub(r"\s*🔐.*$", "", a).strip()
+    a = re.sub(r"\s*\[ev:[^\]]+\]\s*$", "", a).strip()
+    if not a:
+        return s
+    if q:
+        q = q if len(q) <= q_chars else q[: q_chars - 1].rstrip() + "…"
+        return "%s (на: %s)" % (a, q)
+    return a
 
 
 def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",

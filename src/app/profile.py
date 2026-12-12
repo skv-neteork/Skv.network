@@ -177,6 +177,11 @@ def _st_set(c, k, v):
     c.execute("INSERT OR REPLACE INTO profile_state (k, v) VALUES (?,?)", (k, str(v)))
 
 
+def _norm_pid(raw):
+    """Accept prof:p_... and a bare p_... as the same row id."""
+    return str(raw or "").strip().removeprefix("prof:")
+
+
 def _row(c, pid):
     r = c.execute("SELECT * FROM profile_rows WHERE id=?", (pid,)).fetchone()
     if not r:
@@ -683,7 +688,7 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
         if op in ("supersede", "retract", "confirm"):
             if not str(o.get("id") or "").strip() and str(o.get("prof_id") or o.get("profile_id") or "").strip():
                 _note(errs, ignored, i, "bad_key", p + ": " + HINTS["bad_key"]); continue
-            pid = str(o.get("id") or "").strip().replace("prof:", "")
+            pid = _norm_pid(o.get("id"))
             if not pid:
                 _note(errs, ignored, i, "missing_id", p + ": " + HINTS["missing_id"]); continue
             r = _row(c, pid)

@@ -634,6 +634,78 @@ class DutyNow(unittest.TestCase):
         self.assertNotIn("duty_now", clean)
         self.assertIsNone(vote_state.get("rejected"))
 
+    def test_duty_rules_and_empty_do_never_gate_but_a_real_debt_does(self):
+        rules = {
+            "saved": True,
+            "facts": [{"fact": "keep this fact", "ev": "e1"}],
+            "cubes": [{"cube_id": "cube_abcdef1234", "essence": "ship"}],
+            "ctx": {"lines": ["m1 a real line"]},
+            "duties": [{"id": "duty_rules", "rules": ["be brief"]}],
+        }
+        state = {"miss": {"other": 17}, "turn": 17, "gate_kind": "other"}
+        for n in range(17):
+            out = D.apply(dict(rules), {"state": state, "message": "tick %s" % n})
+            self.assertNotIn("context_gate", out, n)
+            self.assertNotIn("gate_info", out, n)
+            self.assertEqual(out["facts"], rules["facts"])
+            self.assertEqual(out["cubes"], rules["cubes"])
+        self.assertEqual(int(state["miss"].get("other") or 0), 17)
+
+        empty = {
+            "saved": True,
+            "facts": [{"fact": "keep this fact"}],
+            "ctx": {"lines": ["m1"]},
+            "duties": [{"id": "l1", "kind": "l1", "do": ""}],
+        }
+        empty_state = {"miss": {"l1": 17}, "turn": 17, "gate_kind": "l1"}
+        out = D.apply(empty, {"state": empty_state, "message": "no action"})
+        self.assertNotIn("context_gate", out)
+        self.assertEqual(out["facts"][0]["fact"], "keep this fact")
+        self.assertEqual(int(empty_state["miss"].get("l1") or 0), 17)
+
+        other = {
+            "saved": True,
+            "facts": [{"fact": "keep this fact"}],
+            "duties": [{"id": "extra", "do": "something else"}],
+        }
+        other_state = {"miss": {"other": 9}, "turn": 9}
+        out = D.apply(other, {"state": other_state, "message": "other"})
+        self.assertNotIn("context_gate", out)
+        self.assertEqual(int(other_state["miss"].get("other") or 0), 9)
+
+        due = {
+            "saved": True,
+            "facts": [{"fact": "hide me", "ev": "e1"}, {"kind": "prohibition", "fact": "never share secrets"}],
+            "cubes": [{"cube_id": "cube_abcdef1234"}],
+            "ctx": {"lines": ["m1"]},
+            "summary_due": {"l1": "send the stages", "l1_source_event_ids": ["e1"]},
+        }
+        due_state = {"miss": {"l1": 3}, "turn": 3}
+        out = D.apply(due, {"state": due_state, "message": "fourth"})
+        self.assertEqual(out["context_gate"], "GATED")
+        info = out["gate_info"]
+        self.assertEqual(info["withheld"], ["memory.hits", "facts", "ctx", "cubes"])
+        self.assertIn("l1", info["why"])
+        self.assertIn("gate_at=4", info["why"])
+        self.assertIn("4", info["why"])
+        self.assertTrue(str(info["unlock_call"]).strip())
+        self.assertIn("l1_summary", info["unlock_call"])
+        self.assertEqual(out["cubes"], [])
+
+        prof = {
+            "saved": True,
+            "facts": [{"fact": "hide me"}],
+            "cubes": [{"cube_id": "cube_abcdef1234"}],
+            "ctx": {"lines": ["m1"]},
+            "profile_duties": [{"id": "pd_1", "do": "confirm or retract the row", "ids": ["prof:p_1"]}],
+        }
+        prof_state = {"miss": {"profile": 4}, "turn": 4, "gate_kind": "profile"}
+        out = D.apply(prof, {"state": prof_state, "message": "still open"})
+        self.assertEqual(out["context_gate"], "GATED")
+        self.assertEqual(out["gate_info"]["withheld"], ["memory.hits", "facts", "ctx", "cubes"])
+        self.assertIn("profile", out["gate_info"]["why"])
+        self.assertEqual(out["gate_info"]["unlock_call"], "confirm or retract the row")
+
 
 if __name__ == "__main__":
     unittest.main()

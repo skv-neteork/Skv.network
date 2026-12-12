@@ -709,6 +709,25 @@ def _key(user, session):
     return (str(user or "env") + "|" + str(session or "s"))[:160]
 
 
+_GATE_KINDS = ("l1", "l2", "profile", "unsealed", "cube", "vote")
+
+
+def _gateable(item):
+    """Miss and GATED only for a debt the agent can actually close."""
+    if not isinstance(item, dict):
+        return False
+    if str(item.get("id") or "") == "duty_rules":
+        return False
+    kind = str(item.get("kind") or "")
+    if kind not in _GATE_KINDS:
+        return False
+    do = str(item.get("do") or "").strip()
+    if do:
+        return True
+    # _render fills the cube close when the packet omitted do.
+    return kind == "cube"
+
+
 def apply(resp, ctx=None):
     """Fold the reminder blocks into one duty_now. Gate facts and cubes from the 4th miss.
 
@@ -797,7 +816,8 @@ def apply(resp, ctx=None):
             chosen.get("kind") == result.get("kind") or str(chosen.get("id")) == str(result.get("id"))
         )
     )
-    if chosen and not is_context and not not_saved and not rejected_now and not closed_chosen:
+    gateable = _gateable(chosen)
+    if chosen and gateable and not is_context and not not_saved and not rejected_now and not closed_chosen:
         kind = chosen.get("kind") or "other"
         state["miss"][kind] = int(state["miss"].get(kind) or 0) + 1
         if int(state["miss"][kind]) >= GATE_AT:
@@ -805,7 +825,8 @@ def apply(resp, ctx=None):
     gated = False
     # A close in this call lifts the gate even when another debt remains.
     # A REJECTED close gets one full turn before the counter moves.
-    if chosen and not bypass and not rejected_now and not accepted:
+    # duty_rules, kind other, and an empty do never count and never hide context.
+    if chosen and gateable and not bypass and not rejected_now and not accepted:
         kind = chosen.get("kind") or "other"
         gated = int(state["miss"].get(kind) or 0) >= GATE_AT
     if gated:
@@ -813,10 +834,23 @@ def apply(resp, ctx=None):
         resp["context_gate"] = "GATED"
     else:
         resp.pop("context_gate", None)
+        resp.pop("gate_info", None)
     if chosen:
         resp["duty_now"] = _render(chosen, state, queued, ctx.get("author_cube") or "")
         resp["duty_now"]["reminded"] = int(state["miss"].get(chosen.get("kind") or "other") or 0)
         resp["next_step"] = resp["duty_now"].get("do") or ""
+        if gated:
+            shown = resp["duty_now"]
+            resp["gate_info"] = {
+                "withheld": ["memory.hits", "facts", "ctx", "cubes"],
+                "why": "debt '%s' (%s) open for %s turns (gate_at=%s)" % (
+                    shown.get("id") or chosen.get("id") or "",
+                    shown.get("kind") or chosen.get("kind") or "",
+                    int(shown.get("reminded") or 0),
+                    GATE_AT,
+                ),
+                "unlock_call": str(shown.get("do") or ""),
+            }
     else:
         resp.pop("duty_now", None)
         if accepted:

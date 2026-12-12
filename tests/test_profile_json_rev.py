@@ -142,6 +142,60 @@ class ProfileJsonRev(unittest.TestCase):
         errs, _kept = self.P.validate(self.conn, "u1", "{")
         self.assertEqual(getattr(errs, "ignored", [])[0]["reason"], "invalid_json")
 
+    def test_bare_id_and_prefixed_id_are_the_same_row(self):
+        got = self.P.apply("u1", "u1::e1", "msg", "ans", [self._add()])
+        full = got["profile_applied"][0]["id"]
+        bare = full.replace("prof:", "")
+        self.assertTrue(full.startswith("prof:"))
+        self.assertTrue(bare.startswith("p_"))
+        err_b, ops_b = self.P.validate(self.conn, "u1", [{"op": "confirm", "id": bare}])
+        err_f, ops_f = self.P.validate(self.conn, "u1", [{"op": "confirm", "id": full}])
+        self.assertFalse(list(err_b), list(err_b))
+        self.assertFalse(list(err_f), list(err_f))
+        self.assertEqual(ops_b[0]["id"], bare)
+        self.assertEqual(ops_f[0]["id"], bare)
+        got = self.P.apply("u1", "u1::e2", "msg", "ans", [{"op": "confirm", "id": bare}])
+        self.assertFalse(got.get("profile_errors"), got.get("profile_errors"))
+        self.assertEqual(got["duty_result"]["status"], "ACCEPTED")
+
+    def test_broken_profile_is_revise_without_draft_and_with_draft(self):
+        import inspect
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mcp"))
+        import mcp_skv
+        ops = [{"op": "retract", "id": "p_missing", "reason": "no"}]
+        seen = {}
+
+        def fake(method, path, body=None, **kwargs):
+            seen["path"] = path
+            return {
+                "ok": False,
+                "errors": ["profile[0]: reason too short"],
+                "profile_ignored": [{"op_index": 0, "reason": "reason_short"}],
+            }
+
+        old = mcp_skv._req
+        mcp_skv._req = fake
+        try:
+            out = mcp_skv._no_draft_profile(ops, None)
+            self.assertIsNone(mcp_skv._no_draft_profile("", None))
+            self.assertIsNone(mcp_skv._no_draft_profile([], {}))
+            self.assertIsNone(mcp_skv._no_draft_profile("[]", "null"))
+        finally:
+            mcp_skv._req = old
+        self.assertEqual(seen.get("path"), "/profile/precheck")
+        self.assertEqual(out["verdict"], "revise")
+        self.assertFalse(out["saved"])
+        self.assertIsNone(out["seal"])
+        self.assertTrue(out["profile_errors"])
+        drafted = mcp_skv.profile_revise_response(ops, {
+            "ok": False,
+            "errors": ["profile[0]: reason too short"],
+        })
+        self.assertEqual(drafted["verdict"], "revise")
+        self.assertTrue(drafted["profile_errors"])
+        src = inspect.getsource(mcp_skv._turn_core)
+        self.assertGreaterEqual(src.count("_no_draft_profile("), 2)
+
     def test_split_portfolio_peels_a_profile_json_string(self):
         from app.t89_rules import split_portfolio
         raw = json.dumps([self._add()])

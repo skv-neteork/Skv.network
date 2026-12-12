@@ -3528,6 +3528,47 @@ def profile_revise_response(profile, pc, profile_review=None):
     return body
 
 
+def _profile_blank(value):
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip() in ("", "[]", "{}", "null")
+    if isinstance(value, (list, dict)) and not value:
+        return True
+    return False
+
+
+def _no_draft_profile(profile, profile_review=None):
+    """A context-only turn must not drop a sent profile. None when nothing was sent."""
+    if _profile_blank(profile) and _profile_blank(profile_review):
+        return None
+    try:
+        pc = _req("POST", "/profile/precheck", _uid_body({
+            "profile": profile or None,
+            "profile_review": profile_review or None,
+            "has_l2": False,
+        }))
+    except Exception:
+        pc = {"ok": False, "error": "profile precheck failed"}
+    pc = pc if isinstance(pc, dict) else {"ok": False, "error": "profile precheck failed"}
+    bad = profile_revise_response(profile, pc, profile_review)
+    if bad:
+        return bad
+    return {
+        "verdict": "revise",
+        "saved": False,
+        "seal": None,
+        "profile_errors": ["profile ops require draft/answer or use profile_apply"],
+        "profile_results": [{
+            "op_index": 0,
+            "op": "",
+            "status": "rejected",
+            "error": "needs_draft",
+            "hint": "profile ops require draft/answer or use profile_apply",
+        }],
+    }
+
+
 def profile_pass_fields(pc, saved):
     """Profile keys copied onto a turn that saved. Precheck acks fill anything /remember left out."""
     from app import profile as _prof
@@ -3673,6 +3714,11 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
     except Exception:
         pass
     if not draft and compact:
+        _badp = _no_draft_profile(profile, profile_review)
+        if _badp:
+            _badp["compact"] = True
+            _badp["mode"] = "context"
+            return _dumps(_with_gap(_badp))
         cg_commit()
         _cres = _with_gap({"mode": "context", "compact": True, "facts": facts, **_nim, **cg, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, True), "next": "self-check, then turn(user_message, answer=<final>, compact=true)", **_rsx})
         try:
@@ -3682,6 +3728,10 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         _cres = _accept_summary_on_context(_cres, session_id, l1_summary, l2_summary, source_event_ids)
         return _dumps(_cres)
     if not draft:
+        _badp = _no_draft_profile(profile, profile_review)
+        if _badp:
+            _badp["mode"] = "context"
+            return _dumps(_with_gap(_badp))
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
                        **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx})
         _plain = _accept_summary_on_context(_plain, session_id, l1_summary, l2_summary, source_event_ids)

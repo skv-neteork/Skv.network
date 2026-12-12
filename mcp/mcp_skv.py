@@ -3577,6 +3577,7 @@ def _no_draft_profile(profile, profile_review=None):
             "error": "needs_draft",
             "hint": "pass draft or answer to turn() alongside profile ops",
         }],
+        "next": "profile ops were not applied on context-only turn; pass draft or answer to turn() alongside profile ops",
     }
 
 
@@ -3736,7 +3737,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         _cres = _accept_summary_on_context(_cres, session_id, l1_summary, l2_summary, source_event_ids)
         if _badp:
             _cres.update({k: v for k, v in _badp.items() if k != "next"})
-            _cres["next"] = _badp.get("next") or "profile ops were not applied on context-only turn; fix profile or pass draft/answer (or use profile_apply)"
+            _cres["next"] = _badp.get("next") or "profile ops were not applied on context-only turn; fix profile or pass draft/answer"
         return _dumps(_cres)
     if not draft:
         _badp = _no_draft_profile(profile, profile_review)
@@ -3745,7 +3746,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         _plain = _accept_summary_on_context(_plain, session_id, l1_summary, l2_summary, source_event_ids)
         if _badp:
             _plain.update({k: v for k, v in _badp.items() if k != "next"})
-            _plain["next"] = _badp.get("next") or "profile ops were not applied on context-only turn; fix profile or pass draft/answer (or use profile_apply)"
+            _plain["next"] = _badp.get("next") or "profile ops were not applied on context-only turn; fix profile or pass draft/answer"
         return _dumps(_plain)
     clean = re.sub(r"\n?🔐 SKV \|[^\n]*", "", draft).rstrip()
     # deterministic check: cited ids must exist in THIS account

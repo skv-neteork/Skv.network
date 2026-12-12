@@ -218,9 +218,13 @@ class ProfileJsonRev(unittest.TestCase):
 
         # Real _turn_core(draft="", compact=False and True) keeps context contract + posts l1_summary
         calls = []
+        precheck_ok = False
+
         def fake_turn_req(method, path, body=None, **kwargs):
             calls.append((method, path, body))
             if path == "/profile/precheck":
+                if precheck_ok:
+                    return {"ok": True, "errors": []}
                 return {
                     "ok": False,
                     "errors": ["profile[0]: reason too short"],
@@ -261,6 +265,21 @@ class ProfileJsonRev(unittest.TestCase):
                     self.assertIn("self_check", res)
                     self.assertTrue(res["profile_errors"])
                     self.assertTrue(any(p == "/remember" and b.get("l1_summary") for _, p, b in calls), is_compact)
+
+                # Valid profile ops on a context-only turn -> needs_draft revise without mentioning profile_apply
+                precheck_ok = True
+                for is_compact in (False, True):
+                    raw_ok = mcp_skv._turn_core(
+                        user_message="hello", draft="", compact=is_compact,
+                        profile=[self._add()],
+                    )
+                    res_ok = json.loads(raw_ok)
+                    self.assertEqual(res_ok["mode"], "context")
+                    self.assertEqual(res_ok["verdict"], "revise")
+                    self.assertFalse(res_ok["saved"])
+                    self.assertEqual(res_ok["profile_results"][0]["error"], "needs_draft")
+                    self.assertNotIn("profile_apply", res_ok.get("next", ""))
+                    self.assertNotIn("profile_apply", " ".join(res_ok.get("profile_errors") or []))
             finally:
                 mcp_skv.COMPACT_DB = old_db
                 for k, v in saved_attrs.items():

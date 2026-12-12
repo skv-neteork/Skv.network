@@ -750,10 +750,10 @@ def check_review(c, review, has_l2):
 def _due_mark(c, ops):
     """[PROFILE ✗] when an open candidate is older than candidate_resolve_turns and this turn's ops do not resolve it."""
     cur = int(_st(c, "turn_n", 0) or 0) + 1
-    resolved = {o.get("duty_id") for o in ops if o.get("op") == "dismiss"}
+    resolved = {_norm_pid(o.get("duty_id")) for o in ops if o.get("op") == "dismiss" and _norm_pid(o.get("duty_id"))}
     evs = {e for o in ops for e in (o.get("ev") or [])}
     for did, ev, opened in c.execute("SELECT id, event_id, opened_turn FROM profile_duties WHERE status='open' AND kind='profile_candidate'").fetchall():
-        if did in resolved or ev in evs:
+        if _norm_pid(did) in resolved or ev in evs:
             continue
         if cur - int(opened or 0) > cfg("candidate_resolve_turns"):
             return "[PROFILE ✗]"
@@ -907,7 +907,7 @@ def _stamp_applied(row, n):
 
 def _resolve_extra_duty(c, n, row):
     """Close an optional duty_id. A missing or already closed duty does not fail the row op."""
-    did = str((n or {}).get("duty_id") or "").strip()
+    did = _norm_pid((n or {}).get("duty_id"))
     if not did:
         return row
     row["duty_id"] = did

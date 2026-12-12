@@ -70,6 +70,8 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
         if not sev:
             return
         full_eid = str(raw_eid or sev).strip()
+        if full_eid.startswith("ev:"):
+            full_eid = full_eid[3:].strip() or sev
         rec = pool.get(sev)
         if rec is None:
             rec = {

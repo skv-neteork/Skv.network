@@ -1549,7 +1549,7 @@ def memory_consult(
         hits = _hits(query, 8, lines)
         return _dumps({"legacy": "memory_consult is legacy: use turn(user_message, draft) every turn (or memory_search)",
                        "hits": hits, "n": len(hits), "sensitive": "items with sensitive=true state a secret-like value: do not repeat it unless the user asks", "order": "newest first; entity-match items come from exact keyword recall (RU/EN) and are never dropped by the relevance cut; superseded_by marks older/contradicted entries",
-                       "full_text": "memory_search(focus_event_id=event_id)", "next_seal": SEAL_FMT.format(n=_last_seal() + 1)})
+                       "full_text": "memory_get(event_id=event_id)", "next_seal": SEAL_FMT.format(n=_last_seal() + 1)})
     data = _req("POST", "/memory", body)
     if isinstance(data, dict):
         try:
@@ -2068,7 +2068,7 @@ def memory_dig(query: str = "", focus_event_id: str = "", radius: int = 2, focus
         if not hits:
             out["status"] = "not_found"; out["agent_must"] = "Say you do not know. Do not invent a fact."
         else:
-            out["next"] = "Cite facts as [ev:<ev>]. more around #1: memory_search(focus_event_id=<ev>)"
+            out["next"] = "Cite facts as [ev:<ev>]. more around #1: memory_get(event_id=<ev>)"
         return _dumps(out)
     if focus_id:
         r = _req("POST", "/memory/source", _uid_body({"query": focus_id, "query_text": focus_id}))
@@ -2077,7 +2077,7 @@ def memory_dig(query: str = "", focus_event_id: str = "", radius: int = 2, focus
             r["related_event_ids"] = [_sh(e) for e in r.get("related_event_ids") or []]
             r["sources"] = [{"ev": _sh(x.get("event_id")), "date": x.get("date"), "text": _shrink(x.get("text") or "", 200)} for x in r.get("sources") or []]
             r["text"] = _shrink(r.get("text") or "", 700)
-            r["next"] = "Cite as [ev:<ev>]. more around #1: memory_search(focus_event_id=<ev>)"
+            r["next"] = "Cite as [ev:<ev>]. more around #1: memory_get(event_id=<ev>)"
             if len(r["source_event_ids"]) > 40:
                 r["source_event_ids"] = r["source_event_ids"][:20] + ["..."] + r["source_event_ids"][-20:]
         return _dumps(r)
@@ -2105,7 +2105,7 @@ def memory_dig(query: str = "", focus_event_id: str = "", radius: int = 2, focus
     if not any(out.values()):
         out["status"] = "not_found"; out["agent_must"] = "Say you do not know. Do not invent a fact."
     else:
-        out["next"] = "Cite facts as [ev:<ev>]. more around #1: memory_search(focus_event_id=<ev>); more results: memory_search(query=..., offset=5)"
+        out["next"] = "Cite facts as [ev:<ev>]. more around #1: memory_get(event_id=<ev>); more results: memory_search(query=..., offset=5)"
     return _dumps(out)
 
 
@@ -2159,7 +2159,10 @@ def memory_get(event_id: str, radius: int = 1) -> str:
     if not eid:
         return _dumps({"ok": False, "error": "event_id is required"})
     from urllib.parse import quote
-    rad = max(0, min(int(radius or 0), 4))
+    try:
+        rad = max(0, min(int(radius or 0), 4))
+    except (TypeError, ValueError):
+        rad = 1
     res = _req("GET", "/event/" + quote(eid, safe=""), params={"radius": rad})
     if not isinstance(res, dict):
         return _dumps({"ok": False, "error": "event lookup failed", "event_id": eid})
@@ -3411,6 +3414,8 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         if isinstance(o, dict):
             _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as)
             o = _duty_shape(o, user_message, session_id, duty_reason)
+            if isinstance(o, dict):
+                o.pop("_mem_v2_done", None)
         return res if isinstance(res, str) else _dumps(o)
     _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts)
     try:
@@ -3424,6 +3429,8 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         _pin_last(o, "next_step")
     except Exception:
         pass
+    if isinstance(o, dict):
+        o.pop("_mem_v2_done", None)
     return _dumps(o)
 
 

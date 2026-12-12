@@ -1299,6 +1299,7 @@ async def get_event_detail(event_id: str, radius: int = 0):
     """Возвращает полный текст события по ID (и опционально ±radius соседей по rowid)."""
     import sqlite3
     user_part = event_id.split("::")[0] if "::" in event_id else "test_user"
+    tail = event_id.split("::")[-1].strip()
     db_name = user_part.replace("@", "").replace(".", "")
 
     import os as _os, re as _re
@@ -1306,40 +1307,52 @@ async def get_event_detail(event_id: str, radius: int = 0):
     neighbours = []
     rad = max(0, min(int(radius or 0), 4))
     _p = ""
-    for _dn in dict.fromkeys([db_name, db_name.replace("+", ""), _re.sub(r"[^A-Za-z0-9_\-]", "", db_name)]):
-        _p = f"/data/skv/metadata_store/{_dn}.db"
-        if not _os.path.exists(_p):
+    candidates = [db_name, db_name.replace("+", ""), _re.sub(r"[^A-Za-z0-9_\-]", "", db_name)]
+    if "::" not in event_id and _os.path.isdir("/data/skv/metadata_store"):
+        for fn in sorted(_os.listdir("/data/skv/metadata_store")):
+            if fn.endswith(".db"):
+                candidates.append(fn[:-3])
+    for _dn in dict.fromkeys(candidates):
+        _cp = f"/data/skv/metadata_store/{_dn}.db"
+        if not _os.path.exists(_cp):
             continue
-        conn = sqlite3.connect(_p, timeout=30)
+        conn = sqlite3.connect(_cp, timeout=30)
         try:
             cur = conn.cursor()
-            cur.execute(
-                "SELECT rowid, event_id, time_str, essence, raw_dialogue, links_json, messages_count "
-                "FROM event_metadata WHERE event_id = ?",
-                (event_id,),
-            )
-            row = cur.fetchone()
+            try:
+                cur.execute(
+                    "SELECT rowid, event_id, time_str, essence, raw_dialogue, links_json, messages_count "
+                    "FROM event_metadata WHERE event_id = ? OR event_id LIKE ? ORDER BY (event_id = ?) DESC, rowid DESC LIMIT 1",
+                    (event_id, "%::" + tail, event_id),
+                )
+                row = cur.fetchone()
+            except sqlite3.OperationalError:
+                row = None
+            if row:
+                _p = _cp
             if row and rad > 0:
-                rid = row[0]
-                before = cur.execute(
-                    "SELECT event_id, time_str, essence, raw_dialogue FROM event_metadata "
-                    "WHERE rowid < ? ORDER BY rowid DESC LIMIT ?",
-                    (rid, rad),
-                ).fetchall()
-                after = cur.execute(
-                    "SELECT event_id, time_str, essence, raw_dialogue FROM event_metadata "
-                    "WHERE rowid > ? ORDER BY rowid ASC LIMIT ?",
-                    (rid, rad),
-                ).fetchall()
-                for ne, nt, ness, nraw in list(reversed(before)) + list(after):
-                    neighbours.append({
-                        "ev": ne.split("::")[-1],
-                        "event_id": ne,
-                        "time": nt,
-                        "text": str(nraw or ness or "")[:400],
-                    })
-        except sqlite3.OperationalError:
-            row = None
+                # neighbour errors must never turn an existing event into 404
+                try:
+                    rid = row[0]
+                    before = cur.execute(
+                        "SELECT event_id, time_str, essence, raw_dialogue FROM event_metadata "
+                        "WHERE rowid < ? ORDER BY rowid DESC LIMIT ?",
+                        (rid, rad),
+                    ).fetchall()
+                    after = cur.execute(
+                        "SELECT event_id, time_str, essence, raw_dialogue FROM event_metadata "
+                        "WHERE rowid > ? ORDER BY rowid ASC LIMIT ?",
+                        (rid, rad),
+                    ).fetchall()
+                    for ne, nt, ness, nraw in list(reversed(before)) + list(after):
+                        neighbours.append({
+                            "ev": ne.split("::")[-1],
+                            "event_id": ne,
+                            "time": nt,
+                            "text": str(nraw or ness or "")[:400],
+                        })
+                except Exception:
+                    neighbours = []
         finally:
             conn.close()
         if row:

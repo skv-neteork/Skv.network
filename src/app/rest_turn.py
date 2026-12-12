@@ -847,6 +847,8 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 compact=bool(payload.get("compact")),
                 is_rest=True,
             )
+            if isinstance(payload, dict):
+                payload.pop("_mem_v2_done", None)
             from app.turn_pack import collapse_rule_echoes
             from app.t89_rules import pin_last
             collapse_rule_echoes(payload)

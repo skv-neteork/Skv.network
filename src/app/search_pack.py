@@ -5,7 +5,7 @@ Pipeline: retrieve wide (vector ~80, FTS ~80, name-exact ~40) -> wrrf -> top 50 
 Each hit: centre verbatim (cap ~400 tokens) + neighbours +-1 (widen to +-2 when short)
 + covering L1 + L2 + ev ids + absolute date + match_reason.
 Budget default 3000 tokens; N = floor(budget/600) clamped 3..10.
-Never silent-cut: truncated flag + hint to memory_search(focus_event_id=...).
+Never silent-cut: truncated flag + hint to memory_get(event_id=...).
 """
 import json, os, re, sqlite3, time
 from datetime import datetime, timedelta

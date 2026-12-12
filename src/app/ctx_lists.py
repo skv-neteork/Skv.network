@@ -325,6 +325,11 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
         return reply
     if not isinstance(reply, dict):
         return reply
+
+    already_merged = bool(reply.get("_mem_v2_done"))
+    if already_merged and not facts:
+        return reply
+
     list_a, list_b = for_turn(
         user, msg, search_as=sa, associations=assoc,
         allow_ids=allow_ids,
@@ -359,6 +364,7 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
         pass
 
     if mem_v2:
+        prev_expand = (reply.get("memory") or {}).get("expand") if already_merged and isinstance(reply.get("memory"), dict) else None
         mem, short_map, alias_facts = _mm.build_memory(
             facts=facts or [],
             list_a=list_a,
@@ -367,22 +373,26 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
             search_as=sa,
             b_floor=b_cos(),
         )
-        old_map = load_map(session_id or "", None)
-        expand_sids = parse_expand_ids(used_ids)
-        used_sids = parse_short_ids(used_ids)
-        mark_event_ids = [
-            old_map[sid] for sid in used_sids
-            if sid not in expand_sids and sid in old_map
-        ]
-        if mark_event_ids:
-            mark_used(session_id or "", mark_event_ids)
-        if expand_sids:
-            expanded = expand_items(session_id or "", expand_sids, path, None)
-            if expanded:
-                mem["expand"] = expanded
-                record_expand(session_id or "", expanded)
+        if not already_merged:
+            old_map = load_map(session_id or "", None) or {}
+            expand_sids = parse_expand_ids(used_ids)
+            used_sids = parse_short_ids(used_ids)
+            mark_event_ids = [
+                old_map[sid] for sid in used_sids
+                if sid not in expand_sids and sid in old_map
+            ]
+            if mark_event_ids:
+                mark_used(session_id or "", mark_event_ids)
+            if expand_sids:
+                expanded = expand_items(session_id or "", expand_sids, path, None)
+                if expanded:
+                    mem["expand"] = expanded
+                    record_expand(session_id or "", expanded)
+        elif prev_expand:
+            mem["expand"] = prev_expand
         save_map(session_id or "", short_map, None)
         reply["memory"] = mem
+        reply["_mem_v2_done"] = True
         reply.pop("ctx", None)
         reply.pop("facts_note", None)
         reply.pop("facts_seen", None)

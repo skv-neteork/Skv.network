@@ -592,10 +592,19 @@ def expand_items(session, sids, db_path, conn=None):
                     l1 = (str(row[0]) if row and row[0] else "")[:1200]
                     raw = ""
                 else:
-                    row = conn_db.execute("SELECT rowid, raw_dialogue FROM event_metadata WHERE event_id=?", (eid,)).fetchone()
+                    if eid.startswith("ev:"):
+                        eid = eid[3:].strip()
+                    row = conn_db.execute("SELECT rowid, raw_dialogue, event_id FROM event_metadata WHERE event_id=?", (eid,)).fetchone()
+                    if row is None and "::" not in eid and eid:
+                        # short ev in the saved map: resolve like the direct +ev branch
+                        row = conn_db.execute(
+                            "SELECT rowid, raw_dialogue, event_id FROM event_metadata WHERE event_id LIKE ? ORDER BY rowid DESC LIMIT 1",
+                            ("%::" + eid,),
+                        ).fetchone()
                     if row is None:
                         continue
                     rid, raw = row[0], row[1] or ""
+                    eid = row[2] or eid
                     if raw.startswith("[archived] "):
                         try:
                             from app import archive_store

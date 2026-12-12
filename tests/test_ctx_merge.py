@@ -104,6 +104,90 @@ class TestCtxMerge(unittest.TestCase):
             self.assertEqual(items[0]["event_id"], "u1::remember_1002")
             self.assertIn("while_away event 1002", items[0]["raw"])
 
+    ENV = {"SKV_MEMORY_V2": "1", "SKV_CTX_V2": "1"}
+
+    def test_attach_double_call_preserves_expand(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._make_db(td)
+            fake_a1 = [{"event_id": "u1::remember_1001", "date": "2026-11-28", "cos": 0.61, "text": "Хирург клиника"}]
+            fake_a2 = [{"event_id": "u1::remember_1003", "date": "2026-11-28", "cos": 0.65, "text": "Сосед после 1002"}]
+            with patch.dict(os.environ, self.ENV), patch.object(CL, "_STORE", td):
+                with patch.object(CL, "for_turn", return_value=(fake_a1, [])):
+                    CL.attach({}, "u1", message="хирург", session_id="s_dbl", compact=True, is_rest=False)
+                rep = {"compact": True}
+                with patch.object(CL, "for_turn", return_value=(fake_a2, [])):
+                    CL.attach(rep, "u1", message="дальше", session_id="s_dbl", used_ids="+m1", compact=True, is_rest=False)
+                    CL.attach(rep, "u1", message="дальше", session_id="s_dbl", used_ids="+m1", compact=True, is_rest=False)
+                exp = rep["memory"].get("expand") or []
+                self.assertEqual(len(exp), 1)
+                self.assertEqual(exp[0]["event_id"], "u1::remember_1001")
+
+    def test_attach_second_call_with_prior_facts_keeps_expand_and_facts(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._make_db(td)
+            fake_a1 = [{"event_id": "u1::remember_1001", "date": "2026-11-28", "cos": 0.61, "text": "Хирург клиника"}]
+            facts = [{"event_id": "u1::remember_1002", "time": "2026-11-28", "score": 1.0, "fact": "Факт про 1002"}]
+            with patch.dict(os.environ, self.ENV), patch.object(CL, "_STORE", td):
+                with patch.object(CL, "for_turn", return_value=(fake_a1, [])):
+                    CL.attach({}, "u1", message="x", session_id="s_dbl2", compact=True, is_rest=False)
+                rep = {"compact": True}
+                with patch.object(CL, "for_turn", return_value=([], [])):
+                    CL.attach(rep, "u1", message="y", session_id="s_dbl2", used_ids="+m1", compact=True, is_rest=False)
+                    CL.attach(rep, "u1", message="y", session_id="s_dbl2", used_ids="+m1", facts=facts, compact=True, is_rest=False)
+                self.assertEqual(rep["memory"]["expand"][0]["event_id"], "u1::remember_1001")
+                self.assertIn("remember_1002", json.dumps(rep["memory"], ensure_ascii=False))
+
+    def test_attach_fresh_session_used_ids_no_crash(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._make_db(td)
+            with patch.dict(os.environ, self.ENV), patch.object(CL, "_STORE", td), \
+                 patch.object(CL, "for_turn", return_value=([], [])):
+                out = CL.attach({}, "u1", message="m", session_id="fresh", used_ids="m1", compact=True, is_rest=False)
+                self.assertIn("memory", out)
+                out = CL.attach({}, "u1", message="m", session_id="fresh", used_ids="+ev:remember_1002", compact=True, is_rest=False)
+                self.assertIn("memory", out)
+                self.assertIn("expand", out["memory"])
+
+    def test_expand_items_short_map_values(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = self._make_db(td)
+            CV2.save_map("s_short", {"m1": "remember_1002", "m2": "ev:remember_1003"}, None)
+            items = CV2.expand_items("s_short", ["m1", "m2"], db_path, conn=None)
+            self.assertEqual([i["event_id"] for i in items], ["u1::remember_1002", "u1::remember_1003"])
+
+    def test_build_memory_short_only_row_then_expand(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = self._make_db(td)
+            list_a = [{"event_id": "ev:remember_1002", "date": "2026-11-28", "cos": 0.6, "text": "Свежий while_away"}]
+            _, smap, _ = MM.build_memory(facts=[], list_a=list_a, list_b=[], query="q", search_as="")
+            self.assertFalse(smap["m1"].startswith("ev:"))
+            CV2.save_map("s_short2", smap, None)
+            items = CV2.expand_items("s_short2", ["m1"], db_path, conn=None)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["event_id"], "u1::remember_1002")
+
+    def test_get_event_detail_bare_ev(self):
+        import asyncio
+        try:
+            from app.routers import v7_memory as V7
+        except ImportError:
+            self.skipTest("fastapi not installed in this venv")
+        with tempfile.TemporaryDirectory() as td:
+            db = self._make_db(td)
+            _c = sqlite3.connect(db)
+            _c.execute("ALTER TABLE event_metadata ADD COLUMN links_json TEXT")
+            _c.execute("ALTER TABLE event_metadata ADD COLUMN messages_count INTEGER")
+            _c.commit()
+            _c.close()
+            real_connect = sqlite3.connect
+            def fake_connect(path, *a, **k):
+                return real_connect(db, *a, **k)
+            with patch.object(V7.sqlite3 if hasattr(V7, "sqlite3") else sqlite3, "connect", side_effect=fake_connect), \
+                 patch("os.path.exists", return_value=True), patch("os.path.isdir", return_value=False):
+                r = asyncio.run(V7.get_event_detail("remember_1002", radius=1))
+                self.assertEqual(r["event_id"], "u1::remember_1002")
+                self.assertEqual(len(r["neighbours"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

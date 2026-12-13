@@ -161,6 +161,23 @@ class TestT93Orient(unittest.TestCase):
             workdesk.set_agent_status(UID, "b2", "waiting", "waiting user", conn=None)
             self.assertEqual(workdesk.agents_alert(UID, "me", CHAIN, conn=None), "build-split waiting on waiting user")
 
+        # Also verify build_light_pack when conn is room_db (no event_metadata) and events live on shelf
+        c_shelf = shelves.connect(UID)
+        try:
+            c_shelf.execute("CREATE TABLE IF NOT EXISTS event_metadata (event_id TEXT PRIMARY KEY, time_str TEXT, essence TEXT, status TEXT)")
+            c_shelf.execute("INSERT INTO event_metadata(event_id,time_str,essence) VALUES ('u_t93o::r1','2026-12-13 05:00','first')")
+            c_shelf.execute("INSERT INTO event_metadata(event_id,time_str,essence) VALUES ('u_t93o::r2','2026-12-13 05:01','second missed event')")
+            c_shelf.commit()
+        finally:
+            c_shelf.close()
+        rc = sqlite3.connect(room_path)
+        try:
+            pack = step_zero_light.build_light_pack(rc, key_id="k1", actor_id="me", uid=UID, chain_id=CHAIN, last_msg_ref="r1")
+            self.assertIn("=== DELTA since r1 ===", pack["text"])
+            self.assertIn("second missed event", pack["text"])
+        finally:
+            rc.close()
+
 
 if __name__ == "__main__":
     unittest.main()

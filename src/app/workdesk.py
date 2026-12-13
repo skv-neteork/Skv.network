@@ -281,31 +281,42 @@ def agents_alert(uid, actor_id="", chain_id="", conn=None, now=None):
         return ""
 
 
-def delta_block(conn, last_msg_ref, max_chars=450):
+def delta_block(conn, last_msg_ref, max_chars=450, uid=""):
     """Events saved after last_msg_ref (up to 4) plus the latest L1 line."""
     try:
         ref = str(last_msg_ref or "").strip()
-        if not ref or conn is None or "event_metadata" not in _tables(conn):
+        if not ref:
             return ""
-        row = conn.execute("SELECT rowid FROM event_metadata WHERE event_id=? OR event_id LIKE ? LIMIT 1",
-                           (ref, "%::" + ref)).fetchone()
-        if not row:
-            return "delta: ref not found; use memory_search"
-        n = conn.execute("SELECT COUNT(*) FROM event_metadata WHERE rowid>?", (row[0],)).fetchone()[0]
-        lines = []
-        for eid, ess in conn.execute(
-                "SELECT event_id, essence FROM event_metadata WHERE rowid>? ORDER BY rowid DESC LIMIT 4", (row[0],)).fetchall()[::-1]:
-            lines.append("[ev:%s] %s" % (str(eid).split("::")[-1][-12:], _clean(ess, 70)))
-        if n > 4:
-            lines.append("+%d older missed" % (n - 4))
-        if not lines:
-            lines.append("nothing missed")
-        if "summary_l1" in _tables(conn):
-            r = conn.execute("SELECT summary_text FROM summary_l1 ORDER BY rowid DESC LIMIT 1").fetchone()
-            if r and r[0]:
-                lines.append("L1: " + _clean(r[0], 100))
+        use_conn, owned = conn, False
+        if use_conn is None or "event_metadata" not in _tables(use_conn):
+            if not uid:
+                return ""
+            use_conn, owned = _open(uid, None)
+        try:
+            if "event_metadata" not in _tables(use_conn):
+                return ""
+            row = use_conn.execute("SELECT rowid FROM event_metadata WHERE event_id=? OR event_id LIKE ? LIMIT 1",
+                                   (ref, "%::" + ref)).fetchone()
+            if not row:
+                return "delta: ref not found; use memory_search"
+            n = use_conn.execute("SELECT COUNT(*) FROM event_metadata WHERE rowid>?", (row[0],)).fetchone()[0]
+            lines = []
+            for eid, ess in use_conn.execute(
+                    "SELECT event_id, essence FROM event_metadata WHERE rowid>? ORDER BY rowid DESC LIMIT 4", (row[0],)).fetchall()[::-1]:
+                lines.append("[ev:%s] %s" % (str(eid).split("::")[-1][-12:], _clean(ess, 70)))
+            if n > 4:
+                lines.append("+%d older missed" % (n - 4))
+            if not lines:
+                lines.append("nothing missed")
+            if "summary_l1" in _tables(use_conn):
+                r = use_conn.execute("SELECT summary_text FROM summary_l1 ORDER BY rowid DESC LIMIT 1").fetchone()
+                if r and r[0]:
+                    lines.append("L1: " + _clean(r[0], 100))
+        finally:
+            if owned and use_conn is not None:
+                use_conn.close()
         text = "\n".join(lines)
-        return text if len(text) <= max_chars else text[: max_chars - 1].rstrip() + "…"
+        return text if len(text) <= max_chars else text[: max(1, max_chars - 1)].rstrip() + "…"
     except Exception:
         return ""
 
@@ -313,7 +324,7 @@ def delta_block(conn, last_msg_ref, max_chars=450):
 def light_sections(conn, uid, chain_id="", last_msg_ref="", desk_chars=300, helpers_chars=400, delta_chars=450):
     """Text block appended to step_zero(light): WORKDESK, HELPERS, optional DELTA. '' when off or empty."""
     try:
-        if not enabled() or conn is None or not uid:
+        if not enabled() or not uid:
             return ""
         out = []
         desk = desk_summary(uid, chain_id or None, desk_chars, conn=conn, compact=True)
@@ -325,13 +336,12 @@ def light_sections(conn, uid, chain_id="", last_msg_ref="", desk_chars=300, help
                 hb = hb[:helpers_chars].rsplit("\n", 1)[0]
             out.append("=== HELPERS (name | best for | run) ===\n" + hb)
         if last_msg_ref:
-            d = delta_block(conn, last_msg_ref, delta_chars)
+            d = delta_block(conn, last_msg_ref, delta_chars, uid=uid)
             if d:
                 out.append("=== DELTA since %s ===\n%s" % (_clean(last_msg_ref, 24), d))
         return "\n\n".join(out)
     except Exception:
         return ""
-
 
 def page_one_block(uid, chain_id="", conn=None):
     """Fuller desk + helpers text for step_zero page 1 (<= ~1900 chars). '' when off."""

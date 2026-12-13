@@ -301,13 +301,11 @@ class TestT86B(unittest.TestCase):
             self.assertEqual(got["verdict"], "revise", bad)
             self.assertFalse(got["saved"])
             self.assertIsNone(got["seal"])
-        for src in ("hook", "hook:site", "guard2_ext:chatgpt", "ext"):
-            got = self.turn(uid, msg, note="", source=src, session="r", msg_ref="src-" + src)
+        for src in ("hook", "hook:site", "guard2_ext:chatgpt", "ext", "external_widget", ""):
+            got = self.turn(uid, msg, note="", source=src, session="r", msg_ref="src-" + (src or "plain"))
             self.assertTrue(got["saved"], (src, got))
             self.assertIsNotNone(got["seal"])
-        ext = self.turn(uid, msg, note="", source="external_widget", session="r", msg_ref="extn")
-        self.assertEqual(ext["verdict"], "revise")
-        self.assertFalse(ext["saved"])
+        self.assertEqual(len(self.note_ids(uid, "skv")), before)
         ctx = board.apply_turn(uid, user_message=msg, search_as="skv folder slice", note="durable decision about folders", draft="", session_id="ctx")
         self.assertEqual(ctx["verdict"], "revise")
         self.assertFalse(ctx["saved"])

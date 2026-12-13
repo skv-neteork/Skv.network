@@ -3340,7 +3340,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     else:
         _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty, duty_reason)
     _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap)
-    _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer)
+    _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=compact)
     return _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
 
 
@@ -5373,7 +5373,7 @@ def _board_gate(user_message, note, session_id, search_as, agent_token, saving, 
         return None
 
 
-def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer):
+def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=False):
     """Attach the folder slice. A missing shelf is left untouched so a stubbed test cannot create one."""
     raw = payload
     try:
@@ -5398,6 +5398,7 @@ def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, ag
             author_kind="human" if who.get("role") == "human" else "agent", source="",
             compressed=bool(compressed), context_state=context_state or "",
             event_id=o.get("event_id") or "", draft=draft or "", answer=answer or "",
+            compact=bool(compact) or bool(o.get("compact")),
         )
         if isinstance(payload, str):
             return json.dumps(painted, ensure_ascii=False, separators=(",", ":"))

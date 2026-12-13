@@ -648,8 +648,15 @@ def _migrate_projects(c):
     c.commit()
 
 
+_STOP_WORDS = frozenset({
+    "the", "and", "for", "that", "this", "with", "from", "have", "will", "your", "you", "are", "not",
+    "что", "как", "для", "при", "или", "его", "она", "они", "тут", "там", "так", "уже", "еще", "ещё",
+    "надо", "нужно", "можно", "будет", "было", "есть", "если", "только", "тоже",
+})
+
+
 def _note_tokens(s):
-    return {w for w in re.findall(r"[a-zа-яё0-9]{3,}", (s or "").lower()) if w not in _STOP and w not in _BOILER}
+    return {w for w in re.findall(r"[a-zа-яё0-9]{3,}", (s or "").lower()) if w not in _STOP_WORDS and w not in _BOILER}
 
 
 def _jaccard(a, b):
@@ -682,10 +689,8 @@ def _dup_note(c, project, text):
 def parse_note(raw):
     """'-', '@slug', 'done <ID>: ...', 'cancel <ID>: ...', 'update <ID>: ...', 'map:', 'map_ok', 'conn:', or a new note."""
     s = _strip_by(raw or "")
-    if s == "-":
+    if not s or s == "-":
         return {"op": "noop"}
-    if not s:
-        return {"op": "empty", "reason": "empty note on a saving turn; pass note='-' or a durable note"}
     low = s.lower()
     matched = re.match(r"^@([a-z0-9_-]{1,24})\s*(?::\s*(.*))?$", s, re.I)
     if matched:
@@ -712,9 +717,10 @@ def _is_hook_source(source):
 
 
 def coerce_note(note, source=""):
-    if _is_hook_source(source) and (note is None or str(note).strip() == ""):
-        return "-"
     if note is None:
+        return "-"
+    s = str(note).strip()
+    if not s:
         return "-"
     return str(note)
 
@@ -1024,16 +1030,19 @@ def project_folder_line(uid, project):
     return line
 
 
-def folder_view(uid, project):
+def folder_view(uid, project, compact=False):
     rows = [i for i in items(uid, True) if (i.get("project") or "inbox") == project]
     folder = next((i for i in rows if i.get("kind") == "folder"), None)
     mp = next((i for i in rows if i.get("item_id") == _map_id(project)), None)
     conn = next((i for i in rows if i.get("item_id") == _conn_id(project)), None)
-    tasks = [i for i in rows if i.get("kind") == "task" and i.get("status") in OPEN][:12]
-    notes = [i for i in rows if i.get("kind") in ("note", "resource") and not int(i.get("pinned") or 0) and i.get("status") not in _CLOSED][:5]
+    t_cap = 5 if compact else 12
+    n_cap = 3 if compact else 5
+    c_cap = 2 if compact else 3
+    tasks = [i for i in rows if i.get("kind") == "task" and i.get("status") in OPEN][:t_cap]
+    notes = [i for i in rows if i.get("kind") in ("note", "resource") and not int(i.get("pinned") or 0) and i.get("status") not in _CLOSED][:n_cap]
     closed = [i for i in rows if i.get("status") in ("done", "cancelled")]
     closed.sort(key=lambda i: i.get("closed_at") or "")
-    closed = closed[-3:]
+    closed = closed[-c_cap:]
     others = []
     seen = set()
     for item in items(uid, True):
@@ -1045,14 +1054,14 @@ def folder_view(uid, project):
         seen.add(slug)
         n_open = sum(1 for i in items(uid) if (i.get("project") or "") == slug and i.get("kind") == "task" and i.get("status") in OPEN)
         others.append("%s (%d)" % (slug, n_open))
-    map_body = ((mp or {}).get("body") or "")[:350]
+    map_body = ((mp or {}).get("body") or "")[: (220 if compact else 350)]
     if mp and mp.get("item_id") == "MAP_SKV_CODE":
         map_body += graph_stale_mark()
     lines = []
     if folder:
         lines.append(_attr_open(folder))
     if conn:
-        lines.append("[подключения %s] %s" % (conn.get("item_id"), (conn.get("body") or "")[:200]))
+        lines.append("[подключения %s] %s" % (conn.get("item_id"), (conn.get("body") or "")[: (120 if compact else 200)]))
     if mp:
         lines.append("[%s] %s" % (mp.get("item_id"), map_body))
     lines.extend(_attr_open(i) for i in tasks)
@@ -1063,16 +1072,18 @@ def folder_view(uid, project):
     debt = _map_debt(rows, project)
     if debt:
         lines.append(debt)
-    return {
+    out = {
         "project": project,
         "map_id": _map_id(project),
         "connections": (conn or {}).get("body") or "",
         "map": map_body,
         "lines": lines,
-        "text": "\n".join(lines),
         "other_projects": ", ".join(others),
         "map_review": debt,
     }
+    if not compact:
+        out["text"] = "\n".join(lines)
+    return out
 
 
 def board_version(uid):
@@ -1106,7 +1117,7 @@ def _sess_save(uid, session_id, project, version, turn_n, seen):
         c.close()
 
 
-def slice_for(uid, session_id, project, compressed=False):
+def slice_for(uid, session_id, project, compressed=False, compact=False):
     ver = board_version(uid)
     st = _sess_load(uid, session_id)
     n = int(st["turn_n"]) + 1
@@ -1119,7 +1130,7 @@ def slice_for(uid, session_id, project, compressed=False):
     out = {"board_version": ver, "project_folder": project_folder_line(uid, project), "active_project": project}
     if full:
         out["board_unchanged"] = False
-        out["board"] = folder_view(uid, project)
+        out["board"] = folder_view(uid, project, compact=compact)
     else:
         out["board_unchanged"] = True
     return out
@@ -1164,7 +1175,7 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
 
 def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id="s", msg_ref="",
                actor_id="", implicit=False, has_agents=False, chain_id="", key_id="", author_kind="agent",
-               source="", compressed=False, context_state="", event_id="", draft="", answer=""):
+               source="", compressed=False, context_state="", event_id="", draft="", answer="", compact=False):
     """Attach the board slice after a turn response. A blocked note is left untouched."""
     if not isinstance(payload, dict) or not uid or payload.get("board_note_blocked"):
         return payload
@@ -1189,6 +1200,7 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
         payload.update(slice_for(
             uid, session_id, project,
             compressed=bool(compressed) or str(context_state or "").lower() in ("compressed", "compacted", "reset"),
+            compact=bool(compact) or bool(payload.get("compact")),
         ))
     except Exception as exc:
         print("[board] paint skipped: %s" % type(exc).__name__, flush=True)

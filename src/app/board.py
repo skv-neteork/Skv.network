@@ -701,6 +701,13 @@ def parse_note(raw):
         return {"op": "map", "text": s.split(":", 1)[1].strip()}
     if low.startswith("conn:"):
         return {"op": "conn", "text": s.split(":", 1)[1].strip()}
+    if low.startswith("waiting:"):   # T93-ORIENT: agent status marker, not a board note
+        try:
+            from app import workdesk as _wd
+            if _wd.enabled():
+                return {"op": "waiting", "text": s.split(":", 1)[1].strip()}
+        except Exception:
+            pass
     verb = re.match(r"^(done|cancel|update)\s+([A-Za-z0-9_.-]{1,40})\s*:\s*(.*)$", s, re.I)
     if verb:
         return {"op": verb.group(1).lower(), "id": verb.group(2), "text": verb.group(3).strip()}
@@ -1204,4 +1211,17 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
         ))
     except Exception as exc:
         print("[board] paint skipped: %s" % type(exc).__name__, flush=True)
+    try:   # T93-ORIENT: own status from 'waiting:' note, one-line alert about a neighbour agent
+        from app import workdesk as _wd
+        if _wd.enabled() and actor_id and not implicit:
+            _p = parse_note(coerce_note(note, source))
+            if _p.get("op") == "waiting":
+                _wd.set_agent_status(uid, actor_id, "waiting", _p.get("text") or "")
+            else:
+                _wd.set_agent_status(uid, actor_id, "active")
+            _al = _wd.agents_alert(uid, actor_id, chain_id)
+            if _al:
+                payload["agents_alert"] = _al
+    except Exception:
+        pass
     return payload

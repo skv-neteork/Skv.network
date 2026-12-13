@@ -62,6 +62,7 @@ def ensure(conn):
             session_id TEXT DEFAULT '',
             PRIMARY KEY (key_id, id))"""
     )
+    _add(conn, "agents", (("status", "TEXT DEFAULT 'active'"), ("status_note", "TEXT DEFAULT ''")))   # T93-ORIENT, additive
     conn.execute(
         """CREATE TABLE IF NOT EXISTS step_zero_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -471,7 +471,7 @@ def rest_step_zero(info, conn, agent_token="", session_id="rest", force=False, c
     }
 
 
-def rest_step_zero_light(info, conn, agent_token="", session_id="rest", now=None):
+def rest_step_zero_light(info, conn, agent_token="", session_id="rest", now=None, last_msg_ref=""):
     """T83 light step_zero for REST /agent/step_zero(light=true)."""
     from app.step_zero_light import build_light_pack
     key_id = (info or {}).get("key_id") or ""
@@ -487,7 +487,7 @@ def rest_step_zero_light(info, conn, agent_token="", session_id="rest", now=None
             hint = REST_IDENTIFY_HINT if (who or {}).get("error") == "IDENTIFY_REQUIRED" else REST_BAD_TOKEN_HINT
     elif explicit_count(conn, key_id, (info or {}).get("chain_id") or "") > 0:
         hint = REST_IDENTIFY_HINT
-    out = build_light_pack(conn, key_id=key_id, actor_id=actor_id, now=now)
+    out = build_light_pack(conn, key_id=key_id, actor_id=actor_id, now=now, uid=(info or {}).get("user_id") or "", chain_id=(info or {}).get("chain_id") or "", last_msg_ref=last_msg_ref or "")
     if identified:
         now_ts = now.timestamp() if hasattr(now, "timestamp") else now
         mark_pack_seen(conn, key_id, actor_id, session_id or "rest", now=now_ts)

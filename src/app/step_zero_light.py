@@ -323,7 +323,7 @@ def _clip_on_line(text: str, max_chars: int) -> str:
     return cut.rstrip() + "…"
 
 
-def build_light_pack(conn, key_id: str = "", actor_id: str = "", now=None, extra_duties=None, max_chars: int = LIGHT_MAX_CHARS) -> dict:
+def build_light_pack(conn, key_id: str = "", actor_id: str = "", now=None, extra_duties=None, max_chars: int = LIGHT_MAX_CHARS, uid: str = "", chain_id: str = "", last_msg_ref: str = "") -> dict:
     """Build single-page light step_zero pack (<= max_chars) and snapshot agent_light_state."""
     now_dt = _now_dt(now)
     prev = get_agent_state(conn, key_id, actor_id) if (conn is not None and key_id and actor_id) else {}
@@ -333,14 +333,24 @@ def build_light_pack(conn, key_id: str = "", actor_id: str = "", now=None, extra
     open_hdr, board_items, duty_items = _open_items(conn, extra_duties=extra_duties)
 
     sep = "\n\n"
-    rem = max(300, int(max_chars) - len(const_text) - 3 * len(sep))
+    extra = ""
+    try:   # T93-ORIENT: WORKDESK / HELPERS / DELTA take their share of max_chars; the rest shrinks to fit
+        if uid:
+            from app import workdesk as _wd
+            extra = _wd.light_sections(conn, uid, chain_id, last_msg_ref)
+    except Exception:
+        extra = ""
+    body_max = int(max_chars) - ((len(extra) + len(sep)) if extra else 0)
+    rem = max(300, body_max - len(const_text) - 3 * len(sep))
     prof_text = _fit_section(prof_hdr, prof_items, min(rem // 3, max(120, rem - 500)), prof_detail or "step_zero(page=1)", max_items=(None if prev.get("profile_version") else 4))
     rem2 = max(200, rem - len(prof_text))
     map_text = _fit_pair(map_hdr, l2_items, l1_items, int(rem2 * 0.58), "memory_search(query=...)", extra_omitted=older_l1)
     open_text = _fit_pair(open_hdr, board_items, duty_items, max(100, rem2 - len(map_text)), "board_list() / turn")
 
     text = sep.join([const_text, prof_text, map_text, open_text])
-    text = _clip_on_line(text, max_chars)
+    text = _clip_on_line(text, body_max)
+    if extra:
+        text = text + sep + extra
     if conn is not None and key_id and actor_id:
         record_seen(conn, key_id, actor_id, now=now_dt)
     return {

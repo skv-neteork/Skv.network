@@ -46,6 +46,7 @@ class StepZeroRoomBody(BaseModel):
     context_state: str = "normal"
     page: int = 0
     light: bool = False
+    last_msg_ref: str = ""
 
 
 class RoomEventsBody(BaseModel):
@@ -148,7 +149,7 @@ def http_step_zero_room(
     conn = open_account(info)
     try:
         if req.light:
-            return rest_step_zero_light(info, conn, req.agent_token or "", req.session_id or "rest")
+            return rest_step_zero_light(info, conn, req.agent_token or "", req.session_id or "rest", last_msg_ref=req.last_msg_ref or "")
         page = req.page or 1
         room = {"ok": True, "step_zero": False, "text": "", "while_away": None}
         if page == 1:

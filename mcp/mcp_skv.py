@@ -2863,7 +2863,7 @@ def _remote_page_ok(pack) -> bool:
     return isinstance(text, str) and bool(text.strip()) and total >= 1
 
 
-def _remote_step_payload(agent_token: str = "", session_id: str = "", force: bool = False, context_state: str = "normal", page: int = 1, light: bool = False) -> dict:
+def _remote_step_payload(agent_token: str = "", session_id: str = "", force: bool = False, context_state: str = "normal", page: int = 1, light: bool = False, last_msg_ref: str = "") -> dict:
     """POST one step_zero page. Empty or failed pages stay an error, never a blank success."""
     try:
         page_n = int(page or 1)
@@ -2878,6 +2878,8 @@ def _remote_step_payload(agent_token: str = "", session_id: str = "", force: boo
     }
     if light:
         body["light"] = True
+        if last_msg_ref:
+            body["last_msg_ref"] = str(last_msg_ref)[:120]
     try:
         pack = _req("POST", "/agent/step_zero", body)
     except Exception as exc:
@@ -4464,7 +4466,27 @@ def _not_installed_reply(tool):
                    "next_action": _NEXT_INSTALL, "order": START_ORDER})
 
 
-def _step_zero_remote(page: int, force: bool, agent_token: str, session_id: str, context_state: str, light: bool = False) -> str:
+def _t93_orient_page1(res: str) -> str:
+    """T93-ORIENT: WORKDESK + HELPERS on step_zero page 1. Skipped when off, empty, or over the page cap."""
+    try:
+        from app import workdesk as _wd
+        if not _wd.enabled():
+            return res
+        _inf = _tr().get("room_info")
+        uid = ((_inf or {}).get("user_id") if isinstance(_inf, dict) else "") or USER or _caller_id()
+        blk = _wd.page_one_block(uid, ((_inf or {}).get("chain_id") if isinstance(_inf, dict) else "") or "")
+        if not blk:
+            return res
+        from app.memory_pack888 import STEP_ZERO_MAX_JSON
+        o = json.loads(res)
+        o["text"] = blk + "\n\n" + (o.get("text") or "")
+        new = _dumps_step_zero(o)
+        return new if len(new) <= STEP_ZERO_MAX_JSON else res
+    except Exception:
+        return res
+
+
+def _step_zero_remote(page: int, force: bool, agent_token: str, session_id: str, context_state: str, light: bool = False, last_msg_ref: str = "") -> str:
     """Client without a local database: one REST page per call, returned whole."""
     _g = _not_installed_reply("step_zero")
     if _g:
@@ -4473,7 +4495,7 @@ def _step_zero_remote(page: int, force: bool, agent_token: str, session_id: str,
     if page == 1:
         _DIET.session_reset(COMPACT_DB, _caller_id() or "env")
         _sz_seen_mark()
-    payload = _remote_step_payload(agent_token, session_id, force, context_state, page=page, light=bool(light))
+    payload = _remote_step_payload(agent_token, session_id, force, context_state, page=page, light=bool(light), last_msg_ref=last_msg_ref)
     if not _remote_page_ok(payload):
         return _step_zero_unavailable(payload)
     if light:
@@ -4524,14 +4546,14 @@ def _remote_next_n(page: int, total: int, text: str) -> str:
 
 
 @mcp.tool()
-def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session_id: str = "", context_state: str = "normal", light: bool = False) -> str:
+def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session_id: str = "", context_state: str = "normal", light: bool = False, last_msg_ref: str = "") -> str:
     """Step 3 of the start order, after constitution_install and identify. Memory pack 8/8/8 plus full CUBE 00-04 and CUBE 05, once.
     PACK888 pages: stable prefix first (constitution, profile, L2, L1, raw), then the fresh tail (open_items and the access counter). Critical marks are CRITICAL: headings inside L2/L1.
     Concatenate the text under each PACK888 line in order. turn on the user message is allowed while pages remain. done=true arrives before the last page. The constitution is inside those pages once, not a second copy.
     The same chat then continues with turn only. Do not call this again on later messages. A rotated key does step_zero once.
     Pass agent_token. Lost context: light=true (compact one-page refresh), force=true, or turn(context_state=lost)."""
     if not _room_local():
-        return _step_zero_remote(page, force, agent_token, session_id, context_state, light=bool(light))
+        return _step_zero_remote(page, force, agent_token, session_id, context_state, light=bool(light), last_msg_ref=last_msg_ref)
     if _room_local():
         _stopped = _room_block(agent_token, session_id)
         if _stopped:
@@ -4555,7 +4577,7 @@ def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session
                 uid = USER or _caller_id()
                 if uid:
                     conn = _sh.connect(uid)
-            out = build_light_pack(conn, key_id=key_id, actor_id=actor_id or "")
+            out = build_light_pack(conn, key_id=key_id, actor_id=actor_id or "", uid=((info or {}).get("user_id") if isinstance(info, dict) else "") or USER or "", chain_id=((info or {}).get("chain_id") if isinstance(info, dict) else "") or "", last_msg_ref=last_msg_ref or "")
             if conn is not None and isinstance(who, dict) and not who.get("implicit") and who.get("ok") and key_id and actor_id:
                 mark_pack_seen(conn, key_id, actor_id, session_id or "mcp")
         finally:
@@ -4609,6 +4631,7 @@ def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session
                    "text": pages[page - 1]})
     if page != 1:
         return res
+    res = _t93_orient_page1(res)
     who, info = _tr().get("room_who"), _tr().get("room_info")
     if not isinstance(who, dict) or who.get("implicit") or not who.get("ok") or not info:
         return res

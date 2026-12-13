@@ -108,7 +108,9 @@ def propagate(conn, assigned, pending):
         pass
     votes = defaultdict(Counter)
     want = set(pending)
-    for src, dst, n in conn.execute("SELECT src, dst, coalesce(n,1) FROM event_links"):
+    cols = _cols(conn, "event_links")
+    ncol = "coalesce(n,1)" if "n" in cols else "1"
+    for src, dst, n in conn.execute("SELECT src, dst, %s FROM event_links" % ncol):
         if src in want and dst in known:
             votes[src][known[dst]] += max(1, int(n or 1))
         if dst in want and src in known:

@@ -85,19 +85,19 @@ class TestT93Topics(unittest.TestCase):
                     self.assertTrue(out["ctx"].get("lines"))
 
     def test_chat_mode_caps_hits_and_prefers_personal_with_fallback(self):
-        rows = [_row("u1::k1", "skv память", 0.95), _row("u1::k2", "skv хуки", 0.9), _row("u1::p1", "день рождения", 0.8),
-                _row("u1::old", "старое без темы", 0.7), _row("u1::gen", "общее", 0.6), _row("u1::p2", "семья", 0.5),
+        rows = [_row("u1::k1", "skv память", 0.95), _row("u1::k2", "skv хуки", 0.9), _row("u1::old", "старое без темы", 0.85),
+                _row("u1::gen", "общее", 0.8), _row("u1::p1", "день рождения", 0.7), _row("u1::p2", "семья", 0.5),
                 _row("u1::p3", "выходные", 0.4)]
         ids, mem = self._hits(["general"], "1", rows, chat=True)
-        self.assertLessEqual(len(ids), 5)                            # smaller cap
-        self.assertEqual(ids[:4], ["p1", "old", "gen", "p2"])        # personal/unstamped/general first
-        self.assertNotIn("k1", ids)                                  # work-stamped pushed below the cap, not banned
-        # fewer than 3 non-work hits -> fallback to the unfiltered order
+        self.assertLessEqual(len(ids), 5)
+        self.assertEqual(ids[:3], ["p1", "p2", "p3"])
+        self.assertEqual(ids[3:], ["old", "gen"])
+        self.assertNotIn("k1", ids)
         few = [_row("u1::k1", "skv память", 0.95), _row("u1::k2", "skv хуки", 0.9), _row("u1::p1", "день рождения", 0.8)]
         ids, _ = self._hits(["general"], "1", few, chat=True)
         self.assertEqual(ids, ["k1", "k2", "p1"])
-        ranked = TP.chat_rank([{"_tp": ["skv"]}, {"_tp": ["personal"]}, {}, {"_tp": []}, {"_tp": ["skv", "personal"]}])
-        self.assertEqual([h.get("_tp") for h in ranked], [["personal"], None, [], ["skv", "personal"], ["skv"]])
+        ranked = TP.chat_rank([{"_tp": ["skv"]}, {}, {"_tp": ["personal"]}, {"_tp": []}, {"_tp": ["skv", "personal"]}])
+        self.assertEqual([h.get("_tp") for h in ranked], [["personal"], ["skv", "personal"], None, [], ["skv"]])
 
     def test_chat_mode_v1_used_ids_still_resolved(self):
         rows = [_row("u1::p1", "день рождения мамы", 0.8)]
@@ -164,6 +164,9 @@ class TestT93Topics(unittest.TestCase):
             ("u1::k2", "skv хуки", "work", ["skv"]),
             ("u1::old", "старое без темы", None, None),
             ("u1::gen", "общее", "work", ["general"]),
+            ("u1::p1", "день рождения", "chat", ["personal"]),
+            ("u1::p2", "семья", "chat", ["family"]),
+            ("u1::p3", "выходные", "chat", ["personal"]),
         ])
 
     def _hits(self, topics, v2, rows=None, chat=False):

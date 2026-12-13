@@ -35,7 +35,7 @@ _STOP = frozenset((
     "где", "когда", "тоже", "надо", "нужно", "если", "есть", "был", "была", "было", "были", "будет", "быть", "все",
     "вот", "про", "над", "под", "без", "чем", "чтобы", "ним", "нет", "да", "ага", "ок", "окей", "привет", "спасибо",
     "the", "and", "for", "with", "that", "this", "from", "have", "has", "was", "are", "you", "not", "but", "can",
-    "его", "её", "эти", "этот", "эту", "этой", "тот", "той", "того", "они", "ему", "ней", "них", "сам", "сама",
+    "её", "эти", "этот", "эту", "этой", "тот", "той", "того", "они", "ему", "ней", "них", "сам", "сама",
 ))
 
 _CARD = contextvars.ContextVar("skv_topics_card", default=None)
@@ -144,9 +144,15 @@ def current_card():
 
 
 def last_resolved():
-    """(mode, topic) resolved for this turn by search_context, for metrics. Defaults to ("work", "general")."""
+    """(mode, topic) resolved for this turn by search_context, for metrics. Defaults to card or ("work", "general")."""
     got = _LAST.get()
-    return got if got else ("work", GENERAL)
+    if got:
+        return got
+    card = _CARD.get()
+    if isinstance(card, dict):
+        topics = card.get("topics") or []
+        return (card.get("mode") or "work"), (topics[0] if topics else GENERAL)
+    return "work", GENERAL
 
 
 def strip_header(search_as):
@@ -485,22 +491,29 @@ def filter_by_topic(hits, topics, min_keep=MIN_KEEP):
 # Chat mode keeps a reduced memory search: personal / chat / unstamped (general) events first, work-stamped
 # events pushed down but never banned; fewer than CHAT_MIN_KEEP non-work hits -> unfiltered order.
 
-def _is_work_stamped(h):
+def _chat_tier(h):
+    """0 = explicit personal/chat/family, 1 = unstamped/general, 2 = work-stamped."""
+    if not isinstance(h, dict):
+        return 1
     tp = h.get("_tp") if "_tp" in h else h.get("topics")
     if not tp:
-        return False
-    return not (set(tp) & PERSONAL_TOPICS)
+        return 1
+    if set(tp) & PERSONAL_TOPICS:
+        return 0
+    return 2
 
 
 def chat_rank(hits, min_keep=CHAT_MIN_KEEP):
-    """Personal-first order. Non-work hits (personal/chat/unstamped/general) first, work-stamped after.
+    """Personal-first order: explicit personal/family (0) -> unstamped/general (1) -> work-stamped (2).
     Fewer than min_keep non-work hits: original order (fallback)."""
     hits = list(hits or [])
-    nonwork = [h for h in hits if not (isinstance(h, dict) and _is_work_stamped(h))]
+    nonwork = [h for h in hits if _chat_tier(h) < 2]
     if len(nonwork) < min_keep:
         return hits
-    work = [h for h in hits if isinstance(h, dict) and _is_work_stamped(h)]
-    return nonwork + work
+    personal = [h for h in hits if _chat_tier(h) == 0]
+    neutral = [h for h in hits if _chat_tier(h) == 1]
+    work = [h for h in hits if _chat_tier(h) == 2]
+    return personal + neutral + work
 
 
 # Response keys that are purely work load and are dropped from a chat-mode turn reply.

@@ -3504,15 +3504,6 @@ def _topics_strip(payload):
         return payload
 
 
-def _topics_chat_hits():
-    """mode=chat: no memory search for this turn (0 context tokens)."""
-    try:
-        _TC.set_plan({})
-    except Exception:
-        pass
-    return "", []
-
-
 def _topics_ctx(user, search_as, user_message, session_id):
     try:
         from app import topics as _tp
@@ -6227,7 +6218,7 @@ def _build_public_app():
 
 
 PARAM_DESC = {"turn": {"profile_review": "With l2_summary: JSON {\"ops\":[...]} or {\"no_changes\":true,\"reason\":\"<why, >=20 chars>\"}; required after the first 3 L2 (else L2 rejected)."}}
-PARAM_DESC["turn"]["search_as"] = "Required. 3-8 words of what the user MEANS (your interpretation from context: topic, referent of it/this, goal), not a rephrase of the message words. Or exactly - for an ack or filler (ok, thanks, next). Empty is not allowed: the turn is saved, but a short line without this field comes back status=revise with no facts and no seal; resend only search_as. Example: user 'а он сделал?' -> 'Build сделал 40 пропущенных заданий T95'. Optional prefix: [work #skv] / [lookup #tires] / [chat] (chat = no memory search); add ! inside the brackets for an important turn."
+PARAM_DESC["turn"]["search_as"] = "Required. 3-8 words of what the user MEANS (your interpretation from context: topic, referent of it/this, goal), not a rephrase of the message words. Or exactly - for an ack or filler (ok, thanks, next). Empty is not allowed: the turn is saved, but a short line without this field comes back status=revise with no facts and no seal; resend only search_as. Example: user 'а он сделал?' -> 'Build сделал 40 пропущенных заданий T95'. Optional prefix: [work #skv] / [lookup #tires] / [chat] (chat = reduced personal-first memory, no work board/duties); add ! inside the brackets for an important turn."
 PARAM_DESC["turn"]["when"] = "Optional time window. {since,until} ISO dates override the word guess. when=\"-\" when the time words are only an example or a quote. SKV_WHEN defaults off, and then this field is ignored."
 PARAM_DESC["turn"]["draft_summary"] = "5-8 words: what you checked, changed or decided, and the result. On the next turn this describes the previous answer and is stored on that event. A long answer without it raises a duty."
 PARAM_DESC.setdefault("memory_search", {})["search_as"] = "Optional, recommended when the user asks a question about the past: up to 3 short statements of how the answer was most likely WRITTEN in memory - statement form, not a question; first person as the speaker said it (\"my kids loved...\", \"I went to...\") and third person with names; in the memory's base_language (turn/step_zero report it; translate the question if the user wrote in another language; keep names); never invent the unknown fact. Searched together with the question (finds answers a question-shaped query misses, esp. cross-language)."

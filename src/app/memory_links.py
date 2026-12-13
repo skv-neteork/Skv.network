@@ -36,7 +36,7 @@ _RE_MINUS = re.compile(r"^-(" + _SID + r")$", re.I)
 _RE_SAME = re.compile(r"^(" + _SID + r")~(" + _SID + r")$", re.I)
 _RE_NEWER = re.compile(r"^(" + _SID + r")>(" + _SID + r")$", re.I)
 _RE_WRONG = re.compile(r"^(" + _SID + r")x$", re.I)
-_RE_FOUND = re.compile(r"^found:(\S{3,200})$", re.I)
+_RE_FOUND = re.compile(r"^found:(\S{1,200})$", re.I)
 _RE_EXPAND_EV = re.compile(r"^\+(ev:\S+)$", re.I)
 
 
@@ -128,12 +128,20 @@ def parse_marks(raw_used_ids):
 def _open(uid, path=None, write=False):
     """Connection to the shelf db that holds (or will hold) memory_links; None when unavailable."""
     try:
+        t_sec = 0.15 if write else 0.03
         if path:
             if not write and not os.path.exists(path):
                 return None
-            return sqlite3.connect(path, timeout=3)
-        from app import shelves
-        return shelves.connect(uid)
+            c = sqlite3.connect(path, timeout=t_sec)
+        else:
+            from app import shelves
+            c = shelves.connect(uid)
+        if c is not None:
+            try:
+                c.execute("PRAGMA busy_timeout=%d" % int(t_sec * 1000))
+            except Exception:
+                pass
+        return c
     except Exception:
         return None
 
@@ -203,18 +211,43 @@ def apply_marks(uid, session_id, topic, marks, query_text="", search_as="", path
         if old_map is None:
             from app.ctx_v2 import load_map
             old_map = load_map(session_id or "", None) or {}
+        work_map = dict(old_map)
         topic = (topic or "general").strip() or "general"
-
-        def res(sid):
-            eid = old_map.get(sid)
-            if not eid or str(eid).startswith(("l1:", "l2:")):
-                return ""
-            return _canon(eid)
 
         conn = _open(uid, path, write=True)
         if conn is None:
             return done
         ensure_schema(conn)
+
+        # Assign temporary mN ids to found:<ev> items so marks like "found:ev1 m5>m2" or "m2~m5" work in one turn
+        max_idx = 0
+        for k in work_map:
+            m = re.match(r"^m(\d+)$", str(k), re.I)
+            if m:
+                max_idx = max(max_idx, int(m.group(1)))
+        for ev in marks.get("found", []):
+            e = _resolve_event(conn, ev)
+            if not e:
+                continue
+            _bump(conn, e, SELF, topic, "co", delta=FOUND_ROW, hit=0)
+            done["found"] += 1
+            if e not in {_canon(v) for v in work_map.values()}:
+                max_idx += 1
+                work_map["m%d" % max_idx] = e
+            if topic != "general":
+                try:
+                    from app import topics as _tp
+                    _tp.ensure_schema(conn)
+                    _tp.learn_topics(uid, " ".join(p for p in (query_text, search_as) if p), [topic], conn)
+                except Exception:
+                    pass
+
+        def res(sid):
+            eid = work_map.get(sid)
+            if not eid or str(eid).startswith(("l1:", "l2:")):
+                return ""
+            return _canon(eid)
+
         plus = [x for x in dict.fromkeys(res(s) for s in marks.get("plus", [])) if x][:MAX_PLUS_PAIRS]
         for i in range(len(plus)):
             for j in range(i + 1, len(plus)):
@@ -236,7 +269,7 @@ def apply_marks(uid, session_id, topic, marks, query_text="", search_as="", path
             if e:
                 _bump(conn, e, WRONG, topic, "x", set_weight=W_FLOOR)
                 done["wrong"] += 1
-        shown = {_canon(v) for v in old_map.values()}
+        shown = {_canon(v) for v in work_map.values()}
         for s in marks.get("minus", []):
             e = res(s)
             if not e:
@@ -255,19 +288,6 @@ def apply_marks(uid, session_id, topic, marks, query_text="", search_as="", path
                         (_clamp(float(w) + MINUS_LINK), _now(), a, b, tp, kind),
                     )
             done["minus"] += 1
-        for ev in marks.get("found", []):
-            e = _resolve_event(conn, ev)
-            if not e:
-                continue
-            _bump(conn, e, SELF, topic, "co", delta=FOUND_ROW, hit=0)
-            done["found"] += 1
-            if topic != "general":
-                try:
-                    from app import topics as _tp
-                    _tp.ensure_schema(conn)
-                    _tp.learn_topics(uid, " ".join(p for p in (query_text, search_as) if p), [topic], conn)
-                except Exception:
-                    pass
         conn.commit()
     except Exception:
         try:
@@ -390,7 +410,7 @@ def decay_stale(uid, days=30, factor=0.85, path=None):
     """Multiply weights of co / ~ rows not touched for `days` by `factor` (> and x never decay). Returns rows changed."""
     conn = None
     try:
-        conn = _open(uid, path, write=False)
+        conn = _open(uid, path, write=True)
         if conn is None or not _has_table(conn):
             return 0
         cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - days * 86400))

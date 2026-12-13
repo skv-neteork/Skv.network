@@ -228,6 +228,13 @@ class TestT93Links(unittest.TestCase):
                 self.assertTrue(out)
                 self.assertEqual(_order(CV2.load_map(sid)), ["a1", "a2", "a3", "a4"])
 
+    def test_found_gets_temp_mid_for_same_and_newer_in_one_turn(self):
+        # Previous turn showed m1..m4 (a1..a4); agent found a5 via memory_search and marks "found:a5 m5>m1" in one turn
+        self._mark("s_fnew", self._shown(), "found:a5 m5>m1", topic="tires")
+        rows = _rows(5)
+        order = self._mem(rows, topic="tires")
+        self.assertNotIn("a1", order)
+        self.assertEqual(order[0], "a5")
 
 if __name__ == "__main__":
     unittest.main()

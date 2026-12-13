@@ -186,7 +186,7 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
             from app import memory_links as _ml
             if _ml.enabled():
                 kept = _ml.adjust_candidates(links_user, list(pool.values()), links_topic, path=links_path)
-                if not kept or "_lw" in kept[0]:
+                if not kept or all("_lw" in c for c in kept):
                     lw_by_sev = {c.get("sev"): c.get("_lw", 0.0) for c in kept}
                     for k in [k for k, r in pool.items() if r.get("sev") not in lw_by_sev]:
                         del pool[k]

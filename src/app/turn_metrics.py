@@ -65,8 +65,21 @@ def _used_ids(v):
         toks = re.split(r"[\s,;]+", str(v))
     out = set()
     for t in toks:
-        t = t.strip().lstrip("+").lower()
-        if t and t != "-":
+        t = t.strip().lower()
+        if not t or t == "-":
+            continue
+        if t.startswith("-"):
+            continue
+        if t.endswith("x") and re.match(r"^[a-z]{1,2}\d{1,4}x$", t):
+            continue
+        if "~" in t or ">" in t:
+            for part in re.split(r"[~>]", t):
+                p = part.strip().lstrip("+")
+                if p:
+                    out.add(p)
+            continue
+        t = t.lstrip("+")
+        if t:
             out.add(t)
     return out
 

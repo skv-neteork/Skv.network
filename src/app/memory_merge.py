@@ -55,7 +55,8 @@ def _qa_lead_answer(s, q_chars=40):
 
 def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
                  max_hits=10, line_chars=130, b_floor=0.45, star_cos=0.55,
-                 star_rel=0.7, max_stars=3, rrf_k=60, topics=None, turn_mode="work"):
+                 star_rel=0.7, max_stars=3, rrf_k=60, topics=None, turn_mode="work",
+                 links_user="", links_path=None, links_topic="general"):
     """Merge facts + ctx list_a + ctx list_b via RRF into one compact `memory` dict.
 
     Returns (memory_dict, short_map, alias_facts):
@@ -179,13 +180,32 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
         except Exception:
             pass
 
+    lw_by_sev = {}
+    if links_user:   # T93-LINKS: hide superseded/wrong rows, boost/penalize by learned links (flag SKV_LINKS_V1)
+        try:
+            from app import memory_links as _ml
+            if _ml.enabled():
+                kept = _ml.adjust_candidates(links_user, list(pool.values()), links_topic, path=links_path)
+                if not kept or "_lw" in kept[0]:
+                    lw_by_sev = {c.get("sev"): c.get("_lw", 0.0) for c in kept}
+                    for k in [k for k, r in pool.items() if r.get("sev") not in lw_by_sev]:
+                        del pool[k]
+        except Exception:
+            lw_by_sev = {}
+
+    def _link_factor(rec):
+        if not lw_by_sev:
+            return 1.0
+        from app.memory_links import rank_factor
+        return rank_factor(lw_by_sev.get(rec.get("sev"), 0.0))
+
     def _off_topic(rec):
         tp = rec.get("topics")
         return 0 if (want and tp and set(tp) & want) else (1 if want else 0)
 
     ranked = sorted(
         pool.values(),
-        key=lambda rec: (_off_topic(rec), -_rrf(rec), not rec["star"], min(rec["ranks"].values())),
+        key=lambda rec: (_off_topic(rec), -_rrf(rec) * _link_factor(rec), not rec["star"], min(rec["ranks"].values())),
     )
     if chat:
         try:

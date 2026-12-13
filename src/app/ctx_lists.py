@@ -395,6 +395,27 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
         except Exception:
             want = []
 
+    links_topic = "general"
+    links_on = False
+    try:   # T93-LINKS: learn from used_ids marks (old map is still in place), then v1 lists get the same filter
+        if turn_mode:
+            links_topic = next((t for t in (topics or []) if t), "general")
+        if not already_merged:
+            from app import memory_links as _ml
+            if used_ids:
+                _marks = _ml.parse_marks(used_ids)
+                if any(_marks[k] for k in ("plus", "minus", "same", "newer", "wrong", "found")):
+                    _ml.apply_marks(user, session_id or "", links_topic, _marks, query_text=msg, search_as=sa, path=path)
+            links_on = _ml.enabled()
+            if links_on and not mem_v2:
+                list_a = _ml.adjust_rows(user, list_a, links_topic, path=path)
+                list_b = _ml.adjust_rows(user, list_b, links_topic, path=path)
+                if facts:
+                    facts = _ml.adjust_rows(user, facts, links_topic, path=path)
+                links_on = False
+    except Exception:
+        links_on = False
+
     if mem_v2:
         prev_expand = (reply.get("memory") or {}).get("expand") if already_merged and isinstance(reply.get("memory"), dict) else None
         mem, short_map, alias_facts = _mm.build_memory(
@@ -405,6 +426,7 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
             search_as=sa,
             b_floor=b_cos(),
             topics=want, turn_mode=turn_mode or "work",
+            links_user=user if links_on else "", links_path=path, links_topic=links_topic,
         )
         if want or chat:
             try:

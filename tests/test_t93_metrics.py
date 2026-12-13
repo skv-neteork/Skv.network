@@ -12,23 +12,26 @@ class TestT93Metrics(unittest.TestCase):
         d = tempfile.mkdtemp()
         db = os.path.join(d, "m.db")
         req = {"search_as": "abc", "note": "-", "used_ids": "m1, +m2,m1", "duty": "dd", "profile": ["p", "q"]}
-        resp = {"verdict": "ok", "memory": {"shown": 5, "hits": []}, "x": "y" * 50}
+        # In compact=True, draft is not echoed in response -> out_overhead_chars equals full response length
+        resp_compact = {"verdict": "ok", "saved": True, "memory": {"shown": 5, "hits": []}, "x": "y" * 50}
         draft_len = 20
-        tm.record_turn("u1", "s1", "mcp", True, "work", "general", req, resp, draft_len, db=db)
+        tm.record_turn("u1", "s1", "mcp", True, "work", "general", req, resp_compact, draft_len, db=db)
         exp_in = 3 + 0 + len("m1, +m2,m1") + 2 + len(json.dumps(["p", "q"]))
-        exp_out = len(json.dumps(resp, ensure_ascii=False)) - draft_len
+        exp_out_compact = len(json.dumps(resp_compact, ensure_ascii=False))
         c = sqlite3.connect(db)
         r = c.execute("SELECT in_overhead_chars,out_overhead_chars,total_overhead_chars,ctx_shown,ctx_used,via,compact FROM turn_overhead_log").fetchall()
         c.close()
-        self.assertEqual(r, [(exp_in, exp_out, exp_in + exp_out, 5, 2, "mcp", 1)])
-        # facts fallback, string response, second user/via
-        tm.record_turn("u1", "s1", "rest", False, "work", "general", {"used_ids": "m3"}, json.dumps({"facts": [1, 2, 3, 4]}), 0, db=db)
+        self.assertEqual(r, [(exp_in, exp_out_compact, exp_in + exp_out_compact, 5, 2, "mcp", 1)])
+        # Non-compact save with echoed draft subtracts draft_len
+        resp_full = {"verdict": "ok", "saved": True, "draft": "d" * 20, "facts": [1, 2, 3, 4]}
+        tm.record_turn("u1", "s1", "rest", False, "work", "general", {"used_ids": "m3"}, json.dumps(resp_full), 20, db=db)
         s = tm.summary("u1", 7, db=db)
         self.assertEqual(s["n"], 2)
         self.assertAlmostEqual(s["context_utilization"], 3 / 9, places=3)
         self.assertEqual(set(s["by_via"]), {"mcp", "rest"})
         self.assertEqual(s["by_compact"]["1"]["n"], 1)
         self.assertEqual(s["by_compact"]["0"]["n"], 1)
+        self.assertEqual(s["by_via"]["rest"]["mean_out"], len(json.dumps(resp_full)) - 20)
         self.assertEqual(tm.summary("nobody", 7, db=db)["n"], 0)
 
     def test_metrics_failure_never_breaks_turn(self):

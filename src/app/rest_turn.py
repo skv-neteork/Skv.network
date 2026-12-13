@@ -920,7 +920,8 @@ def _turn_main(*a, **kw):
         b.apply_defaults()
         g = b.arguments
         _key = str(g.get("key") or "")
-        _user = hashlib.sha256(_key.encode()).hexdigest()[:16] if _key else "?"
+        _info = _lookup_ro(_key) if _key else None
+        _user = ((_info or {}).get("user_id") or "") or (hashlib.sha256(_key.encode()).hexdigest()[:16] if _key else "?")
         _mode = (res.get("mode") if isinstance(res, dict) else "") or "work"
         _tmx.record_turn(_user, g.get("session_id"), "rest", g.get("compact"), _mode, "general",
                          {"search_as": g.get("search_as"), "note": g.get("note"), "used_ids": g.get("used_ids"),

@@ -25,10 +25,15 @@ def _path(db=None):
 
 def _conn(db=None):
     path = _path(db)
-    c = sqlite3.connect(path, timeout=1)
+    c = sqlite3.connect(path, timeout=0.05)
     try:
+        c.execute("PRAGMA busy_timeout=50")
         c.execute("PRAGMA synchronous=OFF")
         if path not in _READY:
+            try:
+                c.execute("PRAGMA journal_mode=WAL")
+            except Exception:
+                pass
             for q in _DDL:
                 c.execute(q)
             c.commit()
@@ -93,10 +98,20 @@ def record_turn(user_id, session_id, via, compact, turn_mode, topic, req_meta, r
         else:
             out_len = len(json.dumps(resp_obj, ensure_ascii=False))
         in_n = sum(_flen(req_meta.get(k)) for k in _IN_FIELDS)
-        out_n = max(0, out_len - int(draft_len or 0))
+        has_echo = isinstance(resp, dict) and not compact and bool(resp.get("saved")) and any(
+            isinstance(resp.get(k), str) and resp.get(k) for k in ("draft", "answer", "echo")
+        )
+        echo_n = int(draft_len or 0) if has_echo else 0
+        out_n = max(0, out_len - echo_n)
+        mode_val = str(turn_mode or "").strip()
+        if not mode_val or mode_val == "work":
+            if isinstance(resp, dict) and resp.get("mode"):
+                mode_val = str(resp.get("mode"))
+            else:
+                mode_val = "work"
         row = (
             int(time.time()), str(user_id or "?"), str(session_id or ""), str(via or "mcp"), 1 if compact else 0,
-            str(turn_mode or "work"), str(topic or "general"),
+            mode_val, str(topic or "general"),
             in_n, out_n, in_n + out_n, _ctx_shown(resp), len(_used_ids(req_meta.get("used_ids"))),
         )
         c = _conn(db)

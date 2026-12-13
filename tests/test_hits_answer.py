@@ -2,7 +2,7 @@ import unittest
 
 from app import memory_merge as MM
 
-SEAL = "🔐 SKV seal abc123"
+SEAL = "🔐 SKV | #2108·3ee4 | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
 
 
 def _hit(fact, **kw):
@@ -22,7 +22,7 @@ class TestHitsAnswer(unittest.TestCase):
     def test_seal_and_ev_tag_stripped(self):
         hit, alias = _hit("Q: деплой A: сделано %s [ev:remember_1]" % SEAL)
         self.assertNotIn("🔐", hit)
-        self.assertNotIn("SKV seal", hit)
+        self.assertNotIn("SKV", hit)
         self.assertNotIn("[ev:remember_1]", hit)
         self.assertNotIn("🔐", alias)
 
@@ -41,6 +41,17 @@ class TestHitsAnswer(unittest.TestCase):
         _, alias = _hit("Q: " + "в" * 300 + " A: ответ " + SEAL)
         self.assertTrue(alias.startswith("ответ (на: "))
         self.assertLess(len(alias), 80)
+
+    def test_lock_emoji_in_answer_preserved_while_skv_seal_stripped(self):
+        hit, alias = _hit("Q: что с ключом A: ключ 🔐 в Vault настроен %s [ev:remember_1]" % SEAL)
+        self.assertIn("ключ 🔐 в Vault настроен", alias)
+        self.assertNotIn("SKV | #2108", alias)
+
+    def test_empty_answer_with_seal_strips_seal(self):
+        hit, alias = _hit("Q: пустой ответ A: %s [ev:remember_1]" % SEAL)
+        self.assertNotIn("🔐", hit)
+        self.assertNotIn("SKV", alias)
+        self.assertTrue(alias.startswith("Q: пустой ответ"))
 
 
 if __name__ == "__main__":

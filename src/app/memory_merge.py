@@ -63,8 +63,9 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
       - short_map: {"m1": full_event_id, ...} for ctx_v2.save_map / +mN expand
       - alias_facts: first 3 items as [{"ev", "time", "fact"}] for non-compact REST alias
     """
-    if turn_mode == "chat":   # T93-TOPICS: chat turns carry no memory context
-        return {"hits": [], "shown": 0, "pool": 0, "mode": "chat"}, {}, []
+    chat = turn_mode == "chat"   # revised 13.12: chat keeps a reduced memory search (personal-first)
+    if chat:
+        max_hits = min(int(max_hits), 5)
     facts = [f for f in (facts or []) if isinstance(f, dict)]
     list_a = [r for r in (list_a or []) if isinstance(r, dict)]
     list_b = [r for r in (list_b or []) if isinstance(r, dict)]
@@ -186,6 +187,12 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
         pool.values(),
         key=lambda rec: (_off_topic(rec), -_rrf(rec), not rec["star"], min(rec["ranks"].values())),
     )
+    if chat:
+        try:
+            from app.topics import chat_rank
+            ranked = chat_rank(ranked)
+        except Exception:
+            pass
     chosen = ranked[:max_hits]
 
     hits = []

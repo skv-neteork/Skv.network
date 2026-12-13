@@ -12,6 +12,7 @@ or "-", leaves list B empty. A list is joined; blank pieces and "-" drop.
 The search account is the memory line of the key, not the constitution caller.
 """
 import os
+import re
 import sqlite3
 
 from app import ctx_label
@@ -330,18 +331,11 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
     if already_merged and not facts:
         return reply
 
-    chat = turn_mode == "chat"   # T93-TOPICS: no memory search at all in chat mode
-    if chat and not mem_v2:
-        for k in ("ctx", "facts", "facts_note", "facts_seen"):
-            reply.pop(k, None)
-        return reply
-    if chat:
-        list_a, list_b, facts = [], [], []
-    else:
-        list_a, list_b = for_turn(
-            user, msg, search_as=sa, associations=assoc,
-            allow_ids=allow_ids,
-        )
+    chat = turn_mode == "chat"   # revised 13.12: chat keeps the memory search (reduced, personal-first)
+    list_a, list_b = for_turn(
+        user, msg, search_as=sa, associations=assoc,
+        allow_ids=allow_ids,
+    )
 
     # Label candidates and optionally append a couple of L1 candidates to list B.
     path = os.path.join(_STORE, _account(user) + ".db")
@@ -372,6 +366,19 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
         pass
 
     want = []
+    if chat:   # annotate rows so chat ranking can tell work-stamped events from personal/unstamped ones
+        try:
+            from app import topics as _tp
+            for _rows_ in (list_a, list_b, facts):
+                _tp.annotate(path, user, _rows_ or [])
+            if not mem_v2:
+                list_a = _tp.chat_rank(list_a)[:_tp.CHAT_MAX_HITS]
+                list_b = _tp.chat_rank(list_b)[:_tp.CHAT_MAX_HITS]
+                if facts:
+                    facts = _tp.chat_rank(facts)[:_tp.CHAT_MAX_HITS]
+                _tp.strip_annotations(list_a, list_b, facts)
+        except Exception:
+            pass
     if turn_mode and not chat:   # T93-TOPICS: same-topic hits first, other-topic noise dropped when enough match
         try:
             from app import topics as _tp
@@ -399,7 +406,7 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
             b_floor=b_cos(),
             topics=want, turn_mode=turn_mode or "work",
         )
-        if want:
+        if want or chat:
             try:
                 from app import topics as _tp
                 _tp.strip_annotations(list_a, list_b, facts)
@@ -422,8 +429,7 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
                     record_expand(session_id or "", expanded)
         elif prev_expand:
             mem["expand"] = prev_expand
-        if not chat:
-            save_map(session_id or "", short_map, None)
+        save_map(session_id or "", short_map, None)   # chat keeps the map so used_ids still resolve
         reply["memory"] = mem
         reply["_mem_v2_done"] = True
         reply.pop("ctx", None)
@@ -445,8 +451,33 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
         kw["list_a"] = list_a
         kw["list_b"] = list_b
     out = maybe_attach(reply, **kw)
+    if chat and isinstance(out, dict) and isinstance(out.get("ctx"), dict):
+        _cap_chat_ctx(out["ctx"])
     _note_access(user, out)
     return out
+
+
+def _cap_chat_ctx(block):
+    """Chat mode, v1 numbered block: keep the first CHAT_MAX_HITS lines and drop map entries of the removed ones."""
+    try:
+        from app import topics as _tp
+        cap = _tp.CHAT_MAX_HITS
+        lines = block.get("lines")
+        if not isinstance(lines, list) or len(lines) <= cap:
+            return
+        keep_ids = set()
+        for ln in lines[:cap]:
+            m = re.match(r"\s*(m\d+)\b", str(ln))
+            if m:
+                keep_ids.add(m.group(1))
+        block["lines"] = lines[:cap]
+        mp = block.get("map")
+        if isinstance(mp, dict) and keep_ids:
+            block["map"] = {k: v for k, v in mp.items() if k in keep_ids}
+        if isinstance(block.get("n"), int):
+            block["n"] = len(block["lines"])
+    except Exception:
+        pass
 
 
 def _note_access(user, reply):

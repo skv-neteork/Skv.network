@@ -68,20 +68,75 @@ class TestT93Topics(unittest.TestCase):
         self.assertTrue(TP.is_important("! decision"))
         self.assertFalse(TP.is_important("decision"))
 
-    def test_chat_mode_skips_search_in_attach(self):
+    def test_chat_mode_keeps_memory_search_in_attach(self):
+        rows = [_row("u1::p1", "день рождения мамы", 0.8), _row("u1::p2", "семья поездка", 0.7), _row("u1::p3", "разговор о выходных", 0.6)]
         for v2 in ("0", "1"):
             with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"SKV_MEMORY_V2": v2, "SKV_CTX_V2": "1"}), \
-                 patch.object(CL, "_STORE", td), patch.object(CL, "for_turn") as ft:
-                rep = {"facts": [{"ev": "x"}], "compact": True}
-                out = CL.attach(rep, "u1", message="привет", search_as="-", session_id="s_chat_" + v2, compact=True,
-                                is_rest=False, turn_mode="chat", topics=["general"])
-                ft.assert_not_called()
-                self.assertNotIn("ctx", out)
-                self.assertNotIn("facts", out)
+                 patch.object(CL, "_STORE", td), patch.object(CL, "for_turn", return_value=(rows, [])) as ft:
+                self._filter_db(td)
+                out = CL.attach({"compact": True}, "u1", message="привет", search_as="день рождения", session_id="s_chat_" + v2,
+                                compact=True, is_rest=False, turn_mode="chat", topics=["general"])
+                ft.assert_called()                                   # memory search still runs in chat mode
                 if v2 == "1":
-                    self.assertEqual(out["memory"], {"hits": [], "shown": 0, "pool": 0, "mode": "chat"})
-        mem, smap, alias = MM.build_memory(facts=[{"ev": "a", "fact": "x"}], list_a=[_row("u1::a", "t")], turn_mode="chat")
-        self.assertEqual((mem["hits"], smap, alias), ([], {}, []))
+                    self.assertEqual(out["memory"]["shown"], 3)
+                    self.assertNotIn("mode", out["memory"])
+                else:
+                    self.assertIn("ctx", out)
+                    self.assertTrue(out["ctx"].get("lines"))
+
+    def test_chat_mode_caps_hits_and_prefers_personal_with_fallback(self):
+        rows = [_row("u1::k1", "skv память", 0.95), _row("u1::k2", "skv хуки", 0.9), _row("u1::p1", "день рождения", 0.8),
+                _row("u1::old", "старое без темы", 0.7), _row("u1::gen", "общее", 0.6), _row("u1::p2", "семья", 0.5),
+                _row("u1::p3", "выходные", 0.4)]
+        ids, mem = self._hits(["general"], "1", rows, chat=True)
+        self.assertLessEqual(len(ids), 5)                            # smaller cap
+        self.assertEqual(ids[:4], ["p1", "old", "gen", "p2"])        # personal/unstamped/general first
+        self.assertNotIn("k1", ids)                                  # work-stamped pushed below the cap, not banned
+        # fewer than 3 non-work hits -> fallback to the unfiltered order
+        few = [_row("u1::k1", "skv память", 0.95), _row("u1::k2", "skv хуки", 0.9), _row("u1::p1", "день рождения", 0.8)]
+        ids, _ = self._hits(["general"], "1", few, chat=True)
+        self.assertEqual(ids, ["k1", "k2", "p1"])
+        ranked = TP.chat_rank([{"_tp": ["skv"]}, {"_tp": ["personal"]}, {}, {"_tp": []}, {"_tp": ["skv", "personal"]}])
+        self.assertEqual([h.get("_tp") for h in ranked], [["personal"], None, [], ["skv", "personal"], ["skv"]])
+
+    def test_chat_mode_v1_used_ids_still_resolved(self):
+        rows = [_row("u1::p1", "день рождения мамы", 0.8)]
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"SKV_MEMORY_V2": "0", "SKV_CTX_V2": "1"}), \
+             patch.object(CL, "_STORE", td), patch.object(CL, "for_turn", return_value=(rows, [])):
+            self._filter_db(td)
+            CL.attach({}, "u1", message="привет", session_id="s_used_v1", compact=True, is_rest=False, turn_mode="chat")
+            out = CL.attach({"compact": True}, "u1", message="дальше", session_id="s_used_v1", used_ids="m1", compact=True,
+                            is_rest=False, turn_mode="chat")
+            self.assertIn("used_resolved", out["ctx"])
+            self.assertIn("p1", json.dumps(out["ctx"]["used_resolved"]))
+
+    def test_chat_mode_v2_used_ids_still_resolved(self):
+        rows = [_row("u1::p1", "день рождения мамы", 0.8)]
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"SKV_MEMORY_V2": "1", "SKV_CTX_V2": "1"}), \
+             patch.object(CL, "_STORE", td), patch.object(CL, "for_turn", return_value=(rows, [])):
+            self._filter_db(td)
+            CL.attach({}, "u1", message="привет", session_id="s_used_v2", compact=True, is_rest=False, turn_mode="chat")
+            out = CL.attach({"compact": True}, "u1", message="дальше", session_id="s_used_v2", used_ids="+ev:u1::old", compact=True,
+                            is_rest=False, turn_mode="chat")
+            self.assertIn("expand", out["memory"])
+
+    def test_chat_mode_strips_only_work_load(self):
+        payload = {"verdict": "ok", "saved": True, "seal": "s", "memory": {"hits": ["x"]}, "board": ["b"], "board_version": "v",
+                   "project_folder": "p", "duties": ["d"], "agents_alert": "a", "cubes": ["c"], "profile_new": "n", "next_step": "go"}
+        TP.split_turn("[work #skv] x")
+        self.assertEqual(TP.strip_work_load(dict(payload)), payload)          # work mode untouched
+        TP.split_turn("[chat] привет")
+        out = TP.strip_work_load(dict(payload))
+        for k in ("board", "board_version", "project_folder", "duties", "agents_alert", "cubes", "profile_new"):
+            self.assertNotIn(k, out)
+        for k in ("verdict", "saved", "seal", "memory", "next_step"):
+            self.assertIn(k, out)
+        self.assertEqual(out["turn_mode"], "chat")
+        s_out = TP.strip_work_load(json.dumps(payload))
+        self.assertIsInstance(s_out, str)
+        self.assertNotIn("board", json.loads(s_out))
+        os.environ["SKV_TOPICS_V1"] = "0"
+        self.assertEqual(TP.strip_work_load(dict(payload)), payload)
 
     def test_split_turn_flag_and_types(self):
         clean, card = TP.split_turn("[work #skv] design links", "! big decision")
@@ -111,7 +166,7 @@ class TestT93Topics(unittest.TestCase):
             ("u1::gen", "общее", "work", ["general"]),
         ])
 
-    def _hits(self, topics, v2, rows=None):
+    def _hits(self, topics, v2, rows=None, chat=False):
         rows = rows or [_row("u1::k1", "skv память", 0.9), _row("u1::s1", "хирургия пациент", 0.8), _row("u1::k2", "skv хуки", 0.7),
                         _row("u1::s2", "хирургия отделение", 0.6), _row("u1::old", "старое без темы", 0.5), _row("u1::gen", "общее", 0.4)]
         with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"SKV_MEMORY_V2": v2, "SKV_CTX_V2": "1"}), \
@@ -119,7 +174,7 @@ class TestT93Topics(unittest.TestCase):
             self._filter_db(td)
             rep = {"compact": True}
             out = CL.attach(rep, "u1", message="q", session_id="s_f_%s_%s" % (v2, "-".join(topics)), compact=True,
-                            is_rest=False, turn_mode="work", topics=topics)
+                            is_rest=False, turn_mode="chat" if chat else "work", topics=topics)
             if v2 == "1":
                 return [h.split("ev:")[1].split(" ")[0].split("]")[0] for h in out["memory"]["hits"]], out["memory"]
             return out, None
@@ -218,7 +273,8 @@ class TestT93Topics(unittest.TestCase):
         base = MM.build_memory(list_a=[_row("u1::k1", "skv память")], query="q")[0]
         withtp = MM.build_memory(list_a=[dict(_row("u1::k1", "skv память"), _tp=[])], query="q", topics=["skv"], turn_mode="work")[0]
         self.assertEqual(json.dumps(base, ensure_ascii=False), json.dumps(withtp, ensure_ascii=False))
-        self.assertLessEqual(len(json.dumps(MM.build_memory(turn_mode="chat")[0])), 60)
+        chat = MM.build_memory(list_a=[_row("u1::k%d" % i, "t%d" % i) for i in range(8)], turn_mode="chat")[0]
+        self.assertEqual(chat["shown"], 5)                           # chat cap
 
     # --- mcp glue -------------------------------------------------------------------------
     def test_mcp_helpers(self):
@@ -226,8 +282,6 @@ class TestT93Topics(unittest.TestCase):
         clean, card = M._topics_split("[chat] привет", "-")
         self.assertEqual((clean, card["mode"]), ("привет", "chat"))
         self.assertTrue(M._topics_chat())
-        q, hits = M._topics_chat_hits()
-        self.assertEqual((q, hits), ("", []))
         self.assertEqual(M._topics_tag("привет"), "[chat] привет")
         M._topics_split("[work #skv] x")
         self.assertFalse(M._topics_chat())

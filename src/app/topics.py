@@ -19,6 +19,9 @@ MODES = ("chat", "work", "lookup")
 GENERAL = "general"
 MAX_TOPICS = 3
 MIN_KEEP = 2
+CHAT_MAX_HITS = 5      # chat mode: smaller memory cap (was 10)
+CHAT_MIN_KEEP = 3     # chat mode: fewer non-work hits than this -> unfiltered fallback
+PERSONAL_TOPICS = frozenset(("personal", "chat", "family"))
 LEX_MIN_HITS = 2          # a lexicon token counts only after this many confirmations
 LEX_MIN_TOKENS = 2        # and a topic needs this many distinct matching tokens
 LEARN_MAX_TOKENS = 12     # bound lexicon writes per turn
@@ -476,3 +479,59 @@ def filter_by_topic(hits, topics, min_keep=MIN_KEEP):
     if len(match) >= min_keep:
         return match + neutral
     return match + neutral + other
+
+
+# ----------------------------------------------------------------------------- chat mode (revised 13.12)
+# Chat mode keeps a reduced memory search: personal / chat / unstamped (general) events first, work-stamped
+# events pushed down but never banned; fewer than CHAT_MIN_KEEP non-work hits -> unfiltered order.
+
+def _is_work_stamped(h):
+    tp = h.get("_tp") if "_tp" in h else h.get("topics")
+    if not tp:
+        return False
+    return not (set(tp) & PERSONAL_TOPICS)
+
+
+def chat_rank(hits, min_keep=CHAT_MIN_KEEP):
+    """Personal-first order. Non-work hits (personal/chat/unstamped/general) first, work-stamped after.
+    Fewer than min_keep non-work hits: original order (fallback)."""
+    hits = list(hits or [])
+    nonwork = [h for h in hits if not (isinstance(h, dict) and _is_work_stamped(h))]
+    if len(nonwork) < min_keep:
+        return hits
+    work = [h for h in hits if isinstance(h, dict) and _is_work_stamped(h)]
+    return nonwork + work
+
+
+# Response keys that are purely work load and are dropped from a chat-mode turn reply.
+CHAT_DROP_KEYS = (
+    "board", "board_version", "project_folder", "active_project", "board_unchanged", "board_error",
+    "board_note", "board_tasks", "board_relevant", "board_hint",
+    "workdesk", "helpers", "agents_alert", "desk", "delta",
+    "duties", "duty", "duty_now", "duty_hint", "duties_more", "reminders", "reminder",
+    "cube_reminder", "cube_reminders", "summary_due", "cubes", "cubes_version", "cubes_unchanged",
+    "profile_new", "profile_duties", "profile_candidates",
+)
+
+
+def strip_work_load(payload):
+    """Chat mode: remove work-only keys from the final turn reply (dict or JSON string, same type back).
+    Never raises; on any problem the payload is returned unchanged."""
+    try:
+        if not enabled():
+            return payload
+        card = _CARD.get()
+        if not card or card.get("mode") != "chat":
+            return payload
+        as_str = isinstance(payload, str)
+        obj = json.loads(payload) if as_str else payload
+        if not isinstance(obj, dict):
+            return payload
+        for k in CHAT_DROP_KEYS:
+            obj.pop(k, None)
+        obj["turn_mode"] = "chat"
+        if as_str:
+            return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+        return obj
+    except Exception:
+        return payload

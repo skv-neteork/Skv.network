@@ -3345,6 +3345,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap)
     _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=compact)
     _res_t93 = _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
+    _res_t93 = _topics_strip(_res_t93)   # chat mode: drop board/desk/duties/cube reminders (revised 13.12)
     try:
         from app import turn_metrics as _tmx
         _tmx.record_turn(_caller_id() or "?", session_id, "mcp", compact, *_topics_last(),
@@ -3493,6 +3494,14 @@ def _topics_chat():
         return bool(card and card.get("mode") == "chat")
     except Exception:
         return False
+
+
+def _topics_strip(payload):
+    try:
+        from app import topics as _tp
+        return _tp.strip_work_load(payload)
+    except Exception:
+        return payload
 
 
 def _topics_chat_hits():
@@ -3767,7 +3776,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
     if not draft and event_id:
         return _dumps({"mode": "event", "event": _req("GET", f"/event/{_full_eid(event_id)}", params={"lines": "all"})})
     same = t["last_user"] == user_message and _time.time() - t["saved_t"] < 900 and t["last_eid"]
-    q, hits = _topics_chat_hits() if _topics_chat() else _turn_hits(user_message, query, search_as, lines, [x.strip() for x in (sensitive or "").split("|")], compact=compact)
+    q, hits = _turn_hits(user_message, query, search_as, lines, [x.strip() for x in (sensitive or "").split("|")], compact=compact)
     _topic_q.set(q or "")
     try:
         from app import turn_context as _tc_plan
@@ -3780,7 +3789,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
     facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _fact_text(h["summary"])} for h in hits if _sid(h["event_id"]) != own]
     cubes = []
     try:
-        if q and not _is_low(user_message):
+        if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
             cd = _req("GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
             if isinstance(cd, dict) and isinstance(cd.get("results"), list):
                 rk = _rank_cubes(cd.get("cube_query") or q, cd)

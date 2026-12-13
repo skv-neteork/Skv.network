@@ -129,6 +129,14 @@ def _topics_tag(search_as):
         return search_as
 
 
+def _topics_strip(payload):
+    try:
+        from app import topics as _tp
+        return _tp.strip_work_load(payload)
+    except Exception:
+        return payload
+
+
 def _topics_chat():
     try:
         from app import topics as _tp
@@ -956,6 +964,7 @@ _TM_SIG = None
 def _turn_main(*a, **kw):
     """T93-M1: run the turn, then log overhead metrics (never raises, response untouched)."""
     res = _turn_main_impl(*a, **kw)
+    res = _topics_strip(res)   # chat mode: drop board/desk/duties/cube reminders (revised 13.12)
     try:
         global _TM_SIG
         import inspect
@@ -1058,7 +1067,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     # ext/hook: the same prompt on another site (or sent again in a new reply) is a NEW turn, not a revision -> hash includes the source
     _um_h = "h:" + hashlib.sha256(((user_message or "") + (("|" + str(source)) if ext_src else "")).encode()).hexdigest()  # state keeps a hash, never the raw text
     same = bool(last_user in (_um_h, user_message) and now - (saved_t or 0) < 900 and last_eid)
-    q, hits = (("", []) if _topics_chat() else _turn_hits(key, user, user_message, query, search_as, sensitive, compact=compact))
+    q, hits = _turn_hits(key, user, user_message, query, search_as, sensitive, compact=compact)
     _TOPIC_Q.set(q or "")
     try:
         from app import turn_context as _tc_plan
@@ -1071,7 +1080,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _words(h["summary"], 60)} for h in hits if _sid(h["event_id"]) != own]
     cubes = []
     try:
-        if q and not _is_low(user_message):
+        if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
             cd = _req(key, "GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
             for x in ((cd or {}).get("results") or [])[:3] if isinstance(cd, dict) else []:
                 if isinstance(x, dict) and (x.get("cube_id") or x.get("id")):

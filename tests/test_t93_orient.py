@@ -126,6 +126,41 @@ class TestT93Orient(unittest.TestCase):
         for bad in ("SECRET_LOCATOR_XYZ", "push access", "vault:"):
             self.assertNotIn(bad, d)
 
+    def test_split_account_and_shelf_dbs(self):
+        from unittest.mock import patch
+        room_path = os.path.join(self.tmp.name, "room.db")
+        room_db = sqlite3.connect(room_path)
+        room_schema.ensure(room_db)
+        ar_ensure(room_db)
+        room_db.execute(
+            "INSERT INTO agents (id,key_id,chain_id,name,role,created_at,last_seen_at) VALUES (?,?,?,?,?,?,?)",
+            ("b2", "k1", CHAIN, "build-split", "assistant", _ts(500), _ts(45)),
+        )
+        room_db.execute(
+            "INSERT INTO access_registry(access_id,service,purpose,locator,status,checked_at,confirmed_at,scope,basis,owner_id,chain_id,created_at,updated_at)"
+            " VALUES ('A2','polza','api','vault:SECRET_SPLIT','ok','2026-12-13','','s','b',?,?,'x','x')",
+            (UID, CHAIN),
+        )
+        room_db.commit()
+        board.act(UID, "T2", "add", "split db task", "task", "Split DB task", project="skv")
+        c_shelf = shelves.connect(UID)
+        try:
+            c_shelf.execute("UPDATE board_items SET status='doing', claimed_by='b2' WHERE item_id='T2'")
+            c_shelf.commit()
+        finally:
+            c_shelf.close()
+        room_db.close()
+        with patch("app.room.bridge.open_account", side_effect=lambda info: sqlite3.connect(room_path)):
+            # conn=None forces production split-DB path
+            summary = workdesk.desk_summary(UID, CHAIN, 1400, conn=None)
+            self.assertIn("build-split", summary)
+            self.assertIn("polza:ok", summary)
+            self.assertNotIn("SECRET_SPLIT", summary)
+            alert = workdesk.agents_alert(UID, "me", CHAIN, conn=None)
+            self.assertIn("build-split silent 45m on Split DB task", alert)
+            workdesk.set_agent_status(UID, "b2", "waiting", "waiting user", conn=None)
+            self.assertEqual(workdesk.agents_alert(UID, "me", CHAIN, conn=None), "build-split waiting on waiting user")
+
 
 if __name__ == "__main__":
     unittest.main()

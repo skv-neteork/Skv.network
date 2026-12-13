@@ -160,10 +160,25 @@ def _age_min(ts, now):
         return None
 
 
+def _open_room(uid, conn):
+    """Open account room DB (agents, access_registry) when conn is not provided; fallback to shelf."""
+    if conn is not None:
+        return conn, False
+    try:
+        from app.room.bridge import open_account
+        c = open_account({"user_id": uid})
+        if c is not None:
+            return c, True
+    except Exception:
+        pass
+    from app import shelves
+    return shelves.connect(uid), True
+
+
 def desk_summary(uid, chain_id=None, max_chars=1400, conn=None, compact=False, now=None):
     """Project folders, live agents and access names (never locators or secrets) in one block."""
     try:
-        c, owned = _open(uid, conn)
+        c, owned = _open_room(uid, conn)
         try:
             now_dt = _now(now)
             parts = []
@@ -207,7 +222,7 @@ def set_agent_status(uid, actor_id, status, note="", conn=None):
     try:
         if not actor_id or status not in _STATUSES:
             return
-        c, owned = _open(uid, conn)
+        c, owned = _open_room(uid, conn)
         try:
             if not ensure_agent_columns(c):
                 return
@@ -226,7 +241,7 @@ def set_agent_status(uid, actor_id, status, note="", conn=None):
 def agents_alert(uid, actor_id="", chain_id="", conn=None, now=None):
     """One line when a neighbour agent is waiting or silent > SILENCE_MIN on a doing task; else ''."""
     try:
-        c, owned = _open(uid, conn)
+        c, owned = _open_room(uid, conn)
         try:
             if "agents" not in _tables(c):
                 return ""
@@ -240,19 +255,24 @@ def agents_alert(uid, actor_id="", chain_id="", conn=None, now=None):
             for aid, name, seen, st, note in rows:
                 if st == "waiting":
                     return _clean("%s waiting on %s" % (name, note or "an answer"), 90)
-            if "board_items" not in _tables(c):
-                return ""
             now_dt = _now(now)
             limit = _silence_min()
-            for aid, name, seen, st, note in rows:
-                age = _age_min(seen, now_dt)
-                if age is None or age <= limit:
-                    continue
-                t = c.execute(
-                    "SELECT title FROM board_items WHERE status='doing' AND (removed IS NULL OR removed=0) "
-                    "AND claimed_by IN (?,?) ORDER BY updated_at DESC LIMIT 1", (aid, name)).fetchone()
-                if t:
-                    return _clean("%s silent %dm on %s" % (name, age, t[0]), 90)
+            b_conn, b_owned = _open(uid, conn)
+            try:
+                if "board_items" not in _tables(b_conn):
+                    return ""
+                for aid, name, seen, st, note in rows:
+                    age = _age_min(seen, now_dt)
+                    if age is None or age <= limit:
+                        continue
+                    t = b_conn.execute(
+                        "SELECT title FROM board_items WHERE status='doing' AND (removed IS NULL OR removed=0) "
+                        "AND claimed_by IN (?,?) ORDER BY updated_at DESC LIMIT 1", (aid, name)).fetchone()
+                    if t:
+                        return _clean("%s silent %dm on %s" % (name, age, t[0]), 90)
+            finally:
+                if b_owned:
+                    b_conn.close()
             return ""
         finally:
             if owned:

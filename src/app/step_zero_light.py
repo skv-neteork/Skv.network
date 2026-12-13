@@ -340,7 +340,7 @@ def build_light_pack(conn, key_id: str = "", actor_id: str = "", now=None, extra
             extra = _wd.light_sections(conn, uid, chain_id, last_msg_ref)
     except Exception:
         extra = ""
-    body_max = int(max_chars) - ((len(extra) + len(sep)) if extra else 0)
+    body_max = max(250, int(max_chars) - ((len(extra) + len(sep)) if extra else 0))
     rem = max(300, body_max - len(const_text) - 3 * len(sep))
     prof_text = _fit_section(prof_hdr, prof_items, min(rem // 3, max(120, rem - 500)), prof_detail or "step_zero(page=1)", max_items=(None if prev.get("profile_version") else 4))
     rem2 = max(200, rem - len(prof_text))
@@ -350,7 +350,7 @@ def build_light_pack(conn, key_id: str = "", actor_id: str = "", now=None, extra
     text = sep.join([const_text, prof_text, map_text, open_text])
     text = _clip_on_line(text, body_max)
     if extra:
-        text = text + sep + extra
+        text = _clip_on_line(text + sep + extra, int(max_chars))
     if conn is not None and key_id and actor_id:
         record_seen(conn, key_id, actor_id, now=now_dt)
     return {

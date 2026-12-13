@@ -55,7 +55,7 @@ def _qa_lead_answer(s, q_chars=40):
 
 def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
                  max_hits=10, line_chars=130, b_floor=0.45, star_cos=0.55,
-                 star_rel=0.7, max_stars=3, rrf_k=60):
+                 star_rel=0.7, max_stars=3, rrf_k=60, topics=None, turn_mode="work"):
     """Merge facts + ctx list_a + ctx list_b via RRF into one compact `memory` dict.
 
     Returns (memory_dict, short_map, alias_facts):
@@ -63,6 +63,8 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
       - short_map: {"m1": full_event_id, ...} for ctx_v2.save_map / +mN expand
       - alias_facts: first 3 items as [{"ev", "time", "fact"}] for non-compact REST alias
     """
+    if turn_mode == "chat":   # T93-TOPICS: chat turns carry no memory context
+        return {"hits": [], "shown": 0, "pool": 0, "mode": "chat"}, {}, []
     facts = [f for f in (facts or []) if isinstance(f, dict)]
     list_a = [r for r in (list_a or []) if isinstance(r, dict)]
     list_b = [r for r in (list_b or []) if isinstance(r, dict)]
@@ -90,7 +92,7 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
 
     pool = {}
 
-    def _upsert(raw_eid, text, dt, rank_key, rank_val, star=False):
+    def _upsert(raw_eid, text, dt, rank_key, rank_val, star=False, tp=None):
         sev = _short_ev(raw_eid)
         if not sev:
             return
@@ -117,6 +119,8 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
                 rec["date"] = _norm_date(dt)
             if star:
                 rec["star"] = True
+        if tp is not None:
+            rec["topics"] = tp
         if rank_key not in rec["ranks"]:
             rec["ranks"][rank_key] = rank_val
 
@@ -135,7 +139,7 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
                 is_star = float(f["cos"]) >= star_cos
             except (TypeError, ValueError):
                 is_star = False
-        _upsert(eid, text, dt, "facts", idx, star=is_star)
+        _upsert(eid, text, dt, "facts", idx, star=is_star, tp=f.get("_tp"))
 
     for idx, r in enumerate(list_a, 1):
         eid = r.get("event_id") or r.get("ev") or ""
@@ -147,7 +151,7 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
                 is_star = float(r["cos"]) >= star_cos
             except (TypeError, ValueError):
                 is_star = False
-        _upsert(eid, text, dt, "ctx_a", idx, star=is_star)
+        _upsert(eid, text, dt, "ctx_a", idx, star=is_star, tp=r.get("_tp"))
 
     for idx, r in enumerate(kept_b, 1):
         eid = r.get("event_id") or r.get("ev") or ""
@@ -159,14 +163,28 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
                 is_star = float(r["cos"]) >= star_cos
             except (TypeError, ValueError):
                 is_star = False
-        _upsert(eid, text, dt, "ctx_b", idx, star=is_star)
+        _upsert(eid, text, dt, "ctx_b", idx, star=is_star, tp=r.get("_tp"))
 
     def _rrf(rec):
         return sum(1.0 / (rrf_k + rk) for rk in rec["ranks"].values())
 
+    want = {t for t in (topics or []) if t and t != "general"}
+    if want:   # T93-TOPICS: drop other-topic hits when >= 2 match (fallback keeps all); matches rank first
+        try:
+            from app.topics import filter_by_topic
+            keep = {id(r) for r in filter_by_topic(list(pool.values()), want)}
+            for k in [k for k, r in pool.items() if id(r) not in keep]:
+                del pool[k]
+        except Exception:
+            pass
+
+    def _off_topic(rec):
+        tp = rec.get("topics")
+        return 0 if (want and tp and set(tp) & want) else (1 if want else 0)
+
     ranked = sorted(
         pool.values(),
-        key=lambda rec: (-_rrf(rec), not rec["star"], min(rec["ranks"].values())),
+        key=lambda rec: (_off_topic(rec), -_rrf(rec), not rec["star"], min(rec["ranks"].values())),
     )
     chosen = ranked[:max_hits]
 

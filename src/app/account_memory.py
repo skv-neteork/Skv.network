@@ -75,6 +75,13 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
     except Exception as exc:
         print(f"[vault] turn scrub skipped: {exc}", flush=True)
     dialogue = f"Q: {query}\nA: {response}"
+    _tp_raw = search_as   # T93-TOPICS: the [mode #topic] header is stamped on the event, never used as search text
+    try:
+        from app import topics as _tp
+        if _tp.enabled():
+            search_as = _tp.strip_header(search_as)
+    except Exception:
+        pass
     essence = (topic or query)[:200]
     embed_text = None
     prepared = ""
@@ -119,6 +126,11 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
                VALUES (?,?,?,?,?,?,?,?)""",
             (event_id, time_str or time.strftime("%Y-%m-%d %H:%M"), essence, dialogue, 2, "[]", json.dumps([source]), "pending_vector"),
         )
+        try:
+            from app import topics as _tp
+            _tp.stamp_turn(conn, user_id, event_id, _tp_raw, query)
+        except Exception as exc:
+            print(f"[topics] stamp skipped: {type(exc).__name__}", flush=True)
         _fts_insert(conn.cursor(), event_id, dialogue)
         if prepared:
             try:

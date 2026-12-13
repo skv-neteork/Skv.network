@@ -309,7 +309,7 @@ def _build(user, message, search_as, associations, search_fn, allow_ids):
 
 def attach(reply, user, message="", search_as="", associations="", session_id="",
            used_ids="", reminder_status="", facts=None, allow_ids=None,
-           compact=False, is_rest=False):
+           compact=False, is_rest=False, turn_mode=None, topics=None):
     """Set reply['ctx'] (or reply['memory'] when SKV_MEMORY_V2=1) from the two lists."""
     from app.ctx_v2 import (
         enabled, maybe_attach, parse_expand_ids, parse_short_ids,
@@ -330,10 +330,18 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
     if already_merged and not facts:
         return reply
 
-    list_a, list_b = for_turn(
-        user, msg, search_as=sa, associations=assoc,
-        allow_ids=allow_ids,
-    )
+    chat = turn_mode == "chat"   # T93-TOPICS: no memory search at all in chat mode
+    if chat and not mem_v2:
+        for k in ("ctx", "facts", "facts_note", "facts_seen"):
+            reply.pop(k, None)
+        return reply
+    if chat:
+        list_a, list_b, facts = [], [], []
+    else:
+        list_a, list_b = for_turn(
+            user, msg, search_as=sa, associations=assoc,
+            allow_ids=allow_ids,
+        )
 
     # Label candidates and optionally append a couple of L1 candidates to list B.
     path = os.path.join(_STORE, _account(user) + ".db")
@@ -363,6 +371,23 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
     except Exception:
         pass
 
+    want = []
+    if turn_mode and not chat:   # T93-TOPICS: same-topic hits first, other-topic noise dropped when enough match
+        try:
+            from app import topics as _tp
+            want = [t for t in (topics or []) if t and t != "general"]
+            if want:
+                _orig = (list_a, list_b, facts)
+                for _rows_ in _orig:
+                    _tp.annotate(path, user, _rows_ or [])
+                if not mem_v2:
+                    list_a = _tp.filter_by_topic(list_a, want)
+                    list_b = _tp.filter_by_topic(list_b, want)
+                    facts = _tp.filter_by_topic(facts or [], want)
+                    _tp.strip_annotations(*_orig, list_a, list_b, facts)
+        except Exception:
+            want = []
+
     if mem_v2:
         prev_expand = (reply.get("memory") or {}).get("expand") if already_merged and isinstance(reply.get("memory"), dict) else None
         mem, short_map, alias_facts = _mm.build_memory(
@@ -372,7 +397,14 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
             query=msg,
             search_as=sa,
             b_floor=b_cos(),
+            topics=want, turn_mode=turn_mode or "work",
         )
+        if want:
+            try:
+                from app import topics as _tp
+                _tp.strip_annotations(list_a, list_b, facts)
+            except Exception:
+                pass
         if not already_merged:
             old_map = load_map(session_id or "", None) or {}
             expand_sids = parse_expand_ids(used_ids)
@@ -390,7 +422,8 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
                     record_expand(session_id or "", expanded)
         elif prev_expand:
             mem["expand"] = prev_expand
-        save_map(session_id or "", short_map, None)
+        if not chat:
+            save_map(session_id or "", short_map, None)
         reply["memory"] = mem
         reply["_mem_v2_done"] = True
         reply.pop("ctx", None)

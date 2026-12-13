@@ -3262,6 +3262,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
 
 
 def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action):
+    search_as, _t93_card = _topics_split(search_as, note)   # T93-TOPICS: strip the [mode #topic] header, remember the card
     if _room_local():
         _room_stopped = _room_block(agent_token, session_id, soft=True)
         if _room_stopped:
@@ -3346,7 +3347,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     _res_t93 = _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
     try:
         from app import turn_metrics as _tmx
-        _tmx.record_turn(_caller_id() or "?", session_id, "mcp", compact, "work", "general",
+        _tmx.record_turn(_caller_id() or "?", session_id, "mcp", compact, *_topics_last(),
                          {"search_as": search_as, "note": note, "used_ids": used_ids,
                           "duty": (duty or "") + (duty_reason or ""), "profile": profile},
                          _res_t93, len(answer or draft or ""))
@@ -3468,6 +3469,57 @@ def _duty_shape(obj, user_message, session_id, duty_reason):
         return obj
 
 
+def _topics_split(search_as, note=""):
+    """T93-TOPICS: (clean search_as, card). Flag off or any error: (search_as, None)."""
+    try:
+        from app import topics as _tp
+        return _tp.split_turn(search_as, note)
+    except Exception:
+        return search_as, None
+
+
+def _topics_tag(search_as):
+    try:
+        from app import topics as _tp
+        return _tp.tag_for_store(search_as)
+    except Exception:
+        return search_as
+
+
+def _topics_chat():
+    try:
+        from app import topics as _tp
+        card = _tp.current_card()
+        return bool(card and card.get("mode") == "chat")
+    except Exception:
+        return False
+
+
+def _topics_chat_hits():
+    """mode=chat: no memory search for this turn (0 context tokens)."""
+    try:
+        _TC.set_plan({})
+    except Exception:
+        pass
+    return "", []
+
+
+def _topics_ctx(user, search_as, user_message, session_id):
+    try:
+        from app import topics as _tp
+        return _tp.search_context(user, search_as, user_message, session_id)
+    except Exception:
+        return None, None
+
+
+def _topics_last():
+    try:
+        from app import topics as _tp
+        return _tp.last_resolved()
+    except Exception:
+        return "work", "general"
+
+
 def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associations, search_as, prior_facts=None):
     """Numbered block (or unified `memory` when SKV_MEMORY_V2=1). Flag off adds no key."""
     try:
@@ -3502,11 +3554,12 @@ def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associat
                 allow = line_allow(user, chain)
         except Exception:
             allow = None
+        _tmode, _ttopics = _topics_ctx(user, search_as, user_message, session_id)
         attach(o, user, message=user_message or "", search_as=search_as, associations=associations,
                session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
                facts=facts or [], allow_ids=allow,
                compact=bool(isinstance(o, dict) and o.get("compact")),
-               is_rest=False)
+               is_rest=False, turn_mode=_tmode, topics=_ttopics)
     except Exception:
         pass
 
@@ -3714,7 +3767,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
     if not draft and event_id:
         return _dumps({"mode": "event", "event": _req("GET", f"/event/{_full_eid(event_id)}", params={"lines": "all"})})
     same = t["last_user"] == user_message and _time.time() - t["saved_t"] < 900 and t["last_eid"]
-    q, hits = _turn_hits(user_message, query, search_as, lines, [x.strip() for x in (sensitive or "").split("|")], compact=compact)
+    q, hits = _topics_chat_hits() if _topics_chat() else _turn_hits(user_message, query, search_as, lines, [x.strip() for x in (sensitive or "").split("|")], compact=compact)
     _topic_q.set(q or "")
     try:
         from app import turn_context as _tc_plan
@@ -3827,7 +3880,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
                           "source_event_ids": [_sid(x.strip()) for x in re.split(r"[,\s]+", source_event_ids or "") if x.strip()],
                           "sensitive": [x.strip() for x in (sensitive or "").split("|") if x.strip()],
                           "profile": profile or None, "profile_review": profile_review or None, "l1_task": l1_task or ""})
-        body.update(remember_fields(search_as, draft_summary, t.get("last_eid") or ""))
+        body.update(remember_fields(_topics_tag(search_as), draft_summary, t.get("last_eid") or ""))
         if same and t.get("last_eid"):
             body["query"] = "[revision of ev:%s] " % _sid(t["last_eid"]) + body["query"]
             body["supersedes"] = t["last_eid"]
@@ -3865,7 +3918,7 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
                           "profile": profile or None, "profile_review": profile_review or None, "l1_task": l1_task or ""})
         try:
             from app.turn_context import remember_fields
-            body.update(remember_fields(search_as, draft_summary, t.get("last_eid") or ""))
+            body.update(remember_fields(_topics_tag(search_as), draft_summary, t.get("last_eid") or ""))
         except Exception:
             pass
         light = _is_low(user_message) and len(final) < 400 and not (critical or duty or l1_summary or l2_summary or sensitive)
@@ -6165,7 +6218,7 @@ def _build_public_app():
 
 
 PARAM_DESC = {"turn": {"profile_review": "With l2_summary: JSON {\"ops\":[...]} or {\"no_changes\":true,\"reason\":\"<why, >=20 chars>\"}; required after the first 3 L2 (else L2 rejected)."}}
-PARAM_DESC["turn"]["search_as"] = "Required. 3-8 words of what the user MEANS (your interpretation from context: topic, referent of it/this, goal), not a rephrase of the message words. Or exactly - for an ack or filler (ok, thanks, next). Empty is not allowed: the turn is saved, but a short line without this field comes back status=revise with no facts and no seal; resend only search_as. Example: user 'а он сделал?' -> 'Build сделал 40 пропущенных заданий T95'."
+PARAM_DESC["turn"]["search_as"] = "Required. 3-8 words of what the user MEANS (your interpretation from context: topic, referent of it/this, goal), not a rephrase of the message words. Or exactly - for an ack or filler (ok, thanks, next). Empty is not allowed: the turn is saved, but a short line without this field comes back status=revise with no facts and no seal; resend only search_as. Example: user 'а он сделал?' -> 'Build сделал 40 пропущенных заданий T95'. Optional prefix: [work #skv] / [lookup #tires] / [chat] (chat = no memory search); add ! inside the brackets for an important turn."
 PARAM_DESC["turn"]["when"] = "Optional time window. {since,until} ISO dates override the word guess. when=\"-\" when the time words are only an example or a quote. SKV_WHEN defaults off, and then this field is ignored."
 PARAM_DESC["turn"]["draft_summary"] = "5-8 words: what you checked, changed or decided, and the result. On the next turn this describes the previous answer and is stored on that event. A long answer without it raises a duty."
 PARAM_DESC.setdefault("memory_search", {})["search_as"] = "Optional, recommended when the user asks a question about the past: up to 3 short statements of how the answer was most likely WRITTEN in memory - statement form, not a question; first person as the speaker said it (\"my kids loved...\", \"I went to...\") and third person with names; in the memory's base_language (turn/step_zero report it; translate the question if the user wrote in another language; keep names); never invent the unknown fact. Searched together with the question (finds answers a question-shaped query misses, esp. cross-language)."

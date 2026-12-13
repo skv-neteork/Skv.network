@@ -112,6 +112,51 @@ def _hits(key, q, search_as=None, keep=8, context=None):
     return out
 
 
+def _topics_split(search_as, note=""):
+    """T93-TOPICS: (clean search_as, card). Flag off or any error: (search_as, None)."""
+    try:
+        from app import topics as _tp
+        return _tp.split_turn(search_as, note)
+    except Exception:
+        return search_as, None
+
+
+def _topics_tag(search_as):
+    try:
+        from app import topics as _tp
+        return _tp.tag_for_store(search_as)
+    except Exception:
+        return search_as
+
+
+def _topics_chat():
+    try:
+        from app import topics as _tp
+        card = _tp.current_card()
+        return bool(card and card.get("mode") == "chat")
+    except Exception:
+        return False
+
+
+def _topics_ctx(user, search_as, user_message, session_id):
+    try:
+        from app import topics as _tp
+        return _tp.search_context(user, search_as, user_message, session_id)
+    except Exception:
+        return None, None
+
+
+def _topics_last(mode):
+    """(turn_mode, topic) for metrics: the card when the flag is on, else the old (mode, general)."""
+    try:
+        from app import topics as _tp
+        if _tp.current_card() is not None:
+            return _tp.last_resolved()
+    except Exception:
+        pass
+    return mode, "general"
+
+
 def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=False):
     """One /search, or the active-state slice. Does not invent search_as."""
     from app.secret_scrub import scrub as _scrub
@@ -778,6 +823,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
 def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", note="-"):
     """Body of turn(). Close fields arrive through the duty_now request context."""
     _TOPIC_Q.set("")
+    search_as, _t93_card = _topics_split(search_as, note)   # T93-TOPICS: strip the [mode #topic] header, remember the card
     try:
         if (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes"):
             from app.signal_log import begin as _sig_begin
@@ -923,7 +969,7 @@ def _turn_main(*a, **kw):
         _info = _lookup_ro(_key) if _key else None
         _user = ((_info or {}).get("user_id") or "") or (hashlib.sha256(_key.encode()).hexdigest()[:16] if _key else "?")
         _mode = (res.get("mode") if isinstance(res, dict) else "") or "work"
-        _tmx.record_turn(_user, g.get("session_id"), "rest", g.get("compact"), _mode, "general",
+        _tmx.record_turn(_user, g.get("session_id"), "rest", g.get("compact"), *_topics_last(_mode),
                          {"search_as": g.get("search_as"), "note": g.get("note"), "used_ids": g.get("used_ids"),
                           "duty": (g.get("duty") or "") + (g.get("duty_reason") or ""), "profile": g.get("profile")},
                          res, len(g.get("answer") or g.get("draft") or ""))
@@ -970,12 +1016,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             from app.ctx_lists import attach, memory_user
             owner = memory_user(key, fallback=user)
             facts = payload.get("facts") if isinstance(payload.get("facts"), list) else []
+            _tmode, _ttopics = _topics_ctx(owner, search_as, user_message, session_id)
             payload = attach(
                 payload, owner, message=user_message or "", search_as=search_as, associations=associations,
                 session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
                 facts=facts,
                 compact=bool(payload.get("compact")),
-                is_rest=True,
+                is_rest=True, turn_mode=_tmode, topics=_ttopics,
             )
             if isinstance(payload, dict):
                 payload.pop("_mem_v2_done", None)
@@ -1011,7 +1058,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     # ext/hook: the same prompt on another site (or sent again in a new reply) is a NEW turn, not a revision -> hash includes the source
     _um_h = "h:" + hashlib.sha256(((user_message or "") + (("|" + str(source)) if ext_src else "")).encode()).hexdigest()  # state keeps a hash, never the raw text
     same = bool(last_user in (_um_h, user_message) and now - (saved_t or 0) < 900 and last_eid)
-    q, hits = _turn_hits(key, user, user_message, query, search_as, sensitive, compact=compact)
+    q, hits = (("", []) if _topics_chat() else _turn_hits(key, user, user_message, query, search_as, sensitive, compact=compact))
     _TOPIC_Q.set(q or "")
     try:
         from app import turn_context as _tc_plan
@@ -1159,7 +1206,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 "critical": critical, "pin": bool(critical), "session_id": session_id or "rest", "self_check": True,
                 "l1_summary": l1_summary or "", "l2_map": l2_summary or "", "source_event_ids": _norm_ids(source_event_ids),
                 "sensitive": [x for x in (sensitive or []) if x], "profile": profile or None, "profile_review": profile_review or None}
-        body.update(remember_fields(search_as, draft_summary, last_eid if last_eid else ""))
+        body.update(remember_fields(_topics_tag(search_as), draft_summary, last_eid if last_eid else ""))
         if same:
             body["query"] = "[revision of ev:%s] " % _sid(last_eid) + body["query"]
             body["supersedes"] = last_eid
@@ -1193,7 +1240,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 "profile": profile or None, "profile_review": profile_review or None}
         try:
             from app.turn_context import remember_fields
-            body.update(remember_fields(search_as, draft_summary, last_eid if last_eid else ""))
+            body.update(remember_fields(_topics_tag(search_as), draft_summary, last_eid if last_eid else ""))
         except Exception:
             pass
         if _is_low(user_message) and len(final) < 400 and not (critical or duty or l1_summary or l2_summary or sensitive):

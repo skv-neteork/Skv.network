@@ -775,7 +775,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
             pass
 
 
-def _turn_main(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", note="-"):
+def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", note="-"):
     """Body of turn(). Close fields arrive through the duty_now request context."""
     _TOPIC_Q.set("")
     try:
@@ -902,6 +902,33 @@ def _turn_main(key, user_message, draft="", query="", session_id="rest", duty=""
                 RECAP_EVENT_IDS.reset(_recap_tok)
             except Exception:
                 pass
+
+
+_TM_SIG = None
+
+
+def _turn_main(*a, **kw):
+    """T93-M1: run the turn, then log overhead metrics (never raises, response untouched)."""
+    res = _turn_main_impl(*a, **kw)
+    try:
+        global _TM_SIG
+        import inspect
+        from app import turn_metrics as _tmx
+        if _TM_SIG is None:
+            _TM_SIG = inspect.signature(_turn_main_impl)
+        b = _TM_SIG.bind(*a, **kw)
+        b.apply_defaults()
+        g = b.arguments
+        _key = str(g.get("key") or "")
+        _user = hashlib.sha256(_key.encode()).hexdigest()[:16] if _key else "?"
+        _mode = (res.get("mode") if isinstance(res, dict) else "") or "work"
+        _tmx.record_turn(_user, g.get("session_id"), "rest", g.get("compact"), _mode, "general",
+                         {"search_as": g.get("search_as"), "note": g.get("note"), "used_ids": g.get("used_ids"),
+                          "duty": (g.get("duty") or "") + (g.get("duty_reason") or ""), "profile": g.get("profile")},
+                         res, len(g.get("answer") or g.get("draft") or ""))
+    except Exception:
+        pass
+    return res
 
 
 def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations="", note="-"):

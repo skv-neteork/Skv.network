@@ -17,6 +17,32 @@ async def trigger_vectorization(request: Request):
     count = await asyncio.to_thread(_run)
     return {"status": "ok", "model": _sem.active_tag(), "vectors_created": count}
 
+
+@router.post("/embed")
+async def embed_texts(request: Request):
+    """In-process FastEmbed on skv_api only. MCP uses this so it never loads model weights."""
+    if not _request_user(request):
+        raise HTTPException(status_code=401, detail="auth required")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    texts = body.get("texts") or []
+    if not isinstance(texts, list):
+        raise HTTPException(status_code=422, detail="texts must be a list")
+    texts = [str(t or "")[:1000] for t in texts[:64]]
+    tag = body.get("tag")
+    batch_size = int(body.get("batch_size") or 16)
+    from app import semantic as _sem
+
+    def _run():
+        return _sem.embed_local(texts, tag=tag, batch_size=batch_size)
+
+    vecs = await asyncio.to_thread(_run)
+    return {"status": "ok", "tag": tag or _sem.active_tag(), "vectors": vecs.tolist()}
+
 @router.post("/cache/clear")
 async def clear_search_cache(buffer: ChronoBufferV77Ultimate = Depends(get_memory_buffer)):
     """Clear search cache and reload buffer"""

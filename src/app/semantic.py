@@ -56,7 +56,17 @@ _models = {}
 _model_lock = threading.Lock()
 
 
+class LocalEmbedderDisabled(RuntimeError):
+    """MCP / SKV_NO_LOCAL_EMBEDDER=1 must not load FastEmbed weights in-process."""
+
+
+def no_local_embedder():
+    return os.environ.get("SKV_NO_LOCAL_EMBEDDER", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def get_model(tag, threads=None):
+    if no_local_embedder():
+        raise LocalEmbedderDisabled("SKV_NO_LOCAL_EMBEDDER=1: use skv_api HTTP /api/v7/embed")
     with _model_lock:
         if tag not in _models:
             from fastembed import TextEmbedding
@@ -68,13 +78,43 @@ def get_model(tag, threads=None):
         return _models[tag]
 
 
-def embed(texts, tag=None, threads=None, batch_size=16):
+def _embed_via_api(texts, tag=None, batch_size=16):
+    import json
+    import urllib.error
+    import urllib.request
+
+    tag = tag or active_tag()
+    base = (os.environ.get("SKV_API_BASE") or "http://127.0.0.1:8000/api/v7").rstrip("/")
+    key = (os.environ.get("SKV_API_KEY") or "").strip()
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    payload = json.dumps({"texts": list(texts or []), "tag": tag, "batch_size": batch_size}).encode("utf-8")
+    req = urllib.request.Request(base + "/embed", data=payload, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        raise LocalEmbedderDisabled("skv_api embed unreachable: %s" % type(exc).__name__) from exc
+    vecs = np.array(data.get("vectors") or [], dtype=np.float32)
+    if vecs.ndim != 2:
+        raise LocalEmbedderDisabled("skv_api embed bad vectors")
+    return vecs
+
+
+def embed_local(texts, tag=None, threads=None, batch_size=16):
     tag = tag or active_tag()
     model = get_model(tag, threads)
     vecs = np.array(list(model.embed([(t or "")[:1000] for t in texts], batch_size=batch_size)), dtype=np.float32)
     norms = np.linalg.norm(vecs, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     return vecs / norms
+
+
+def embed(texts, tag=None, threads=None, batch_size=16):
+    if no_local_embedder():
+        return _embed_via_api(texts, tag=tag, batch_size=batch_size)
+    return embed_local(texts, tag=tag, threads=threads, batch_size=batch_size)
 
 
 # ---------------- index ----------------

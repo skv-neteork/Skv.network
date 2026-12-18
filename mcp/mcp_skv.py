@@ -28,6 +28,8 @@ import time as _time
 import json
 import re
 import os
+# MCP never loads FastEmbed/ONNX in-process; embeddings go to skv_api over HTTP.
+os.environ.setdefault("SKV_NO_LOCAL_EMBEDDER", "1")
 import sys
 from typing import Annotated, Any, Optional, Union
 

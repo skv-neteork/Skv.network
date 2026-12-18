@@ -615,7 +615,13 @@ def _migrate_projects(c):
     hist = {r[1] for r in c.execute("PRAGMA table_info(board_history)")}
     if "actor_id" not in hist:
         c.execute("ALTER TABLE board_history ADD COLUMN actor_id TEXT DEFAULT ''")
-    c.execute("CREATE TABLE IF NOT EXISTS board_sess (session TEXT PRIMARY KEY, active_project TEXT DEFAULT '', board_h TEXT DEFAULT '', turn_n INTEGER DEFAULT 0, seen INTEGER DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS board_sess (session TEXT PRIMARY KEY, active_project TEXT DEFAULT '', board_h TEXT DEFAULT '', turn_n INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, layer_shown INTEGER DEFAULT 0)")
+    cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
+    if "layer_shown" not in cols:
+        try:
+            c.execute("ALTER TABLE board_sess ADD COLUMN layer_shown INTEGER DEFAULT 0")
+        except Exception:
+            pass
     try:
         c.execute("CREATE INDEX IF NOT EXISTS ix_board_proj_st ON board_items(removed, project, status)")
     except Exception:
@@ -1105,27 +1111,51 @@ def board_version(uid):
 
 
 def _sess_load(uid, session_id):
-    empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0}
+    empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0, "layer_shown": 0}
     try:
         c = _conn(uid)
         try:
-            row = c.execute("SELECT active_project, board_h, turn_n, seen FROM board_sess WHERE session=?", (session_id or "",)).fetchone()
+            cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
+            if "layer_shown" in cols:
+                row = c.execute(
+                    "SELECT active_project, board_h, turn_n, seen, layer_shown FROM board_sess WHERE session=?",
+                    (session_id or "",),
+                ).fetchone()
+            else:
+                row = c.execute(
+                    "SELECT active_project, board_h, turn_n, seen FROM board_sess WHERE session=?",
+                    (session_id or "",),
+                ).fetchone()
         finally:
             c.close()
     except Exception:
         return empty
     if not row:
         return empty
-    return {"active_project": row[0] or "", "board_h": row[1] or "", "turn_n": int(row[2] or 0), "seen": int(row[3] or 0)}
+    shown = int(row[4] or 0) if len(row) > 4 else 0
+    return {
+        "active_project": row[0] or "",
+        "board_h": row[1] or "",
+        "turn_n": int(row[2] or 0),
+        "seen": int(row[3] or 0),
+        "layer_shown": shown,
+    }
 
 
-def _sess_save(uid, session_id, project, version, turn_n, seen):
+def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0):
     c = _conn(uid)
     try:
-        c.execute(
-            "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen) VALUES (?,?,?,?,?)",
-            (session_id or "", project or "", version or "", int(turn_n), int(seen)),
-        )
+        cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
+        if "layer_shown" in cols:
+            c.execute(
+                "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown) VALUES (?,?,?,?,?,?)",
+                (session_id or "", project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0)),
+            )
+        else:
+            c.execute(
+                "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen) VALUES (?,?,?,?,?)",
+                (session_id or "", project or "", version or "", int(turn_n), int(seen)),
+            )
         c.commit()
     finally:
         c.close()
@@ -1140,9 +1170,15 @@ def slice_for(uid, session_id, project, compressed=False, compact=False):
         seen = int(st["seen"])
         changed = (st["board_h"] or "") != ver
         switched = bool(seen) and (st["active_project"] or "") != (project or "")
-        force = (n % 5 == 0) or bool(compressed)
+        last_shown = int(st.get("layer_shown") or 0)
+        try:
+            from app.turn_layer import layers_due
+            force = layers_due(n, last_shown or None, step_one=bool(compressed) or not seen)
+        except Exception:
+            force = (not seen) or bool(compressed) or (last_shown and (n - last_shown) >= 10)
         full = (not seen) or changed or switched or force
-        _sess_save(uid, session_id, project, ver, n, 1)
+        layer_shown = n if full else last_shown
+        _sess_save(uid, session_id, project, ver, n, 1, layer_shown=layer_shown)
         out = {"board_version": ver, "project_folder": project_folder_line(uid, project), "active_project": project or ""}
         if full:
             out["board_unchanged"] = False

@@ -1,0 +1,249 @@
+"""T93 block 2: turn-layer schedule, cube mix, birthdays, token caps."""
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+
+LAYER_EVERY = 10
+FACT_N = 10
+CUBE_PROVEN = 3
+CUBE_FRESH = 2
+CUBE_MAX = 5
+TOKEN_NORMAL = 1500
+TOKEN_STEP_ONE = 5000
+
+PROTECTED = (
+    "seal", "duty", "duties", "error", "ok", "status", "verdict",
+    "used_ids", "used_fact_ids", "event_id", "next_step",
+)
+
+_BDAY = re.compile(r"рожден|birthday|годовщин|anniversar|юбиле", re.I)
+
+# Prefer these when trimming a payload that is over budget.
+_TRIM_KEYS = (
+    "desk", "desk_delta", "while_away", "portfolio", "first_connect_harvest",
+    "profile_digest", "search_language_rule", "constitution_full",
+    "constitution_manifest", "self_check", "window_hint",
+)
+
+
+def layers_due(turn_n, last_shown, step_one=False):
+    """True when profile/board/project should be attached.
+
+    Cadence is counted from the turn they were last shown, not turn % 10.
+    step_one (first turn, compressed, or explicit) always includes them.
+    """
+    if step_one:
+        return True
+    try:
+        n = int(turn_n or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if last_shown in (None, "", False):
+        return True
+    try:
+        shown = int(last_shown)
+    except (TypeError, ValueError):
+        return True
+    return (n - shown) >= LAYER_EVERY
+
+
+def pick_cubes(items, proven_n=CUBE_PROVEN, fresh_n=CUBE_FRESH, cap=CUBE_MAX):
+    """Up to cap cubes: prefer proven_n proven/high-signal then fresh_n unseen."""
+    rows = [x for x in (items or []) if isinstance(x, dict) and (x.get("cube_id") or x.get("id"))]
+    proven, fresh, rest = [], [], []
+    for row in rows:
+        slot = str(row.get("slot") or row.get("note") or row.get("kind") or "").lower()
+        trust = str(row.get("trust") or "").lower()
+        shown = int(row.get("shown") or 0)
+        if trust in ("trusted", "proven") or slot in ("good", "strong", "cover", "culture") or row.get("proven"):
+            proven.append(row)
+        elif "new" in slot or shown == 0 or row.get("fresh") or slot in ("unseen", "fresh"):
+            fresh.append(row)
+        else:
+            rest.append(row)
+    out = []
+    seen = set()
+
+    def _add(pool, limit):
+        n = 0
+        for row in pool:
+            cid = str(row.get("cube_id") or row.get("id") or "")
+            if not cid or cid in seen:
+                continue
+            out.append(row)
+            seen.add(cid)
+            n += 1
+            if n >= limit or len(out) >= cap:
+                return
+
+    _add(proven, proven_n)
+    _add(fresh, fresh_n)
+    if len(out) < cap:
+        _add(rest + proven + fresh, cap - len(out))
+    return out[:cap]
+
+
+def cap_facts(facts, n=FACT_N, keep=None):
+    """Keep ~n memories; never drop ids listed in keep."""
+    rows = [f for f in (facts or []) if isinstance(f, dict)]
+    keep = {str(x) for x in (keep or []) if x}
+    if not keep:
+        return rows[:n]
+    pinned = []
+    rest = []
+    have = set()
+    for f in rows:
+        ev = str(f.get("ev") or f.get("event_id") or "")
+        tail = ev.split("::")[-1]
+        if ev in keep or tail in keep:
+            if ev not in have:
+                pinned.append(f)
+                have.add(ev)
+        else:
+            rest.append(f)
+    room = max(0, n - len(pinned))
+    return pinned + rest[:room]
+
+
+def birthday_match(text, today):
+    """True when the text is a yearly reminder whose date is today."""
+    if not text or not _BDAY.search(text):
+        return False
+    try:
+        from app.on_this_day import dates_in
+    except Exception:
+        return False
+    today = today or date.today()
+    if not isinstance(today, date):
+        try:
+            today = date.fromisoformat(str(today)[:10])
+        except Exception:
+            return False
+    for _y, mo, d in dates_in(text) or []:
+        if mo == today.month and d == today.day:
+            return True
+    return False
+
+
+def birthday_ids(facts, today):
+    out = []
+    for f in facts or []:
+        if not isinstance(f, dict):
+            continue
+        if birthday_match(str(f.get("fact") or ""), today):
+            ev = str(f.get("ev") or f.get("event_id") or "")
+            if ev:
+                out.append(ev)
+    return out
+
+
+def estimate_tokens(obj):
+    try:
+        from app.turn_diet17 import estimate_tokens as _est
+        if isinstance(obj, str):
+            return _est(obj)
+        return _est(json.dumps(obj, ensure_ascii=False, default=str))
+    except Exception:
+        raw = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, default=str)
+        return len(raw) / 4.0
+
+
+def apply_token_cap(resp, step_one=False, normal=TOKEN_NORMAL, step=TOKEN_STEP_ONE):
+    """Trim droppable fields until the payload is within budget. JSON stays intact."""
+    if not isinstance(resp, dict):
+        return resp
+    cap = float(step if step_one else normal)
+    if estimate_tokens(resp) <= cap + 1.0:
+        resp["layer_tokens"] = round(estimate_tokens(resp), 2)
+        resp["layer_mode"] = "step_one" if step_one else "normal"
+        return resp
+    facts = list(resp.get("facts") or [])
+    while facts and estimate_tokens(resp) > cap + 1.0:
+        # Keep birthday / critical rows if possible.
+        drop_i = None
+        for i in range(len(facts) - 1, -1, -1):
+            f = facts[i]
+            text = str((f or {}).get("fact") or "") if isinstance(f, dict) else str(f)
+            if "[critical]" in text.lower() or _BDAY.search(text):
+                continue
+            drop_i = i
+            break
+        if drop_i is None:
+            drop_i = len(facts) - 1
+        facts.pop(drop_i)
+        resp["facts"] = facts
+    cubes = list(resp.get("cubes") or [])
+    while len(cubes) > 1 and estimate_tokens(resp) > cap + 1.0:
+        cubes.pop()
+        resp["cubes"] = cubes
+    for key in _TRIM_KEYS:
+        if estimate_tokens(resp) <= cap + 1.0:
+            break
+        if key in resp and key not in PROTECTED:
+            resp.pop(key, None)
+    if estimate_tokens(resp) > cap + 1.0 and isinstance(resp.get("profile"), list) and len(resp["profile"]) > 2:
+        resp["profile"] = resp["profile"][:2]
+    if estimate_tokens(resp) > cap + 1.0 and isinstance(resp.get("board"), dict):
+        lines = list(resp["board"].get("lines") or [])
+        while lines and estimate_tokens(resp) > cap + 1.0:
+            lines.pop()
+            resp["board"] = dict(resp["board"], lines=lines)
+    # Last resort: clip long string fields except protected.
+    if estimate_tokens(resp) > cap + 1.0:
+        for k, v in list(resp.items()):
+            if k in PROTECTED or not isinstance(v, str) or len(v) < 80:
+                continue
+            lo, hi, best = 40, len(v), v[:40]
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                resp[k] = v[:mid]
+                if estimate_tokens(resp) <= cap + 1.0:
+                    best = v[:mid]
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            resp[k] = best
+            if estimate_tokens(resp) <= cap + 1.0:
+                break
+    resp["layer_tokens"] = round(estimate_tokens(resp), 2)
+    resp["layer_mode"] = "step_one" if step_one else "normal"
+    return resp
+
+
+def apply_payload(resp, ctx=None):
+    """Cap facts/cubes, merge birthdays, optionally mark step_one, then token-cap."""
+    if not isinstance(resp, dict):
+        return resp
+    ctx = ctx or {}
+    step_one = bool(ctx.get("step_one") or ctx.get("compressed") or ctx.get("first"))
+    today = ctx.get("today") or date.today()
+    facts = list(resp.get("facts") or [])
+    extra = list(ctx.get("birthday_facts") or [])
+    keep = birthday_ids(facts + extra, today)
+    merged = []
+    seen = set()
+    for f in extra + facts:
+        if not isinstance(f, dict):
+            continue
+        ev = str(f.get("ev") or f.get("event_id") or "")
+        if ev and ev in seen:
+            continue
+        if ev:
+            seen.add(ev)
+        merged.append(f)
+    resp["facts"] = cap_facts(merged, n=FACT_N, keep=keep)
+    if "cubes" in resp:
+        resp["cubes"] = pick_cubes(resp.get("cubes"))
+    if step_one:
+        resp["step_one"] = True
+        if not resp.get("constitution_full"):
+            try:
+                from app.memory_v2 import constitution_compact
+                text = constitution_compact() or ""
+                if text:
+                    resp["constitution_full"] = text
+            except Exception:
+                pass
+    return apply_token_cap(resp, step_one=step_one)

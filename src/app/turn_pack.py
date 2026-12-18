@@ -1547,7 +1547,7 @@ def _db(path):
 
 
 def _load_sess(db, user, session):
-    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}}
+    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None}
     if not db:
         return empty, False
     try:
@@ -1568,7 +1568,13 @@ def _load_sess(db, user, session):
     except Exception:
         seen = []
     turn_no, seen_seq = seen_state(seen)
-    seen = [ev for ev, _s in seen_seq]
+    seen_ids = [ev for ev, _s in seen_seq]
+    layer_shown = None
+    if isinstance(seen, dict) and seen.get("layer_shown") is not None:
+        try:
+            layer_shown = int(seen.get("layer_shown"))
+        except (TypeError, ValueError):
+            layer_shown = None
     try:
         duty = json.loads(row[6] or "{}")
     except Exception:
@@ -1579,10 +1585,11 @@ def _load_sess(db, user, session):
         "lang_h": row[2] or "",
         "prof_h": row[3] or "",
         "core_sent": int(row[4] or 0),
-        "seen": seen if isinstance(seen, list) else [],
+        "seen": seen_ids if isinstance(seen_ids, list) else [],
         "seen_seq": seen_seq,
         "turn": turn_no,
         "duty": duty if isinstance(duty, dict) else {},
+        "layer_shown": layer_shown,
     }, True
 
 
@@ -1633,8 +1640,11 @@ def seen_update(seen_seq, sent_ids, turn_no, ttl=None):
 
 def _seen_blob(st):
     if "seen_seq" in st:
-        return {"v": 2, "turn": int(st.get("turn") or 0),
+        blob = {"v": 2, "turn": int(st.get("turn") or 0),
                 "ids": [[ev, n] for ev, n in (st.get("seen_seq") or [])][-_SEEN_KEEP:]}
+        if st.get("layer_shown") is not None:
+            blob["layer_shown"] = int(st.get("layer_shown") or 0)
+        return blob
     return list(st.get("seen") or [])[-_SEEN_CAP:]
 
 
@@ -2454,7 +2464,16 @@ def _finish(resp, ctx):
         _exclude_current_recap(resp)
     except Exception:
         pass
-    force_echo = first or compressed or bool(compressed_at)
+    try:
+        from app.turn_layer import layers_due
+        step_one = first or compressed or bool(compressed_at)
+        layer_due = layers_due(turn_no, st.get("layer_shown"), step_one=step_one)
+    except Exception:
+        step_one = first or compressed or bool(compressed_at)
+        layer_due = step_one
+    force_echo = bool(layer_due)
+    if force_echo:
+        st["layer_shown"] = turn_no
     st["dig_h"] = _gate(resp, "profile_digest", st.get("dig_h"), force_echo)
     st["lang_h"] = _gate(resp, "search_language_rule", st.get("lang_h"), force_echo)
     st["prof_h"] = _gate(resp, "profile", st.get("prof_h"), force_echo)
@@ -2673,6 +2692,18 @@ def _finish(resp, ctx):
         else:
             next_duty_counts[ck] = int(prev_duty_counts.get(ck) or 0) + 1
     st["duty"] = next_duty_counts
+    try:
+        from app.turn_layer import apply_payload as _layer_apply
+        apply_payload_ctx = {
+            "step_one": bool(step_one),
+            "compressed": compressed or bool(compressed_at),
+            "first": first,
+            "today": today,
+            "birthday_facts": ctx.get("birthday_facts") or [],
+        }
+        _layer_apply(resp, apply_payload_ctx)
+    except Exception:
+        pass
     _save_sess(db, user, session, st)
     resp["next_step"] = next_step_for(
         resp,

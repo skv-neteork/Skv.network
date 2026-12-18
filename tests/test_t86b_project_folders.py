@@ -145,7 +145,7 @@ class TestT86B(unittest.TestCase):
         msg = "edit /root/skv-core today"
         versions = []
         flags = []
-        for n in range(1, 6):
+        for n in range(1, 12):
             got = self.turn(uid, msg, note="-", session="cad", msg_ref="c%d" % n)
             versions.append(got["board_version"])
             flags.append(got["board_unchanged"])
@@ -154,8 +154,8 @@ class TestT86B(unittest.TestCase):
             self.assertTrue(got["saved"])
             self.assertIsNotNone(got["seal"])
         self.assertFalse(flags[0])
-        self.assertTrue(all(flags[1:4]))
-        self.assertFalse(flags[4])
+        self.assertTrue(all(flags[1:10]))
+        self.assertFalse(flags[10])
         self.assertEqual(len(set(versions)), 1)
         self.assertNotIn("board", self.turn(uid, msg, note="-", session="cad", msg_ref="c2b"))
         forced = self.turn(uid, msg, note="-", session="cad", msg_ref="c6", compressed=True)

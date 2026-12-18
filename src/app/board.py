@@ -1185,6 +1185,13 @@ def slice_for(uid, session_id, project, compressed=False, compact=False):
             out["board"] = folder_view(uid, project, compact=compact)
         else:
             out["board_unchanged"] = True
+        try:
+            from app import profile as _pf
+            pl = _pf.project_lines(uid, project or "")
+            if pl:
+                out["project_profile"] = pl
+        except Exception:
+            pass
         return out
     except Exception:
         return fallback

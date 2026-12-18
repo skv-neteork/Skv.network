@@ -100,6 +100,11 @@ def ensure(c):
     CREATE TABLE IF NOT EXISTS profile_state (k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS profile_vec (id TEXT PRIMARY KEY, h TEXT, v BLOB);
     """)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(profile_rows)").fetchall()}
+    if "orig_scope" not in cols:
+        c.execute("ALTER TABLE profile_rows ADD COLUMN orig_scope TEXT")
+    if "split_batch" not in cols:
+        c.execute("ALTER TABLE profile_rows ADD COLUMN split_batch TEXT")
 
 
 # ─── per-account time zone (display only; storage stays UTC) ───
@@ -190,10 +195,23 @@ def _row(c, pid):
     return dict(zip([d[0] for d in c.execute("SELECT * FROM profile_rows LIMIT 0").description], r))
 
 
-def _active(c):
+def _active(c, project=""):
+    """Active rows: global always; project:<name> only when that project is active."""
     cur = c.execute("SELECT * FROM profile_rows WHERE status='active'")
     cols = [d[0] for d in cur.description]
-    return [dict(zip(cols, r)) for r in cur.fetchall()]
+    rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    ap = (project or "").strip().lower()
+    out = []
+    for r in rows:
+        sc = r.get("scope") or "global"
+        if sc == "global":
+            out.append(r)
+            continue
+        if sc.startswith("project:"):
+            name = sc.split(":", 1)[1].strip().lower()
+            if ap and name == ap:
+                out.append(r)
+    return out
 
 
 def version(c):
@@ -1294,26 +1312,29 @@ def _line(r):
     return "[prof:%s] %s: %s%s%s" % (r["id"], r["kind"].upper(), r["text"], sc, unc)
 
 
-def _scope_hit(r, words):
+def _scope_hit(r, words, project=""):
     if r["scope"] == "global":
         return True
     name = r["scope"].split(":", 1)[1].lower()
+    ap = (project or "").strip().lower()
+    if ap and name == ap:
+        return True
     return any(t in words for t in _toks(name))
 
 
-def relevant_rows(c, q, answer=""):
+def relevant_rows(c, q, answer="", project=""):
     words = _toks((q or "") + " " + (answer or ""))
     duty_ids = set()
     for (ref,) in c.execute("SELECT ref_ids FROM profile_duties WHERE status='open' AND ref_ids IS NOT NULL").fetchall():
         duty_ids |= set(json.loads(ref or "[]"))
     scored = []
-    act = _active(c)
+    act = _active(c, project)
     sem = _sem_scores(c, act, ((q or "") + " " + (answer or "")[:300]).strip())
     best = max(sem.values()) if sem else 0.0
     sem = {i: v for i, v in sem.items() if v >= SEM_MIN and v >= best - SEM_BAND}
     for r in act:
         cs = sem.get(r["id"], 0.0)
-        if not _scope_hit(r, words) and not cs:
+        if not _scope_hit(r, words, project) and not cs:
             continue
         ov = len(_toks(r["text"] + " " + (r["keywords"] or "")) & words)
         s = 0.0
@@ -1326,6 +1347,8 @@ def relevant_rows(c, q, answer=""):
             s += 5
         if r["scope"] != "global" and ov:
             s += 2   # narrower scope beats global
+        if (r.get("scope") or "").startswith("project:") and project:
+            s += 4   # active-project rules always surface
         if s <= 0 and r["priority"] != 1:
             continue
         s += (4 - r["priority"]) * 0.5
@@ -1387,14 +1410,14 @@ def digest(c, chars=320):
     return "; ".join(parts) + (" (+%d more)" % more if more > 0 else "")
 
 
-def relevant(uid, q="", answer="", session="", compact=False, diet=False):
+def relevant(uid, q="", answer="", session="", compact=False, diet=False, active_project=""):
     """turn read path: <=5 rows / <=800 B. Compact: full block on session start, on version change, and every 12th turn; other turns send profile_unchanged plus any new rows."""
     if not enabled(uid):
         return {}
     c = _db(uid)
     try:
         v = version(c)
-        rows = relevant_rows(c, q, answer)
+        rows = relevant_rows(c, q, answer, project=active_project)
         out = {"profile_version": v}
         if compact and session:
             k = "cs:" + session
@@ -1454,7 +1477,7 @@ def block(uid):
         return pf
     c = _db(uid)
     try:
-        act = _active(c)
+        act = _active(c)  # global only; project-scoped rows ride on the active project layer
         act.sort(key=lambda r: (_KORD.get(r["kind"], 9), r["priority"], r["author"] == "server_fallback", r["updated_at"]))
         head = "=== PROFILE v%s (%d active): how to work with this user; cite rows as prof:<id> ===" % (version(c), len(act))
         lines, size = [], len(head.encode())
@@ -1473,6 +1496,20 @@ def block(uid):
             lines = ["(empty: when the user states a lasting rule, add it with turn profile=[{op:add,...}])"]
         body = "\n".join([head] + lines + tail)
         return body + ("\n" + pf if pf else "")
+    finally:
+        c.close()
+
+
+def project_lines(uid, project, cap=8):
+    """Active project-scoped profile rows for the board/project layer. Empty when project is blank."""
+    ap = (project or "").strip()
+    if not ap or not enabled(uid):
+        return []
+    c = _db(uid)
+    try:
+        rows = [r for r in _active(c, ap) if (r.get("scope") or "").startswith("project:")]
+        rows.sort(key=lambda r: (_KORD.get(r["kind"], 9), r["priority"], r["updated_at"]))
+        return [_line(r) for r in rows[:cap]]
     finally:
         c.close()
 

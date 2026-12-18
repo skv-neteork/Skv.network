@@ -370,7 +370,13 @@ def _prof_rel(user, msg, answer, session_id, compact):
     """Relevant profile rows + duties (in-process; empty when the layer is off). Never fails the turn."""
     try:
         from app import profile as _prof
-        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact)) or {}
+        from app import board as _b
+        proj = ""
+        try:
+            proj = _b.session_project(user, session_id or "rest") or ""
+        except Exception:
+            proj = ""
+        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact), active_project=proj) or {}
     except Exception:
         return {}
 

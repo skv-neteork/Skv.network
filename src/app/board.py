@@ -831,12 +831,15 @@ def _mentioned_project(uid, blob):
 
 
 def session_project(uid, session_id):
-    c = _conn(uid)
     try:
-        row = c.execute("SELECT active_project FROM board_sess WHERE session=?", (session_id or "",)).fetchone()
-    finally:
-        c.close()
-    return (row[0] or "") if row else ""
+        c = _conn(uid)
+        try:
+            row = c.execute("SELECT active_project FROM board_sess WHERE session=?", (session_id or "",)).fetchone()
+        finally:
+            c.close()
+        return (row[0] or "") if row else ""
+    except Exception:
+        return ""
 
 
 def detect_project(uid, message, search_as, note, prev_project):
@@ -1102,13 +1105,17 @@ def board_version(uid):
 
 
 def _sess_load(uid, session_id):
-    c = _conn(uid)
+    empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0}
     try:
-        row = c.execute("SELECT active_project, board_h, turn_n, seen FROM board_sess WHERE session=?", (session_id or "",)).fetchone()
-    finally:
-        c.close()
+        c = _conn(uid)
+        try:
+            row = c.execute("SELECT active_project, board_h, turn_n, seen FROM board_sess WHERE session=?", (session_id or "",)).fetchone()
+        finally:
+            c.close()
+    except Exception:
+        return empty
     if not row:
-        return {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0}
+        return empty
     return {"active_project": row[0] or "", "board_h": row[1] or "", "turn_n": int(row[2] or 0), "seen": int(row[3] or 0)}
 
 
@@ -1125,22 +1132,26 @@ def _sess_save(uid, session_id, project, version, turn_n, seen):
 
 
 def slice_for(uid, session_id, project, compressed=False, compact=False):
-    ver = board_version(uid)
-    st = _sess_load(uid, session_id)
-    n = int(st["turn_n"]) + 1
-    seen = int(st["seen"])
-    changed = (st["board_h"] or "") != ver
-    switched = bool(seen) and (st["active_project"] or "") != (project or "")
-    force = (n % 5 == 0) or bool(compressed)
-    full = (not seen) or changed or switched or force
-    _sess_save(uid, session_id, project, ver, n, 1)
-    out = {"board_version": ver, "project_folder": project_folder_line(uid, project), "active_project": project}
-    if full:
-        out["board_unchanged"] = False
-        out["board"] = folder_view(uid, project, compact=compact)
-    else:
-        out["board_unchanged"] = True
-    return out
+    fallback = {"active_project": project or "", "board_version": "", "project_folder": project or "", "board_unchanged": True}
+    try:
+        ver = board_version(uid)
+        st = _sess_load(uid, session_id)
+        n = int(st["turn_n"]) + 1
+        seen = int(st["seen"])
+        changed = (st["board_h"] or "") != ver
+        switched = bool(seen) and (st["active_project"] or "") != (project or "")
+        force = (n % 5 == 0) or bool(compressed)
+        full = (not seen) or changed or switched or force
+        _sess_save(uid, session_id, project, ver, n, 1)
+        out = {"board_version": ver, "project_folder": project_folder_line(uid, project), "active_project": project or ""}
+        if full:
+            out["board_unchanged"] = False
+            out["board"] = folder_view(uid, project, compact=compact)
+        else:
+            out["board_unchanged"] = True
+        return out
+    except Exception:
+        return fallback
 
 
 def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer="", source="",

@@ -678,8 +678,9 @@ def _apply_seal_gaps(res, user, agent_token, source, draft, answer, recap, msg_r
         from app import turn_watch_rest as _tw
         items = []
         for ref, _u, ans in _tw.parse_recap(recap):
-            if (ans or "").strip():
-                items.append({"ref": ref, "text": ans})
+            text = (ans or "").strip() or (str(_u or "").strip() if _sg.parse_seal(_u or "") else "")
+            if text:
+                items.append({"ref": ref, "text": text})
         if str(source or "").startswith(("guard2_ext", "ext", "hook")) and (draft or answer):
             items.append({"ref": msg_ref or "visible", "text": answer or draft})
         if items:

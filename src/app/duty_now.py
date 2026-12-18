@@ -411,6 +411,10 @@ def collect(resp, state):
                 item["cube_id"] = found.group(0)
         if kind == "cube" and "author_cube" not in item:
             item["author_cube"] = ""
+        if str(item.get("id") or "") == "duty_rules":
+            continue
+        if not str(item.get("do") or "").strip() and kind != "cube":
+            continue
         items.append(item)
     rejected = state.get("rejected")
     if isinstance(rejected, dict) and rejected.get("id"):
@@ -823,7 +827,10 @@ def apply(resp, ctx=None):
     )
     author = ctx.get("author_cube") or ""
     shown = _render(chosen, state, queued, author) if chosen else None
-    gateable = bool(shown and _gateable(chosen, author) and str(shown.get("do") or "").strip())
+    if shown and not str(shown.get("do") or "").strip():
+        shown = None
+        chosen = None
+    gateable = bool(shown and chosen and _gateable(chosen, author) and str(shown.get("do") or "").strip())
     if chosen and gateable and not is_context and not not_saved and not rejected_now and not closed_chosen:
         kind = chosen.get("kind") or "other"
         state["miss"][kind] = int(state["miss"].get(kind) or 0) + 1
@@ -844,7 +851,7 @@ def apply(resp, ctx=None):
             state["gate_kind"] = ""
         resp.pop("context_gate", None)
         resp.pop("gate_info", None)
-    if chosen:
+    if chosen and shown:
         shown["reminded"] = int(state["miss"].get(chosen.get("kind") or "other") or 0)
         resp["duty_now"] = shown
         resp["next_step"] = shown.get("do") or ""

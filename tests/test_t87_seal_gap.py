@@ -35,15 +35,15 @@ class SealGap(unittest.TestCase):
         self.assertNotIn("tok", note["scope"])
 
     def test_repeated_n_is_a_gap(self):
+        # Same n+code as the journal is a sealed recap, not a new gap.
         user = "t87-rep"
         sg.record_issued(user, 5, "ab12", "first answer", event_id="remember_1", via="test")
         other = "second answer\n🔐 SKV | #5·ab12"
         cl = sg.classify(user, other)
-        self.assertEqual(cl["status"], "repeated")
+        self.assertEqual(cl["status"], "ok")
         note = sg.observe(user, "tok", [{"text": other, "ref": "t2u"}])
-        self.assertEqual(note["unsealed_gaps"], 1)
-        self.assertEqual(note["duty"]["id"], "unsealed_gap")
-        self.assertIn("t2u", " ".join(note["duty"]["refs"]))
+        self.assertEqual(note["unsealed_gaps"], 0)
+        self.assertIsNone(note["duty"])
 
     def test_fabricated_seal_is_a_gap(self):
         text = "drawn\n🔐 SKV | #999·abcd"

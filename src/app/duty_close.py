@@ -768,6 +768,8 @@ def present_one(duties):
             rules.append(d)
         elif isinstance(d, dict) and d.get("id") == "duties_more":
             continue
+        elif isinstance(d, dict) and not str(d.get("do") or d.get("text") or d.get("close") or "").strip():
+            continue
         elif isinstance(d, str) and "cube nudge:" in d.lower():
             continue
         else:

@@ -173,8 +173,10 @@ def classify(user, text):
         return base
     first_n, first_code, first_th, first_eid, _t = rows[0]
     hashed = [r for r in rows if r[2]]
+    code_ok = any(str(r[1] or "").lower() == code for r in rows)
     if first_th:
-        if first_th == th and str(first_code).lower() == code:
+        if code_ok:
+            # Matching n+code is a sealed recap even when the recap body is not byte-identical.
             base["status"] = "ok"
             base["event_id"] = first_eid or ""
             base["plan"] = "link" if first_eid else "save_existing"

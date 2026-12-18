@@ -2405,38 +2405,31 @@ def _compact_gate(user, session, cubes, checklist, db):
     return out, commit
 
 def _profile_rel(user_message: str, answer: str, session_id: str, compact: bool) -> dict:
-    """Relevant profile rows + duties for MCP turn (with active_project isolation). Never fails the turn."""
+    """Relevant profile rows (<=5 / 800 B) + open profile duties (with active_project isolation). Never fails the turn."""
     try:
-        _src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-        if _src not in sys.path:
-            sys.path.insert(0, _src)
-        from app import profile as _prof
-        uid = (_caller_id() or USER or "").strip() or "env"
-        proj = ""
+        sess = session_id or "mcp"
+        p = {
+            "q": _SCRUB.scrub((user_message or "")[:1500]),
+            "answer": _SCRUB.scrub((answer or "")[:3000]),
+            "session": sess,
+            "compact": "1" if compact else "",
+            "diet": "1",
+        }
+        if USER:
+            p["user_id"] = USER
         try:
-            from app import board as _b
-            proj = _b.session_project(uid, session_id or "mcp") or ""
+            uid = (_caller_id() or USER or "").strip()
+            if uid:
+                from app import board as _b
+                proj = _b.session_project(uid, sess) or ""
+                if proj:
+                    p["active_project"] = proj
         except Exception:
-            proj = ""
-        out = _prof.relevant(
-            uid,
-            (user_message or "")[:2000],
-            (answer or "")[:4000],
-            session_id or "mcp",
-            bool(compact),
-            True,
-            active_project=proj,
-        ) or {}
-        return {k: v for k, v in out.items() if str(k).startswith("profile")} if isinstance(out, dict) else {}
+            pass
+        d = _req("GET", "/profile/relevant", params=p)
+        return {k: v for k, v in d.items() if k.startswith("profile")} if isinstance(d, dict) and not d.get("error") else {}
     except Exception:
-        try:
-            p = {"q": _SCRUB.scrub((user_message or "")[:1500]), "answer": _SCRUB.scrub((answer or "")[:3000]), "session": session_id or "mcp", "compact": "1" if compact else "", "diet": "1"}
-            if USER:
-                p["user_id"] = USER
-            d = _req("GET", "/profile/relevant", params=p)
-            return {k: v for k, v in d.items() if k.startswith("profile")} if isinstance(d, dict) and not d.get("error") else {}
-        except Exception:
-            return {}
+        return {}
 
 
 import os as _os

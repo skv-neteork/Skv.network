@@ -163,6 +163,29 @@ class TestT93Block3(unittest.TestCase):
         self.assertFalse(r2.get("profile_unchanged"))
         self.assertIn("Graphify", self._ids(r2.get("profile")))
 
+    def test_profile_relevant_resolves_session_project(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "src", "app", "routers", "v7_memory.py")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        start = text.index("def profile_relevant")
+        end = text.index("\n@router.get(\"/profile/block\")")
+
+        class HTTPException(Exception):
+            def __init__(self, *a, **k):
+                super().__init__(a)
+
+        ns = {"HTTPException": HTTPException}
+        exec(text[start:end], ns)
+        with patch("app.board.session_project", return_value="skv") as sp, patch(
+            "app.profile.relevant", return_value={"profile": ["ok"]}
+        ) as rel:
+            out = ns["profile_relevant"](
+                user_id="u1", q="architecture", session="sess1", active_project=""
+            )
+        sp.assert_called_once_with("u1", "sess1")
+        self.assertEqual(rel.call_args.kwargs.get("active_project"), "skv")
+        self.assertEqual(out.get("profile"), ["ok"])
+
 
 class TestProjectProfileCadence(unittest.TestCase):
     def setUp(self):

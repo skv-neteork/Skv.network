@@ -2142,7 +2142,14 @@ def profile_relevant(user_id: str = "", q: str = "", answer: str = "", session: 
     from app import profile as _prof
     if not user_id:
         raise HTTPException(401, "API key required")
-    return _prof.relevant(user_id, q[:2000], answer[:4000], session[:80], bool(compact), bool(diet), active_project=active_project)
+    proj = (active_project or "").strip()
+    if not proj and session:
+        try:
+            from app import board as _b
+            proj = _b.session_project(user_id, session[:80]) or ""
+        except Exception:
+            proj = ""
+    return _prof.relevant(user_id, q[:2000], answer[:4000], session[:80], bool(compact), bool(diet), active_project=proj)
 
 
 @router.get("/profile/block")

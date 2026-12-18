@@ -14,8 +14,12 @@ TOKEN_NORMAL = 1500
 TOKEN_STEP_ONE = 5000
 
 PROTECTED = (
-    "seal", "duty", "duties", "error", "ok", "status", "verdict",
+    "seal", "duty", "duties", "duty_now", "gate_info", "context_gate",
+    "error", "ok", "status", "verdict", "mode", "turn_mode",
     "used_ids", "used_fact_ids", "event_id", "next_step",
+    "ctx", "memory", "profile_errors", "board_error",
+    "board_version", "active_project", "project_folder", "agents_alert",
+    "layer_tokens", "layer_mode", "step_one",
 )
 
 _BDAY = re.compile(r"рожден|birthday|годовщин|anniversar|юбиле", re.I)
@@ -151,7 +155,7 @@ def estimate_tokens(obj):
 
 
 def apply_token_cap(resp, step_one=False, normal=TOKEN_NORMAL, step=TOKEN_STEP_ONE):
-    """Trim droppable fields until the payload is within budget. JSON stays intact."""
+    """Trim droppable fields until the payload is within budget. JSON and protected fields stay intact."""
     if not isinstance(resp, dict):
         return resp
     cap = float(step if step_one else normal)
@@ -212,6 +216,33 @@ def apply_token_cap(resp, step_one=False, normal=TOKEN_NORMAL, step=TOKEN_STEP_O
     return resp
 
 
+def _fetch_birthday_facts(db, user, today):
+    """Load matching today's birthday/anniversary events from user's shelf (fail-soft)."""
+    if not db or not user:
+        return []
+    try:
+        from app import on_this_day as _otd
+        hits = _otd.for_date(db, user, today) or []
+    except Exception:
+        return []
+    out = []
+    for h in hits:
+        if not isinstance(h, dict):
+            continue
+        text = str(h.get("fact") or h.get("summary") or h.get("essence") or "")
+        if not birthday_match(text, today):
+            continue
+        ev = str(h.get("ev") or h.get("event_id") or "")
+        if not ev:
+            continue
+        out.append({
+            "ev": ev,
+            "time": str(h.get("time") or h.get("time_str") or ""),
+            "fact": text,
+        })
+    return out
+
+
 def apply_payload(resp, ctx=None):
     """Cap facts/cubes, merge birthdays, optionally mark step_one, then token-cap."""
     if not isinstance(resp, dict):
@@ -221,6 +252,8 @@ def apply_payload(resp, ctx=None):
     today = ctx.get("today") or date.today()
     facts = list(resp.get("facts") or [])
     extra = list(ctx.get("birthday_facts") or [])
+    if not extra and ctx.get("db") and ctx.get("user"):
+        extra = _fetch_birthday_facts(ctx.get("db"), ctx.get("user"), today)
     keep = birthday_ids(facts + extra, today)
     merged = []
     seen = set()

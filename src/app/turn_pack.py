@@ -1564,15 +1564,19 @@ def _load_sess(db, user, session):
     if not row:
         return empty, False
     try:
-        seen = json.loads(row[5] or "[]")
+        raw_seen = json.loads(row[5] or "[]")
     except Exception:
-        seen = []
-    turn_no, seen_seq = seen_state(seen)
-    seen_ids = [ev for ev, _s in seen_seq]
+        raw_seen = []
+    st_res = seen_state(raw_seen)
+    if isinstance(st_res, (list, tuple)) and len(st_res) >= 2:
+        turn_no, seen_seq = st_res[0], st_res[1]
+    else:
+        turn_no, seen_seq = 0, []
+    seen_ids = [ev for ev, _s in (seen_seq or [])]
     layer_shown = None
-    if isinstance(seen, dict) and seen.get("layer_shown") is not None:
+    if isinstance(raw_seen, dict) and raw_seen.get("layer_shown") is not None:
         try:
-            layer_shown = int(seen.get("layer_shown"))
+            layer_shown = int(raw_seen.get("layer_shown"))
         except (TypeError, ValueError):
             layer_shown = None
     try:
@@ -1586,8 +1590,8 @@ def _load_sess(db, user, session):
         "prof_h": row[3] or "",
         "core_sent": int(row[4] or 0),
         "seen": seen_ids if isinstance(seen_ids, list) else [],
-        "seen_seq": seen_seq,
-        "turn": turn_no,
+        "seen_seq": seen_seq if isinstance(seen_seq, list) else [],
+        "turn": int(turn_no or 0),
         "duty": duty if isinstance(duty, dict) else {},
         "layer_shown": layer_shown,
     }, True
@@ -2695,6 +2699,8 @@ def _finish(resp, ctx):
     try:
         from app.turn_layer import apply_payload as _layer_apply
         apply_payload_ctx = {
+            "db": db,
+            "user": user,
             "step_one": bool(step_one),
             "compressed": compressed or bool(compressed_at),
             "first": first,

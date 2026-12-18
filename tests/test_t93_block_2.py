@@ -123,5 +123,55 @@ class BoardCadence(unittest.TestCase):
         self.assertFalse(reset.get("board_unchanged"))
 
 
+class SessionPersistenceAndBirthdayFetch(unittest.TestCase):
+    def test_load_sess_persists_layer_shown_across_turns(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            facts = [{"ev": "remember_a", "fact": "nginx keepalive is 75 seconds", "time": "2026-10-01"}]
+            ctx = {"db": path, "user": "u", "session": "persist_s", "message": "nginx keepalive",
+                   "recent_ids": [], "seen_fact_ids": [], "commits": []}
+            # Turn 1: first turn -> layers due, layer_shown = 1
+            r1 = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
+            tp.finish(r1, ctx)
+            self.assertTrue(r1.get("step_one"))
+            self.assertIn("profile", r1)
+
+            # Turns 2..10: not due yet -> profile omitted, proving _load_sess did not reset to first=True
+            for turn_idx in range(2, 11):
+                rn = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
+                tp.finish(rn, dict(ctx))
+                self.assertNotIn("step_one", rn, f"turn {turn_idx} must not be step_one")
+                self.assertNotIn("profile", rn, f"turn {turn_idx} must suppress profile")
+
+            # Turn 11: 11 - 1 >= 10 -> due again
+            r11 = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
+            tp.finish(r11, dict(ctx))
+            self.assertIn("profile", r11)
+        finally:
+            os.unlink(path)
+
+    def test_protected_fields_survive_aggressive_token_cap(self):
+        resp = {
+            "facts": [{"ev": "e1", "fact": "short"}],
+            "seal": "SEAL-OK",
+            "duty": "cube_nothing",
+            "duty_now": {"id": "d1", "do": "x" * 200},
+            "context_gate": "GATED",
+            "gate_info": {"why": "w" * 200, "unlock_call": "u" * 200},
+            "memory": {"hits": ["h" * 500] * 10},
+            "verdict": "pass",
+            "extra_long_note": "Z" * 10000,
+        }
+        L.apply_token_cap(resp, step_one=False)
+        self.assertEqual(resp["seal"], "SEAL-OK")
+        self.assertEqual(resp["duty"], "cube_nothing")
+        self.assertEqual(resp["context_gate"], "GATED")
+        self.assertIn("duty_now", resp)
+        self.assertIn("gate_info", resp)
+        self.assertIn("memory", resp)
+        self.assertLess(len(resp["extra_long_note"]), 10000)
+
+
 if __name__ == "__main__":
     unittest.main()

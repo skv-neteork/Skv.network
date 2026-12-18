@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import time
 
 from app import profile as P
@@ -17,13 +18,19 @@ _SKV = re.compile(
 
 _MODES = ("dry-run", "apply", "rollback")
 
+_PERSONAL_KINDS = frozenset((
+    "preference", "identity", "fact", "bio", "personal", "goal", "contact", "family", "style",
+))
+
 
 def _now():
     return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
 
 
-def is_project_rule(text, project="skv"):
-    """True when a global row is an SKV (or named-project) engineering rule."""
+def is_project_rule(text, project="skv", kind="rule"):
+    """True when a global non-personal row is an SKV (or named-project) engineering rule."""
+    if kind and str(kind).strip().lower() in _PERSONAL_KINDS:
+        return False
     t = text or ""
     if project and project.lower() != "skv":
         return bool(re.search(r"(?i)\b" + re.escape(project) + r"\b", t))
@@ -38,10 +45,12 @@ def ensure_split_cols(c):
     """orig_scope / split_batch keep the pre-relabel label so apply is reversible."""
     P.ensure(c)
     cols = _cols(c)
-    if "orig_scope" not in cols:
-        c.execute("ALTER TABLE profile_rows ADD COLUMN orig_scope TEXT")
-    if "split_batch" not in cols:
-        c.execute("ALTER TABLE profile_rows ADD COLUMN split_batch TEXT")
+    for col in ("orig_scope", "split_batch"):
+        if col not in cols:
+            try:
+                c.execute("ALTER TABLE profile_rows ADD COLUMN %s TEXT" % col)
+            except sqlite3.OperationalError:
+                pass
 
 
 def snapshot(c):
@@ -61,7 +70,7 @@ def candidates(c, project="skv"):
             continue
         if (r.get("scope") or "global") != "global":
             continue
-        if is_project_rule(r.get("text") or "", project):
+        if is_project_rule(r.get("text") or "", project, kind=r.get("kind") or "rule"):
             out.append(r)
     return out
 
@@ -119,7 +128,7 @@ def relabel(c, mode="dry-run", project="skv"):
         if (r.get("scope") or "") != target:
             continue
         c.execute(
-            "UPDATE profile_rows SET scope=?, updated_at=? WHERE id=?",
+            "UPDATE profile_rows SET scope=?, orig_scope=NULL, split_batch=NULL, updated_at=? WHERE id=?",
             (orig, _now(), r["id"]),
         )
         n += 1

@@ -101,10 +101,12 @@ def ensure(c):
     CREATE TABLE IF NOT EXISTS profile_vec (id TEXT PRIMARY KEY, h TEXT, v BLOB);
     """)
     cols = {r[1] for r in c.execute("PRAGMA table_info(profile_rows)").fetchall()}
-    if "orig_scope" not in cols:
-        c.execute("ALTER TABLE profile_rows ADD COLUMN orig_scope TEXT")
-    if "split_batch" not in cols:
-        c.execute("ALTER TABLE profile_rows ADD COLUMN split_batch TEXT")
+    for col in ("orig_scope", "split_batch"):
+        if col not in cols:
+            try:
+                c.execute("ALTER TABLE profile_rows ADD COLUMN %s TEXT" % col)
+            except sqlite3.OperationalError:
+                pass
 
 
 # ─── per-account time zone (display only; storage stays UTC) ───
@@ -1411,20 +1413,22 @@ def digest(c, chars=320):
 
 
 def relevant(uid, q="", answer="", session="", compact=False, diet=False, active_project=""):
-    """turn read path: <=5 rows / <=800 B. Compact: full block on session start, on version change, and every 12th turn; other turns send profile_unchanged plus any new rows."""
+    """turn read path: <=5 rows / <=800 B. Compact: full block on session start, on version/project change, and every 12th turn; other turns send profile_unchanged plus any new rows."""
     if not enabled(uid):
         return {}
+    ap = (active_project or "").strip().lower()
     c = _db(uid)
     try:
         v = version(c)
-        rows = relevant_rows(c, q, answer, project=active_project)
+        rows = relevant_rows(c, q, answer, project=ap)
         out = {"profile_version": v}
         if compact and session:
             k = "cs:" + session
             prev = json.loads(_st(c, k, "{}") or "{}")
             n = int(prev.get("n") or 0) + 1
-            # Full block on session start, on change, and every 12th turn. Other turns send the version only.
-            if prev.get("v") == v and n % 12 != 0:
+            same = (prev.get("v") == v) and (prev.get("proj", "") == ap)
+            # Full block on session start, on version/project change, and every 12th turn.
+            if same and n % 12 != 0:
                 seen = set(prev.get("ids") or [])
                 new = [r for r in rows if r["id"] not in seen]
                 out["profile_unchanged"] = True
@@ -1434,7 +1438,7 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
             else:
                 out["profile"] = [r["line"] for r in rows]
                 seen = {r["id"] for r in rows}
-            _st_set(c, k, json.dumps({"v": v, "ids": sorted(seen)[-60:], "n": n}))
+            _st_set(c, k, json.dumps({"v": v, "ids": sorted(seen)[-60:], "n": n, "proj": ap}))
         else:
             out["profile"] = [r["line"] for r in rows]
         ds = duties(c)

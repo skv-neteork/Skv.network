@@ -4,11 +4,14 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from app import board
 from app import profile as P
 from app import profile_split as S
+from app import shelves
 
 
 class _Open:
@@ -116,7 +119,7 @@ class TestT93Block3(unittest.TestCase):
         self.assertGreaterEqual(back["changed"], 1)
         self.assertEqual(back["deleted"], 0)
         snap2 = S.dump_ids(S.snapshot(self.conn))
-        # orig_scope/split_batch stay as reversible metadata; scope/status/text match original
+        # rollback restores scope/status/text; orig_scope/split_batch are cleared
         after = {r["id"]: r for r in S.snapshot(self.conn)}
         before = {r["id"]: r for r in [
             {"id": "p_person", "scope": "global", "status": "active", "text": PERSONAL},
@@ -131,6 +134,58 @@ class TestT93Block3(unittest.TestCase):
         self.assertEqual(n0, 3)
         # dry-run never wrote a batch; identity of core labels restored
         self.assertIn("p_skv", snap2)
+
+    def test_personal_fact_mentioning_skv_stays_global_and_rollback_clears_meta(self):
+        now = "2026-01-01 00:00:00"
+        self.conn.execute(
+            "INSERT INTO profile_rows (id, kind, text, scope, status, source_event_ids, author, "
+            "confidence, priority, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            ("p_pref_skv", "preference", "User prefers testing SKV from mobile Telegram.", "global", "active", "[]", "agent", 0.9, 2, now, now),
+        )
+        self.conn.commit()
+        dry = S.relabel(self.conn, mode="dry-run", project="skv")
+        cand_ids = [c["id"] for c in dry["candidates"]]
+        self.assertIn("p_skv", cand_ids)
+        self.assertNotIn("p_pref_skv", cand_ids)
+
+        S.relabel(self.conn, mode="apply", project="skv")
+        S.relabel(self.conn, mode="rollback", project="skv")
+        after = {r["id"]: r for r in S.snapshot(self.conn)}
+        self.assertEqual(after["p_skv"]["scope"], "global")
+        self.assertIsNone(after["p_skv"]["orig_scope"])
+        self.assertIsNone(after["p_skv"]["split_batch"])
+
+    def test_compact_project_switch_busts_unchanged_cache(self):
+        S.relabel(self.conn, mode="apply", project="skv")
+        r1 = P.relevant("u1", q="architecture graphify", session="s_sw", compact=True, active_project="firm")
+        self.assertNotIn("Graphify", self._ids(r1.get("profile")))
+        r2 = P.relevant("u1", q="architecture graphify", session="s_sw", compact=True, active_project="skv")
+        self.assertFalse(r2.get("profile_unchanged"))
+        self.assertIn("Graphify", self._ids(r2.get("profile")))
+
+
+class TestProjectProfileCadence(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._old = shelves.BASE_DIR
+        shelves.BASE_DIR = self.tmp.name
+        shelves._ready.clear()
+
+    def tearDown(self):
+        shelves.BASE_DIR = self._old
+        shelves._ready.clear()
+        self.tmp.cleanup()
+
+    def test_project_profile_only_when_full(self):
+        uid = "t93b3pp"
+        flags = []
+        with patch("app.profile.project_lines", return_value=["[prof:p] RULE: skv (project:skv)"]):
+            for _ in range(11):
+                out = board.slice_for(uid, "s", "skv")
+                flags.append("project_profile" in out)
+        self.assertTrue(flags[0])
+        self.assertTrue(all(not x for x in flags[1:10]))
+        self.assertTrue(flags[10])
 
 
 if __name__ == "__main__":

@@ -815,6 +815,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
             profile_sent=profile not in (None, "", [], {}),
             duty_reason=duty_reason or "",
             duty=duty or "",
+            recap=recap,
             message=user_message or "",
         )
         _dn.store_stitched("", "")
@@ -824,6 +825,9 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
         _mapped = _dn.ack_to_duty(duty_ack, duty_reason)
         if _mapped and not str(duty or "").strip():
             duty = _mapped
+        from app.duty_recipes import duty_allowed as _duty_ok
+        if duty and not _duty_ok(duty):
+            pass  # l1_nothing/l2_nothing/sync_nothing stay; never revise here
     except Exception:
         tok = None
     try:

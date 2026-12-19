@@ -86,6 +86,13 @@ def ack_to_duty(duty_ack, duty_reason=""):
         return "cube_nothing"
     if head == "vote":
         return "vote_nothing"
+    try:
+        from app.duty_recipes import parse_nothing_exit
+        parsed = parse_nothing_exit(duty_ack=raw, duty_reason=duty_reason)
+        if parsed and parsed[1]:
+            return parsed[2]
+    except Exception:
+        pass
     if head in ("l1_nothing", "l2_nothing", "sync_nothing"):
         return head
     return ""
@@ -353,6 +360,28 @@ def author_cube(explicit=""):
         return "cube_8ca30802c689"
 
 
+def _sync_sig(resp):
+    if not isinstance(resp, dict):
+        return ""
+    away = resp.get("while_away")
+    if not away:
+        return ""
+    ids = _ids_of(resp.get("while_away_ids") or "")
+    if ids:
+        return "ids:" + ",".join(ids[:12])
+    s = " ".join(str(away).split())[:160]
+    return "txt:" + s if s else ""
+
+
+def _window_suppressed(state, kind, sig):
+    nothing_until = state.get("nothing_until") if isinstance(state.get("nothing_until"), dict) else {}
+    supp = nothing_until.get(kind) if isinstance(nothing_until.get(kind), dict) else {}
+    if not supp or not sig:
+        return False
+    turn_now = int(state.get("turn") or 0)
+    return turn_now < int(supp.get("until") or 0) and str(supp.get("sig") or "") == str(sig)
+
+
 def collect(resp, state):
     """Open debts, highest priority first. The packet is mechanical, not a summary."""
     resp = resp if isinstance(resp, dict) else {}
@@ -363,15 +392,18 @@ def collect(resp, state):
     marks = list(built.get("marks") or [])
     ideas = list(built.get("key_ideas") or [])
     ids = _ids_of(due.get("l1_source_event_ids") or built.get("source_event_ids") or "")
-    if due.get("l1") or due.get("l1_pending"):
+    l1_sig = ",".join(ids)
+    if (due.get("l1") or due.get("l1_pending")) and not _window_suppressed(state, "l1", l1_sig):
         items.append({
             "kind": "l1", "id": "l1", "marks": marks, "key_ideas": ideas, "source_event_ids": ids,
             "how": _how(1),
             "do": "turn(l1_summary=\"<your stages>\") — the server stitches every >>> mark",
         })
-    if due.get("l2") or (built.get("level") == 2 and not built.get("ok")):
+    l2_ids = _ids_of(due.get("l2_source_event_ids") or due.get("l1_source_event_ids") or built.get("source_event_ids") or "")
+    l2_sig = ",".join(l2_ids)
+    if (due.get("l2") or (built.get("level") == 2 and not built.get("ok"))) and not _window_suppressed(state, "l2", l2_sig):
         items.append({
-            "kind": "l2", "id": "l2", "marks": marks, "key_ideas": ideas, "source_event_ids": ids,
+            "kind": "l2", "id": "l2", "marks": marks, "key_ideas": ideas, "source_event_ids": l2_ids or ids,
             "how": _how(2),
             "do": "turn(l2_edit=\"<your text>\") — the server stitches every >>> mark",
         })
@@ -423,14 +455,20 @@ def collect(resp, state):
         items.append(item)
     away = resp.get("while_away")
     if away:
-        away_ids = _ids_of(resp.get("while_away_ids") or "")
-        items.append({
-            "kind": "sync",
-            "id": "sync",
-            "while_away": away if isinstance(away, str) else str(away)[:240],
-            "source_event_ids": away_ids,
-            "do": "turn(recap=[{ref,user,answer}]) or duty=sync_nothing with a reason",
-        })
+        sig = _sync_sig(resp)
+        closed = str(state.get("sync_closed_sig") or "")
+        closed_turn = int(state.get("sync_closed_turn") or 0)
+        turn_now = int(state.get("turn") or 0)
+        same = bool(sig) and sig == closed and (turn_now - closed_turn) < 10
+        if sig and not same:
+            away_ids = _ids_of(resp.get("while_away_ids") or "")
+            items.append({
+                "kind": "sync",
+                "id": "sync",
+                "while_away": away if isinstance(away, str) else str(away)[:240],
+                "source_event_ids": away_ids,
+                "do": 'turn(recap=[{ref,user,answer}]) or turn(duty="sync_nothing", duty_reason="...")',
+            })
     rejected = state.get("rejected")
     if isinstance(rejected, dict) and rejected.get("id"):
         rkind = str(rejected.get("kind") or rejected.get("id") or "")
@@ -629,7 +667,27 @@ def _close_result(resp, ctx):
         if not_saved or is_context:
             return None
         return {"status": "ACCEPTED", "id": "unsealed", "kind": "unsealed"}
+    duty_raw = str(req.get("duty") or ctx.get("duty") or "").strip()
     ack = str(req.get("duty_ack") or ctx.get("duty_ack") or "").strip()
+    reason = str(ctx.get("duty_reason") or req.get("duty_reason") or "")
+    try:
+        from app.duty_recipes import parse_nothing_exit, NOTHING_MIN
+        parsed_nothing = parse_nothing_exit(duty=duty_raw, duty_ack=ack, duty_reason=reason)
+    except Exception:
+        parsed_nothing = None
+        NOTHING_MIN = 5
+    if parsed_nothing is not None:
+        nkind, ok, _head = parsed_nothing
+        if not ok:
+            return {
+                "status": "REJECTED",
+                "id": nkind,
+                "kind": nkind,
+                "missing": [{"field": "duty_reason", "hint": "nothing_exit needs duty_reason of at least %d characters" % NOTHING_MIN}],
+            }
+        if not_saved or is_context:
+            return None
+        return {"status": "ACCEPTED", "id": nkind, "kind": nkind if nkind in _PRIORITY else "other"}
     if ack:
         kind = ack.split(":", 1)[0].lower()
         if kind in ("l1", "l2"):
@@ -646,23 +704,6 @@ def _close_result(resp, ctx):
             if not_saved or is_context:
                 return None
             return {"status": "ACCEPTED", "id": "unsealed", "kind": "unsealed"}
-        reason = str(ctx.get("duty_reason") or req.get("duty_reason") or "")
-        try:
-            from app.duty_recipes import is_nothing_duty as _is_n, nothing_kind as _nk
-        except Exception:
-            _is_n, _nk = lambda d: False, lambda d: ""
-        if _is_n(ack):
-            nkind = _nk(ack) or "other"
-            if len(reason.strip()) < 5:
-                return {
-                    "status": "REJECTED",
-                    "id": nkind,
-                    "kind": nkind,
-                    "missing": [{"field": "duty_reason", "hint": "nothing_exit needs duty_reason of at least 5 characters"}],
-                }
-            if not_saved or is_context:
-                return None
-            return {"status": "ACCEPTED", "id": nkind, "kind": nkind if nkind in _PRIORITY else "other"}
         norm_kind = "cube" if kind in _HARVEST_ACKS else kind
         if norm_kind in ("cube", "vote") and len(reason.strip()) < 5:
             return {
@@ -674,27 +715,6 @@ def _close_result(resp, ctx):
         if not_saved or is_context:
             return None
         return {"status": "ACCEPTED", "id": ack, "kind": norm_kind if norm_kind in _PRIORITY else "other"}
-    duty_raw = str(req.get("duty") or ctx.get("duty") or "").strip()
-    if duty_raw:
-        try:
-            from app.duty_recipes import is_nothing_duty, nothing_kind, NOTHING_MIN
-        except Exception:
-            is_nothing_duty = lambda d: False  # noqa: E731
-            nothing_kind = lambda d: ""  # noqa: E731
-            NOTHING_MIN = 5
-        if is_nothing_duty(duty_raw):
-            reason = str(ctx.get("duty_reason") or req.get("duty_reason") or "")
-            nkind = nothing_kind(duty_raw) or "other"
-            if len(reason.strip()) < NOTHING_MIN:
-                return {
-                    "status": "REJECTED",
-                    "id": nkind,
-                    "kind": nkind,
-                    "missing": [{"field": "duty_reason", "hint": "nothing_exit needs duty_reason of at least %d characters" % NOTHING_MIN}],
-                }
-            if not_saved or is_context:
-                return None
-            return {"status": "ACCEPTED", "id": nkind, "kind": nkind if nkind in _PRIORITY else "other"}
     return None
 
 
@@ -779,7 +799,7 @@ def _key(user, session):
     return (str(user or "env") + "|" + str(session or "s"))[:160]
 
 
-_GATE_KINDS = ("l1", "l2", "profile", "unsealed", "cube", "vote", "sync")
+_GATE_KINDS = ("l1", "l2", "profile", "unsealed", "cube", "vote")
 
 
 def _gateable(item, author=""):
@@ -843,7 +863,17 @@ def apply(resp, ctx=None):
             state["miss"][kind] = 0
             state["rejected"] = None
             state["gate_kind"] = ""
-            if kind in ("l1", "l2"):
+            if kind == "sync":
+                sig = _sync_sig(resp)
+                if sig:
+                    state["sync_closed_sig"] = sig
+                    state["sync_closed_turn"] = int(state.get("turn") or 0)
+            elif kind in ("l1", "l2"):
+                sd = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
+                raw_ids = sd.get("l1_source_event_ids") if kind == "l1" else (sd.get("l2_source_event_ids") or sd.get("l1_source_event_ids"))
+                sig = ",".join(_ids_of(raw_ids or ""))
+                nu = state.setdefault("nothing_until", {})
+                nu[kind] = {"until": int(state.get("turn") or 0) + 6, "sig": sig}
                 try:
                     from app import duty_close as _dc
                     nag_db = os.environ.get("SKV_TURN_PACK_DB") or ctx.get("pack_db") or ctx.get("state_db") or ""
@@ -857,6 +887,12 @@ def apply(resp, ctx=None):
                     pass
         else:
             state["rejected"] = {"id": result.get("id") or kind, "kind": kind, "missing": result.get("missing") or []}
+    recap = ctx.get("recap") if "recap" in ctx else req.get("recap")
+    if recap not in (None, "", [], {}) and not is_context and not not_saved:
+        sig = _sync_sig(resp)
+        if sig:
+            state["sync_closed_sig"] = sig
+            state["sync_closed_turn"] = int(state.get("turn") or 0)
     items = collect(resp, state)
     if accepted:
         kind = result.get("kind")

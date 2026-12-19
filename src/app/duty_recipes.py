@@ -13,6 +13,12 @@ NOTHING_MIN = 5
 # Keep the whole recipe object well under the normal turn token cap.
 RECIPE_MAX_CHARS = 900
 
+NOTHING_DUTIES = frozenset((
+    "l1_nothing", "l2_nothing", "cube_nothing", "vote_nothing",
+    "sync_nothing", "skills_none", "skills_skip", "cube_harvest",
+    "skills_harvest",
+))
+
 
 def cube_of_cubes_id(explicit=""):
     if str(explicit or "").strip():
@@ -24,7 +30,7 @@ def cube_of_cubes_id(explicit=""):
         return CUBE_OF_CUBES_FALLBACK
 
 
-def _ids(raw, cap=8):
+def _ids(raw, cap=12):
     if isinstance(raw, (list, tuple)):
         vals = [str(x).split("::")[-1] for x in raw if str(x).strip()]
     else:
@@ -63,16 +69,17 @@ def recipe_for(kind, item=None, author=""):
     cid = cube_of_cubes_id(author or item.get("author_cube") or "")
     ptr = _ptr(cid)
     ids = _ids(item.get("source_event_ids") or item.get("event_ids") or item.get("ids") or [])
+    id_csv = ",".join(ids)
     if k == "l1":
-        start = "events " + (",".join(ids) if ids else "(summary_due.l1_source_event_ids)")
-        how = 'turn(l1_summary="<stages: done / decided / outcome>", source_event_ids="<ids>")'
+        start = "events " + (id_csv if id_csv else "(summary_due.l1_source_event_ids)")
+        how = 'turn(l1_summary="<stages: done / decided / outcome>", source_event_ids="%s")' % (id_csv or "<ids>")
         nothing = 'turn(duty="l1_nothing", duty_reason="<why, >=%d chars>")' % NOTHING_MIN
-        do = how
+        do = how + ' or turn(duty="l1_nothing", duty_reason="...")'
     elif k == "l2":
-        start = "L1 window " + (",".join(ids) if ids else "(summary_due / last L1 ids)")
-        how = 'turn(l2_edit="<topic map + open items>", source_event_ids="<ids>")'
+        start = "L1 window " + (id_csv if id_csv else "(summary_due / last L1 ids)")
+        how = 'turn(l2_edit="<topic map + open items>", source_event_ids="%s")' % (id_csv or "<ids>")
         nothing = 'turn(duty="l2_nothing", duty_reason="<why, >=%d chars>")' % NOTHING_MIN
-        do = how
+        do = how + ' or turn(duty="l2_nothing", duty_reason="...")'
     elif k == "cube":
         vote_id = str(item.get("cube_id") or "").strip()
         start = "author %s" % cid
@@ -80,20 +87,20 @@ def recipe_for(kind, item=None, author=""):
             start += "; used %s" % vote_id
             how = 'cube_vote(cube_id="%s", vote=1) or cube_create after cube_get' % vote_id
             nothing = 'turn(duty="vote_nothing", duty_reason="<why, >=%d chars>")' % NOTHING_MIN
+            do = how + ' or turn(duty="vote_nothing", duty_reason="...")'
         else:
             how = 'cube_get(cube_id="%s") then cube_create(...)' % cid
             nothing = 'turn(duty="cube_nothing", duty_reason="<why, >=%d chars>")' % NOTHING_MIN
-        do = how + " or " + nothing.split("(")[0].replace('turn(duty="', "duty=")
-        do = how
+            do = how + ' or turn(duty="cube_nothing", duty_reason="...")'
     else:
         k = "sync"
         away = _clip(item.get("while_away") or item.get("do") or "")
         start = "while_away " + (away or "(peer turns since last seal)")
-        if ids:
-            start += " ids " + ",".join(ids)
+        if id_csv:
+            start += " ids " + id_csv
         how = 'turn(recap=[{ref,user,answer}], search_as="peer sync") — cite [ev:id@agent]'
         nothing = 'turn(duty="sync_nothing", duty_reason="<why, >=%d chars>")' % NOTHING_MIN
-        do = how
+        do = how + ' or turn(duty="sync_nothing", duty_reason="...")'
     recipe = {
         "start": _clip(start, 180),
         "how": how,
@@ -111,9 +118,12 @@ def attach(shown, item=None, author=""):
     if not isinstance(shown, dict):
         return shown
     kind = str(shown.get("kind") or (item or {}).get("kind") or "")
+    orig = str(kind or "").strip().lower()
     rec, do, k = recipe_for(kind, item if isinstance(item, dict) else shown, author=author)
-    shown["recipe"] = rec
-    if not str(shown.get("do") or "").strip():
+    if orig in RECIPE_KINDS:
+        shown["recipe"] = rec
+        shown["do"] = do
+    elif not str(shown.get("do") or "").strip():
         shown["do"] = do
     return shown
 
@@ -121,11 +131,7 @@ def attach(shown, item=None, author=""):
 def is_nothing_duty(duty):
     raw = str(duty or "").strip().lower()
     head = raw.split(":", 1)[0].strip()
-    return head in (
-        "l1_nothing", "l2_nothing", "cube_nothing", "vote_nothing",
-        "sync_nothing", "skills_none", "skills_skip", "cube_harvest",
-        "skills_harvest",
-    )
+    return head in NOTHING_DUTIES
 
 
 def nothing_kind(duty):
@@ -141,3 +147,30 @@ def nothing_kind(duty):
     if raw in ("sync_nothing",):
         return "sync"
     return ""
+
+
+def parse_nothing_exit(duty="", duty_ack="", duty_reason=""):
+    """Unified parser for nothing_exit across duty and duty_ack. Returns (kind, reason_ok, raw_head) or None."""
+    for candidate in (duty, duty_ack):
+        raw = str(candidate or "").strip()
+        if not raw:
+            continue
+        if is_nothing_duty(raw):
+            head = raw.split(":", 1)[0].strip().lower()
+            nkind = nothing_kind(head) or "other"
+            ok = len(str(duty_reason or "").strip()) >= NOTHING_MIN
+            return nkind, ok, head
+    return None
+
+
+def duty_allowed(duty):
+    """True for known nothing_exit values and other existing duty strings (never reject unknown)."""
+    raw = str(duty or "").strip().lower()
+    if not raw:
+        return True
+    head = raw.split(":", 1)[0].strip()
+    if head in NOTHING_DUTIES:
+        return True
+    if head.startswith("rule_"):
+        return True
+    return True

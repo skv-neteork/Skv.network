@@ -3208,7 +3208,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     verdict=revise with invalid_ids (nothing saved); otherwise the turn is saved and the server seal is returned.
     If the self-check makes you change the answer: call turn again with the same user_message and the new draft
     (it replaces the saved version, same seal). Without draft: context only (facts, cubes, checklist), nothing saved.
-    duty=cube_nothing|vote_nothing + duty_reason; task_done=true at task end; critical=<lasting fact; several: separate with " | ">; sensitive=<exact secret strings in this turn, "|"-separated: masked as [SECRET] before saving>. YOU write L1/L2/critical/sensitive; the server is only a late fallback (source=server_fallback).
+    duty=cube_nothing|vote_nothing|l1_nothing|l2_nothing|sync_nothing + duty_reason; task_done=true at task end; critical=<lasting fact; several: separate with " | ">; sensitive=<exact secret strings in this turn, "|"-separated: masked as [SECRET] before saving>. YOU write L1/L2/critical/sensitive; the server is only a late fallback (source=server_fallback).
     L1/L2 are YOUR job (the server does not write the summary): when summary_due says so (about every 15 turns) or a topic
     closes, send l1_summary="<stages: done / decided / outcome>". l1_edit= also works. l1_ok and l1_action do not accept a stored draft.
     Omit source_event_ids and the server stitches the >>> marks. l2_edit= or l2_summary= closes L2 the same way.
@@ -3259,6 +3259,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
             profile_sent=profile not in (None, "", [], {}),
             duty_reason=duty_reason or "",
             duty=duty or "",
+            recap=recap,
             message=user_message or "",
         )
         _dn.store_stitched("", "")
@@ -3268,6 +3269,9 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
         _mapped = _dn.ack_to_duty(duty_ack, duty_reason)
         if _mapped and not str(duty or "").strip():
             duty = _mapped
+        from app.duty_recipes import duty_allowed as _duty_ok
+        if duty and not _duty_ok(duty):
+            pass  # l1_nothing/l2_nothing/sync_nothing stay; never revise here
     except Exception:
         _dn_tok = None
     try:

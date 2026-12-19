@@ -2505,6 +2505,12 @@ def _finish(resp, ctx):
             closed_now["cube"] = True
     if duty == "vote_nothing":
         closed_now["vote"] = True
+    if duty == "l1_nothing":
+        closed_now["l1"] = True
+    if duty == "l2_nothing":
+        closed_now["l2"] = True
+    if duty == "sync_nothing":
+        closed_now["sync"] = True
     if duty == "unsealed_gap_nothing":
         closed_now["unsealed"] = True
     if duty.startswith("rule_") and len(reason) >= 3:

@@ -117,8 +117,7 @@ class NothingExitCloses(unittest.TestCase):
         self.assertEqual(second.get("duty_result", {}).get("status"), "ACCEPTED")
         self.assertEqual(int(state["miss"].get("l1") or 0), 0)
         self.assertNotEqual(second.get("context_gate"), "GATED")
-        # L1 window still due in this mock payload, but miss reset and no 4xx
-        self.assertTrue(second.get("duty_now", {}).get("do") or second.get("duty_result"))
+        self.assertNotIn("duty_now", second)
 
     def test_sync_nothing_closes_without_error(self):
         state = _state()
@@ -164,6 +163,61 @@ class NothingExitCloses(unittest.TestCase):
         self.assertIn("duty_now", out)
         self.assertIn("recipe", out["duty_now"])
         self.assertTrue(out["duty_now"]["do"])
+
+    def test_sync_nothing_suppresses_same_while_away_window_and_never_gates(self):
+        state = _state()
+        away_payload = {
+            "saved": True,
+            "facts": [{"ev": "f1", "fact": "visible memory"}],
+            "while_away": "grok-bot 03:00: done T93 [ev:remember_99@grok-bot]",
+            "while_away_ids": "remember_99",
+        }
+        for _ in range(5):
+            r = D.apply(dict(away_payload), {"state": state, "message": "chat"})
+            self.assertNotEqual(r.get("context_gate"), "GATED")
+            self.assertIn("facts", r)
+
+        tok = D.set_request(duty="sync_nothing", duty_reason="already reviewed peer turn", message="skip")
+        try:
+            closed = D.apply(dict(away_payload), {"state": state, "message": "skip", "duty": "sync_nothing"})
+        finally:
+            D.reset_request(tok)
+        self.assertEqual(closed["duty_result"]["status"], "ACCEPTED")
+        self.assertNotIn("duty_now", closed)
+
+        nxt = D.apply(dict(away_payload), {"state": state, "message": "next turn"})
+        self.assertNotIn("duty_now", nxt)
+
+        newer = dict(away_payload, while_away_ids="remember_100", while_away="new turn [ev:remember_100@grok-bot]")
+        reopened = D.apply(newer, {"state": state, "message": "new peer"})
+        self.assertEqual(reopened["duty_now"]["kind"], "sync")
+
+    def test_l1_nothing_suppresses_same_l1_window_for_six_turns(self):
+        state = _state()
+        l1_payload = {
+            "saved": True,
+            "summary_due": {"l1": True, "l1_source_event_ids": "remember_1 remember_2"},
+        }
+        D.apply(dict(l1_payload), {"state": state, "message": "open"})
+        tok = D.set_request(duty="l1_nothing", duty_reason="trivial chat, no L1 needed", message="close")
+        try:
+            closed = D.apply(dict(l1_payload), {"state": state, "message": "close", "duty": "l1_nothing"})
+        finally:
+            D.reset_request(tok)
+        self.assertEqual(closed["duty_result"]["status"], "ACCEPTED")
+        self.assertNotIn("duty_now", closed)
+
+        nxt = D.apply(dict(l1_payload), {"state": state, "message": "follow up"})
+        self.assertNotIn("duty_now", nxt)
+
+    def test_duty_ack_l1_nothing_maps_like_duty(self):
+        from app.duty_recipes import parse_nothing_exit, duty_allowed
+        parsed = parse_nothing_exit(duty_ack="l1_nothing", duty_reason="skip this window now")
+        self.assertEqual(parsed[0], "l1")
+        self.assertTrue(parsed[1])
+        self.assertTrue(duty_allowed("l1_nothing"))
+        self.assertTrue(duty_allowed("sync_nothing"))
+        self.assertTrue(duty_allowed("l2_nothing"))
 
 
 if __name__ == "__main__":

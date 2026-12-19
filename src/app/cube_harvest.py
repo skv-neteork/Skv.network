@@ -6,7 +6,7 @@ Closing aliases (cube_harvest, skills_harvest, skills_none, skills_skip) reset t
 The reminder points at the live author cube (CUBE_ID followed through superseded_by)."""
 import os, sqlite3, time
 DB = "/data/skv/metadata_store/cube_harvest.db"
-CUBE_ID = "cube_688c0ebbb3be"
+CUBE_ID = "cube_688c0ebbb3be"  # walk root; live author is cube_8ca30802c689 via superseded_by
 BASE = "/data/skv/metadata_store"
 MIN_TURNS = 10          # fewer new turns than this: nothing worth harvesting, stay quiet
 TURN_COOLDOWN_S = 6 * 3600   # in turn() show it at most every 6 h; step_zero always shows it while due

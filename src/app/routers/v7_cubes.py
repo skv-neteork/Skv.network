@@ -126,6 +126,11 @@ async def create_experience_cube(req: ExperienceCreateRequest, request: Request 
         raise HTTPException(status_code=422, detail=_ck["error"])
     _kind = _ck["kind"]
     _kind_hint = _ck.get("hint") or ""
+    if not want:
+        _fmt_miss = _cv2.format_missing(req.essence, req.rules_markdown, _kind, want, getattr(req, "skill_md", "") or "")
+        if _fmt_miss:
+            raise HTTPException(status_code=400, detail={"error": _cv2.format_gate_error(_fmt_miss),
+                                "missing": _fmt_miss, "hint": "R4: trigger/when or trap, exact action, Example, When NOT, Scope"})
     # normalize optional skill fields (same cube object; not a parallel system)
     try:
         _hooks_json = _cv2.normalize_hooks(req.hooks)

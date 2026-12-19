@@ -9,7 +9,7 @@ Moral compass CUBE 01–04 is checked inside Second Look; memory/protocol duties
 | `cube_skill_const_memory` | skill | `session_start`, `before_reply` |
 | `cube_skill_const_close` | skill | `after_reply`, `task_end`, `secret_in_text` |
 | `cube_skill_const_cube_install` | skill | `task_matches_skill_cube`, `user_says_install` |
-| `cube_688c0ebbb3be` | skill (base, meta cube-author) | `task_end`, `after_reply`, `user_wants_new_cube` |
+| `cube_8ca30802c689` | skill (base, meta cube-author) | `task_end`, `after_reply`, `user_wants_new_cube` |
 
 Read one: `cube_get` with the id. Run `skill_md` steps; fire matching `hooks`.
 
@@ -37,8 +37,8 @@ Read one: `cube_get` with the id. Run `skill_md` steps; fire matching `hooks`.
 → `cube_skill_const_cube_install` (+ this index)
 
 **Connect = consent (auto-attach on Step 0 / bootstrap, no ask):**
-- Constitution hook cubes: `cube_skill_const_second_look`, `cube_skill_const_memory`, `cube_skill_const_close`, `cube_skill_const_cube_install`, `cube_688c0ebbb3be` (base constitution skill: how to create cubes; auto-attached)
-- Meta create-cubes: `cube_688c0ebbb3be`
+- Constitution hook cubes: `cube_skill_const_second_look`, `cube_skill_const_memory`, `cube_skill_const_close`, `cube_skill_const_cube_install`, `cube_8ca30802c689` (base constitution skill: how to create cubes; auto-attached)
+- Meta create-cubes: `cube_8ca30802c689`
 - Server calls `ensure_defaults` on bootstrap; connecting the agent to SKV is the consent.
 
 **All other skill cubes — ask then install:**

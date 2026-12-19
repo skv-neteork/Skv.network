@@ -385,7 +385,7 @@ def build_package(
         "attached_skills": attached_skills,
         "auto_attached": auto_attach,
         "install_hint": (
-            "Const hooks + meta create-cubes (cube_688c0ebbb3be) auto-attach on connect (consent). "
+            "Const hooks + meta create-cubes (cube_8ca30802c689) auto-attach on connect (consent). "
             "All other skill cubes: offer ('I have experience cubes for X — attach?') → install only after "
             "explicit yes (user_confirmed=true) or user said install/attach (user_said_install=true). "
             "Never silent install for non-default cubes."

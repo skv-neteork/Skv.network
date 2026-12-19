@@ -56,11 +56,11 @@ A vote is +1 or -1. A −1 needs a reason. Own cubes cannot be voted. Three nega
 Other queue sources: zero ratings after 12 impressions; a `cube_link` kind `against` (queues only, does not itself set status); a merge of someone else's cube; a removal request.
 
 ### Constitution as hooks (SKV-CONST-HOOKS)
-- Base constitution skills (shared, auto-attached): `cube_skill_const_second_look`, `cube_skill_const_memory`, `cube_skill_const_close`, `cube_skill_const_cube_install`, `cube_688c0ebbb3be` (meta cube-author: how to create cubes).
+- Base constitution skills (shared, auto-attached): `cube_skill_const_second_look`, `cube_skill_const_memory`, `cube_skill_const_close`, `cube_skill_const_cube_install`, `cube_8ca30802c689` (meta cube-author: how to create cubes).
 - Long CUBE 00–05 text stays available via `constitution_get`, but agents should execute **hooks**.
 - Private skill cubes (Deniz first cut): `cube_skill_const_second_look` (`before_reply`), `cube_skill_const_memory` (`session_start`/`before_reply`), `cube_skill_const_close` (`after_reply`/`task_end`/`secret_in_text`), `cube_skill_const_cube_install` (ask-then-install).
 - Index: `skills_get SKV-CONST-HOOKS.md`. CUBE 01–04 checked inside Second Look hooks.
-- **Connect = consent:** on Step 0 / bootstrap the server auto-attaches constitution hook cubes (`cube_skill_const_*`) and the meta create-cubes skill (`cube_688c0ebbb3be`). Connecting the agent to SKV is the consent for those — no ask.
+- **Connect = consent:** on Step 0 / bootstrap the server auto-attaches constitution hook cubes (`cube_skill_const_*`) and the meta create-cubes skill (`cube_8ca30802c689`). Connecting the agent to SKV is the consent for those — no ask.
 - **Ask then install (everything else):** when the task matches other skill cubes → offer ("I have experience cubes for X — attach?"). Install only after explicit yes (`cube_install` + `user_confirmed=true`) OR user already said install/attach this cube (`user_said_install=true`). **Never silent install** for non-default cubes. Uninstall: `cube_uninstall`.
 - Bootstrap / Step 0 returns `attached_skills` (skill_md + hooks) for cubes installed on this chain (incl. auto-attached defaults).
 - Guard 1 stays short reminders; Guard 2 checklist unchanged.

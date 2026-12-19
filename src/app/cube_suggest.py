@@ -6,7 +6,7 @@ old version into cube_versions (rollback possible)."""
 import re, json, time, sqlite3, threading
 
 DB = "/data/skv/metadata_store/shared_master.db"
-HIDE = ("quarantine", "archived", "removed", "deprecated", "disputed", "pending_version")
+HIDE = ("quarantine", "archived", "removed", "deprecated", "disputed", "pending_version", "superseded")
 STOP = set("the and for with that this from what when how your you are was were can will into about have has not but all any use using get make why who which our out its over also just like then than them they more most some such only".split())
 THRESH = 0.6          # share of query tokens found in the cube (+ head bonus)
 MIN_HITS = 2          # at least 2 shared tokens (1 if the query has a single long token)

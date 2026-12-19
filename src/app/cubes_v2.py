@@ -21,8 +21,9 @@ AGENT_LINKS = ("next", "from", "against")
 LEGACY_LINKS = ("progress", "synthesis", "cover", "source", "answer", "hypothesis", "sequence")
 SERVER_LINKS = ("part_of", "depends_on", "answers", "solves", "supersedes")
 ALL_LINKS = AGENT_LINKS + LEGACY_LINKS + SERVER_LINKS
-HIDDEN_STATUS = ("deprecated", "archived", "removed", "quarantine")
-HIDDEN_SQL = "status NOT IN ('deprecated','archived','removed','quarantine')"
+HIDDEN_STATUS = ("deprecated", "archived", "removed", "quarantine", "superseded")
+HIDDEN_SQL = "status NOT IN ('deprecated','archived','removed','quarantine','superseded')"
+LIVE_AUTHOR_CUBE = "cube_8ca30802c689"
 VISIBLE_KIND_SQL = "COALESCE(kind,'moment') NOT IN ('help_request','project','project_node','task')"
 TRUST_CONFIRMS = 3
 NEW_SHOWN_LIMIT = 6          # legacy name, kept for imports
@@ -128,6 +129,47 @@ def create_kind(kind, carrier=""):
     if raw in ALL_KINDS:
         return {"ok": False, "error": "kind must be one of " + ", ".join(EXPERIENCE_KINDS) + " (help: POST /api/v7/help; projects: POST /api/v7/projects)"}
     return {"ok": False, "error": "kind is " + "|".join(EXPERIENCE_KINDS) + "; use carrier=skill for an installable skill+hooks cube."}
+
+
+_FMT_SKIP_KIND = ("culture", "task", "help_request", "project", "project_node")
+
+
+def format_missing(essence="", rules="", kind="moment", cube_id="", skill_md=""):
+    """R4 minimum for new non-const experience cubes. Empty list = ok.
+
+    Legacy 'obvious / miss / instead / check' counts as Example / When NOT / action / Scope.
+    """
+    cid = (cube_id or "").strip()
+    if cid.startswith("cube_const_") or cid.startswith("cube_skill_const") or cid.startswith("cube_archive_const"):
+        return []
+    k = (kind or "moment").strip().lower()
+    if k in _FMT_SKIP_KIND:
+        return []
+    blob = " ".join((essence or "", rules or "", skill_md or "")).lower()
+    miss = []
+    has_when = bool(re.search(
+        r"\b(when not|when to|when |if |trap|hook|at start|on_task|on_create|obvious)\b", blob))
+    has_action = bool(re.search(r"(^\s*\d+[.)]|instead|\bdo \b|\balways\b|\bmust\b)", blob, re.M))
+    has_example = "example" in blob or "obvious" in blob
+    has_when_not = bool(re.search(r"when not|anti-pattern|\bmiss\b", blob))
+    has_scope = "scope" in blob or bool(re.search(r"\bcheck\b", blob))
+    if not has_when:
+        miss.append("trigger/when or trap")
+    if not has_action:
+        miss.append("exact action")
+    if not has_example:
+        miss.append("Example")
+    if not has_when_not:
+        miss.append("When NOT")
+    if not has_scope:
+        miss.append("Scope")
+    return miss
+
+
+def format_gate_error(missing):
+    if not missing:
+        return None
+    return "cube format: missing " + ", ".join(missing)
 
 
 def normalize_hooks(hooks):
@@ -324,7 +366,7 @@ def on_remember(conn, uid, step, topic="", task_done=False, wrote_cube=False, du
                     from app.cube_harvest import latest_cube_id as _lc
                     _mc = _lc()
                 except Exception:
-                    _mc = "cube_688c0ebbb3be"
+                    _mc = LIVE_AUTHOR_CUBE
                 notes.append(_with_author_core(CUBE_NUDGE % (_t, _mc), uid))
     return notes
 

@@ -22,7 +22,7 @@ Shared (`cube_publish=true`): English, no secrets (Guard checks skill_md + hooks
 Give `essence` yourself, never the user's question.
 
 ## Install (skill carrier)
-- **Connect = consent:** const hooks (`cube_skill_const_*`) + meta create-cubes (`cube_688c0ebbb3be`) auto-attach on bootstrap.
+- **Connect = consent:** const hooks (`cube_skill_const_*`) + meta create-cubes (`cube_8ca30802c689`) auto-attach on bootstrap.
 - **All other skill cubes:** offer first ("I have experience cubes for X — attach?"). `cube_install(..., user_confirmed=true)` only after yes, or `user_said_install=true` if user already said install/attach.
 - Never silent install for non-default cubes. `cube_uninstall` to detach. Bootstrap `attached_skills` = installed on this chain.
 

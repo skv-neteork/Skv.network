@@ -413,17 +413,15 @@ def _context_catchup(key, result, agent_token, session_id):
         conn = open_account(info)
         try:
             th = hashlib.sha256(str(agent_token).encode()).hexdigest()
-            row = conn.execute(
-                "SELECT id, last_seen_at FROM agents WHERE key_id=? AND token_hash=?",
-                (info.get("key_id") or "", th),
-            ).fetchone()
+            from app.room.identity import find_by_token
+            row = find_by_token(conn, info.get("key_id") or "", info.get("chain_id") or "", th)
             if not row:
                 return result
-            who = {"actor_id": row[0], "prev_seen_at": row[1] or "", "ok": True}
+            who = {"actor_id": row[0], "prev_seen_at": row[4] or "", "ok": True}
             text = _d17.catchup_text(conn, who, str((_d17.get_meta() or {}).get("last_seal") or ""))
             conn.execute(
                 "UPDATE agents SET last_seen_at=?, session_id=? WHERE key_id=? AND id=?",
-                (iso(datetime.now(timezone.utc)), session_id or "", info.get("key_id") or "", row[0]),
+                (iso(datetime.now(timezone.utc)), session_id or "", row[5] or info.get("key_id") or "", row[0]),
             )
             conn.commit()
             if text:

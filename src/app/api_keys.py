@@ -76,21 +76,92 @@ def args_keys_only(token):
 
 INTERNAL_DENY = ("/vault", "/profile", "/auth", "/account", "/sysperm")
 
+# Last good user_id, used only when the key DB is locked. A 401 is never stored.
+_USER_STALE = {}
+_USER_STALE_TTL_S = 30
+
+
+def _lock_error(exc):
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def _remember_user(token, user_id):
+    key = hash_key(token)
+    if user_id:
+        _USER_STALE[key] = (user_id, time.monotonic())
+    else:
+        _USER_STALE.pop(key, None)
+
+
+def _stale_user(token):
+    hit = _USER_STALE.get(hash_key(token))
+    if not hit:
+        return None
+    user_id, seen = hit
+    if time.monotonic() - seen > _USER_STALE_TTL_S:
+        _USER_STALE.pop(hash_key(token), None)
+        return None
+    return user_id
+
+
+def configure_key_conn(conn):
+    """WAL and a 5s busy wait on the key-check connection."""
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.Error:
+        pass
+
+
+def _stale_or_raise(token, exc):
+    if _lock_error(exc):
+        stale = _stale_user(token)
+        if stale:
+            return stale
+    raise exc
+
 
 def user_for(token, conn=None):
     if not token:
         return None
     own = conn is None
-    conn = conn or sqlite3.connect(MASTER_DB, timeout=5)
     try:
-        row = conn.execute(SQL_USER, args(token)).fetchone()
+        conn = conn or sqlite3.connect(MASTER_DB, timeout=5)
+    except sqlite3.OperationalError as exc:
+        return _stale_or_raise(token, exc)
+    try:
+        try:
+            configure_key_conn(conn)
+        except sqlite3.OperationalError as exc:
+            return _stale_or_raise(token, exc)
+        last_exc = None
+        row = None
+        for attempt in (0, 1):
+            try:
+                row = conn.execute(SQL_USER, args(token)).fetchone()
+                last_exc = None
+                break
+            except sqlite3.OperationalError as exc:
+                last_exc = exc
+                if attempt == 0 and _lock_error(exc):
+                    time.sleep(0.05)
+                    continue
+                break
+        if last_exc is not None:
+            return _stale_or_raise(token, last_exc)
         if row:
             try:   # account init: base schema in the user DB (cached, once per process)
                 from app.account_memory import ensure_user_db
                 ensure_user_db(row[0])
             except Exception as exc:
                 print(f"[api_keys] ensure_user_db skipped: {exc}", flush=True)
-        return row[0] if row else None
+        user = row[0] if row else None
+        _remember_user(token, user)
+        return user
     finally:
         if own:
             conn.close()

@@ -5837,8 +5837,9 @@ PUBLIC_PATHS_NO_AUTH = {"/health"}
 
 # 2026-10-24: key in URL path (/k/<sk_key>/...) for clients without custom headers (free Claude.ai).
 import re as _re_k, time as _time_k, logging as _logging_k, urllib.request as _ureq_k
+import key_ok_cache as _key_ok_cache
 _PATH_KEY_RE = _re_k.compile(r"^/k/((?:sk|skint)_[A-Za-z0-9_\-]{8,128})(/.*)?$")
-_KEY_OK_CACHE = {}  # key -> (ok, ts)
+_KEY_OK_CACHE = _key_ok_cache.KEY_OK_CACHE  # positive hits only; a 401 is never stored
 _MASK_RE = _re_k.compile(r"((?:sk|skint)_[A-Za-z0-9]{4})[A-Za-z0-9_\-]+")
 
 
@@ -5862,26 +5863,22 @@ for _ln in ("uvicorn.access", "uvicorn.error", "uvicorn", "mcp", ""):
 
 
 def _path_key_valid(key):
-    now = _time_k.time()
-    hit = _KEY_OK_CACHE.get(key)
-    if hit and now - hit[1] < 60:
-        return hit[0]
-    # Only a definite API answer is cached. API down (restart) = unknown: let the call through
-    # (tool calls retry the API and the API itself rejects a bad key) instead of a false 401 for 60 s.
-    try:
-        req = _ureq_k.Request(API_BASE_FOR_KEYCHECK + "/api/v7/memory/start",
-                              headers={"Authorization": "Bearer " + key, "User-Agent": "skv-mcp-keycheck"})
-        with _ureq_k.urlopen(req, timeout=10) as r:
-            ok = r.status == 200
-    except _ureq_k.HTTPError as e:
-        if e.code in (401, 403):
-            ok = False
-        else:
-            return True
-    except Exception:
-        return True
-    _KEY_OK_CACHE[key] = (ok, now)
-    return ok
+    # A 401 is not cached. API down (restart) = unknown: let the call through
+    # (tool calls retry the API and the API itself rejects a bad key).
+    def _probe():
+        try:
+            req = _ureq_k.Request(API_BASE_FOR_KEYCHECK + "/api/v7/memory/start",
+                                  headers={"Authorization": "Bearer " + key, "User-Agent": "skv-mcp-keycheck"})
+            with _ureq_k.urlopen(req, timeout=10) as r:
+                return r.status == 200
+        except _ureq_k.HTTPError as e:
+            if e.code in (401, 403):
+                return False
+            return None
+        except Exception:
+            return None
+
+    return _key_ok_cache.check_key(key, _probe)
 
 
 API_BASE_FOR_KEYCHECK = "http://127.0.0.1:8000"

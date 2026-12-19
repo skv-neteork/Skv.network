@@ -31,6 +31,7 @@ def _lookup_user(key):
         conn = sqlite3.connect(KEYS_DB, timeout=5)
         try:
             from app import api_keys as _ak
+            _ak.configure_key_conn(conn)
             return _ak.user_for(key, conn)
         finally:
             conn.close()

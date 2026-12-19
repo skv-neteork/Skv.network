@@ -118,6 +118,32 @@ def _touch_seen(conn, key_id, agent_id, session_id, now):
     )
 
 
+def find_by_token(conn, key_id, chain_id, token_hash_value):
+    """Agent row for this token. The memory line (chain_id) wins.
+
+    key_id is only a fallback for rows that have no chain_id, or when the
+    caller has no chain_id. A token from another line does not match.
+    """
+    sql = "SELECT id, role, name, session_id, last_seen_at, key_id FROM agents WHERE "
+    chain_id = (chain_id or "").strip()
+    key_id = key_id or ""
+    if chain_id:
+        row = conn.execute(
+            sql + "chain_id=? AND token_hash=?",
+            (chain_id, token_hash_value),
+        ).fetchone()
+        if row:
+            return row
+        return conn.execute(
+            sql + "key_id=? AND token_hash=? AND IFNULL(chain_id, '')=''",
+            (key_id, token_hash_value),
+        ).fetchone()
+    return conn.execute(
+        sql + "key_id=? AND token_hash=?",
+        (key_id, token_hash_value),
+    ).fetchone()
+
+
 def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id="", client_hint="", client_actor="", now=None):
     """Server actor. client_actor is ignored. A key with no identify() rows stays implicit."""
     ensure(conn)
@@ -126,15 +152,7 @@ def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id=""
     n_explicit = explicit_count(conn, key_id, chain_id)
     if agent_token:
         th = token_hash(agent_token)
-        row = conn.execute(
-            "SELECT id, role, name, session_id, last_seen_at, key_id FROM agents WHERE key_id=? AND token_hash=?",
-            (key_id, th),
-        ).fetchone()
-        if not row and chain_id:
-            row = conn.execute(
-                "SELECT id, role, name, session_id, last_seen_at, key_id FROM agents WHERE chain_id=? AND token_hash=?",
-                (chain_id, th),
-            ).fetchone()
+        row = find_by_token(conn, key_id, chain_id, th)
         if not row:
             return {"ok": False, "error": "BAD_TOKEN", "saved": False}
         prev_seen, prev_session = row[4] or "", row[3] or ""

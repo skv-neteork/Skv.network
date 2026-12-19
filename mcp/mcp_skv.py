@@ -5303,6 +5303,15 @@ def board_act(
 
 
 @mcp.tool()
+def map_query(project: str = "", q: str = "", depth: int = 1, include_archived: bool = False) -> str:
+    """Project map: skeleton of active nodes, or match id/title/aliases and 1..2 hop neighbors. POST /map/query."""
+    params = {"project": project or "", "q": q or "", "depth": int(depth or 1), "include_archived": bool(include_archived)}
+    if USER:
+        params["user_id"] = USER
+    return _dumps(_req("GET", "/map/query", params=params))
+
+
+@mcp.tool()
 def identify(name: str, role: str = "", client_hint: str = "", session_id: str = "") -> str:
     """Step 2 of the start order, after constitution_install. Name this agent, even the only one on a key.
     Short reply: agent_id, agent_token (shown once), session_id, next=step_zero. No nested pages.
@@ -6269,6 +6278,7 @@ SHORT_DESC = {
  "feedback_submit": "Feedback/bug report on SKV or a cube (description required; title optional).",
  "board_list": "Task board: todo/doing/blocked/done/parked items with priority, subtasks, waiting_for, results.",
  "board_act": "Board actions: add, add_subtask, update, start, block, done (result required), park, reopen, remove, claim, release. claim(item_id, expected_rev) before doing; 409 tells you the owner. Any identified agent on this line may done or cancel; pinned rows stay. Finished: kind=result. Stopped midway: kind=handoff.",
+ "map_query": "Project map skeleton or node+neighbors (id/title/aliases).",
  "memory_forget_preview": "Preview what forget would remove; returns token.",
  "memory_forget_confirm": "Confirm forget (user_confirmed).",
  "memory_forget_restore": "Restore forgotten items.",

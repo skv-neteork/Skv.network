@@ -2435,6 +2435,45 @@ def _access_view(uid: str, chain: str) -> dict:
             "absent": "", "text": _ar.render_records(rows), "permission": "listing is not permission to act"}
 
 
+@router.get("/map/query")
+def map_query_get(request: Request, user_id: str = "", project: str = "", q: str = "", depth: int = 1, include_archived: bool = False):
+    """T89 project map: compact skeleton, or node + 1..2 hop neighbors."""
+    from app import project_map as _pm
+    uid, _chain = _key_line(request, user_id)
+    if not uid:
+        raise HTTPException(401, "API key required")
+    try:
+        d = max(1, min(int(depth or 1), 2))
+    except (TypeError, ValueError):
+        d = 1
+    return _pm.query_uid(uid, project or "inbox", q=q or "", depth=d, include_archived=bool(include_archived))
+
+
+@router.post("/map/query")
+async def map_query_post(request: Request):
+    from app import project_map as _pm
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    uid, _chain = _key_line(request, payload.get("user_id") or "")
+    if not uid:
+        raise HTTPException(401, "API key required")
+    try:
+        d = max(1, min(int(payload.get("depth") or 1), 2))
+    except (TypeError, ValueError):
+        d = 1
+    return _pm.query_uid(
+        uid,
+        payload.get("project") or "inbox",
+        q=payload.get("q") or "",
+        depth=d,
+        include_archived=bool(payload.get("include_archived")),
+    )
+
+
 @router.get("/board")
 def board_get(request: Request, user_id: str = "", history: int = 0, status: str = ""):
     from app import board as _board

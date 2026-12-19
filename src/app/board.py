@@ -839,6 +839,14 @@ def parse_note(raw):
         return {"op": "switch", "project": (sw.group(1) or "").lower(), "text": (sw.group(2) or "").strip()}
     if low == "map_ok":
         return {"op": "map_ok"}
+    if re.match(r"^map\s+", low) and not low.startswith("map:"):
+        try:
+            from app import project_map as _pm
+            pmap = _pm.parse_command(s)
+        except Exception:
+            pmap = None
+        if pmap:
+            return pmap
     if low.startswith("map:"):
         return {"op": "map", "text": s.split(":", 1)[1].strip()}
     if low.startswith("conn:"):
@@ -1060,6 +1068,13 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
             return _block("cancel reason must be at least 3 characters" if parsed["op"] == "cancel" else "done needs a result of at least 3 characters")
         if parsed["op"] == "merge" and len((parsed.get("text") or "").strip()) < 3:
             return _block("merge into <ID> needs text of at least 3 characters")
+    if parsed["op"] == "pmap":
+        blob = " ".join(str(parsed.get(k) or "") for k in ("title", "summary", "aliases", "label", "id", "src", "dst"))
+        if _SECRET_NOTE.search(blob):
+            return _block("map rejects secrets, tokens, urls and addresses; use [vault:name]")
+        if parsed.get("cmd") == "error":
+            return _block(parsed.get("error") or "unknown map command")
+        return None
     if parsed["op"] == "conn" and _SECRET_NOTE.search(parsed.get("text") or ""):
         return _block("connections line rejects secrets, tokens and addresses")
     if parsed["op"] == "conn" and len((parsed.get("text") or "").strip()) < 3:
@@ -1119,6 +1134,11 @@ def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", 
             project = slug or project
         elif parsed["op"] == "unpin":
             res = pin_project(uid, session_id, project, pin=False)
+        elif parsed["op"] == "pmap":
+            from app import project_map as _pm
+            res = _pm.apply_uid(uid, parsed, project)
+            if isinstance(res, dict) and not res.get("ok"):
+                return {"project": project, "op": "pmap", "error": res.get("error") or "map command failed"}
         elif parsed["op"] == "map":
             res = act(uid, _map_id(project), "update", text=text[:4000], actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
         elif parsed["op"] == "map_ok":
@@ -1363,6 +1383,13 @@ def slice_for(uid, session_id, project, compressed=False, compact=False):
         layer_shown = n if full else last_shown
         _sess_save(uid, session_id, project, ver, n, 1, layer_shown=layer_shown, pinned=st.get("pinned") or 0)
         out = {"board_version": ver, "project_folder": project_folder_line(uid, project), "active_project": project or "", "pinned": bool(st.get("pinned"))}
+        try:
+            from app import project_map as _pm
+            mline = _pm.turn_indicator_uid(uid, project)
+            if mline:
+                out["project_map"] = mline
+        except Exception:
+            pass
         if full:
             out["board_unchanged"] = False
             out["board"] = folder_view(uid, project, compact=compact)

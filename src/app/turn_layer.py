@@ -23,7 +23,7 @@ PROTECTED = (
     "error", "ok", "status", "verdict", "mode", "turn_mode",
     "used_ids", "used_fact_ids", "event_id", "next_step",
     "ctx", "memory", "profile_errors", "board_error",
-    "board_version", "active_project", "project_folder", "project_profile", "pinned", "agents_alert",
+    "board_version", "active_project", "project_folder", "project_profile", "project_map", "project_map_skeleton", "pinned", "agents_alert",
     "layer_tokens", "layer_mode", "step_one", "reminders", "deep_search_call",
 )
 
@@ -302,8 +302,27 @@ def apply_payload(resp, ctx=None):
     resp["facts"] = cap_facts(merged, n=FACT_N, keep=keep)
     if "cubes" in resp:
         resp["cubes"] = pick_cubes(resp.get("cubes"))
+    try:
+        from app import project_map as _pm
+        uid = ctx.get("user") or ""
+        proj = resp.get("active_project") or "inbox"
+        if uid and "project_map" not in resp:
+            line = _pm.turn_indicator_uid(uid, proj)
+            if line:
+                resp["project_map"] = line
+    except Exception:
+        pass
     if step_one:
         resp["step_one"] = True
+        try:
+            from app import project_map as _pm
+            uid = ctx.get("user") or ""
+            proj = resp.get("active_project") or "inbox"
+            sk = _pm.skeleton_uid(uid, proj) if uid else ""
+            if sk:
+                resp["project_map_skeleton"] = sk
+        except Exception:
+            pass
         if not resp.get("constitution_full"):
             try:
                 from app.memory_v2 import constitution_compact

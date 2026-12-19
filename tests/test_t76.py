@@ -74,7 +74,7 @@ class SecretFallbackTests(unittest.TestCase):
         self.assertTrue(out.startswith("My test key is "))
 
     def test_remember_reuses_secret_scrub_not_weaker_copy(self):
-        src = open(_src("src", "app", "routers", "v7_memory.py"), encoding="utf-8").read()
+        src = open(_src("src", "app", "routers", "v7", "memory_remember.py"), encoding="utf-8").read()
         self.assertIn("def _fallback_mask", src)
         self.assertIn("from app.secret_scrub import scrub", src)
         self.assertNotIn("_fb_rx", src)

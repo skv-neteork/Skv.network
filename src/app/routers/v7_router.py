@@ -26,6 +26,19 @@ for _m in _parts:
     _merged.update({_k: _v for _k, _v in vars(_m).items() if not _k.startswith("__")})
 globals().update(_merged)
 
+# Moved v7_memory pieces read SHARED_DB and the other patched names from their own
+# module dict. Append them so _V7Module.__setattr__ updates those dicts too.
+# After the merge, so their copy of the v7_core namespace does not cover later parts.
+for _n in (
+    "app.routers.v7.memory_guardian_l1",
+    "app.routers.v7.memory_remember",
+    "app.routers.v7.memory_search_ep",
+    "app.routers.v7.memory_events",
+):
+    _mod = _il.import_module(_n)
+    if _mod not in _parts:
+        _parts.append(_mod)
+
 # Names moved into app.routers.v7 stay importable from this facade.
 # Bind them after the parts load so startup order is unchanged.
 # _V7Module.__setattr__ below is unchanged.
@@ -51,6 +64,14 @@ from app.routers.v7.models import (
     SolutionConfirmRequest, ProjectCreateRequest, ProjectNodeRequest,
     ProjectNodeStatusRequest, ProjectMemberRequest, ProjectHelpRequest,
     CourtVerdictRequest,
+)
+from app.routers.v7.memory_guardian_l1 import _guardian_l1_memory_impl
+from app.routers.v7.memory_remember import (
+    _REM_IDEM, _REM_IDEM_TTL, _fallback_mask, remember, remember_route,
+)
+from app.routers.v7.memory_search_ep import _search_endpoint_impl, search_by_date
+from app.routers.v7.memory_events import (
+    get_event_detail, shelf_ingest, shelf_rename, list_shelves, add_calendar, list_calendar,
 )
 
 # keep the original route order (matters for overlapping paths)

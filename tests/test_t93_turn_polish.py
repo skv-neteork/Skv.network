@@ -64,6 +64,39 @@ class AutoStepOne(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_empty_recap_rearms_after_normal_turn(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            facts = [{"ev": "remember_a", "fact": "nginx keepalive is 75 seconds", "time": "2026-10-01"}]
+            t0 = 3_000_000.0
+            ctx = {"db": path, "user": "u3", "session": "er2", "message": "nginx keepalive",
+                   "recent_ids": [], "seen_fact_ids": [], "commits": [], "now": t0,
+                   "recap": [{"ref": "t0", "user": "x", "answer": "y"}]}
+            tp.finish({"facts": facts, "profile": ["r"], "verdict": "pass"}, ctx)
+            c1 = {"facts": facts, "profile": ["r"], "verdict": "pass"}
+            tp.finish(c1, dict(ctx, now=t0 + 5, recap=""))
+            self.assertTrue(c1.get("step_one"))
+            ok = {"facts": facts, "profile": ["r"], "verdict": "pass"}
+            tp.finish(ok, dict(ctx, now=t0 + 10, recap=[{"ref": "t1", "user": "x", "answer": "z"}]))
+            self.assertNotIn("step_one", ok)
+            c2 = {"facts": facts, "profile": ["r"], "verdict": "pass"}
+            tp.finish(c2, dict(ctx, now=t0 + 15, recap=""))
+            self.assertTrue(c2.get("step_one"))
+        finally:
+            os.unlink(path)
+
+
+class RemindNoteBoard(unittest.TestCase):
+    def test_remind_note_does_not_hit_board_note_cap(self):
+        from app import board
+        for sample in (
+            "remind 10t: check backup | after deploy | backup ok",
+            "remind tomorrow: ping build",
+            "remind done r_12345678",
+        ):
+            self.assertEqual(board.parse_note(sample)["op"], "noop")
+
 
 class Reminders(unittest.TestCase):
     def setUp(self):
@@ -118,6 +151,67 @@ class Reminders(unittest.TestCase):
         L.apply_token_cap(resp, step_one=False)
         self.assertEqual(resp["reminders"][0]["do"], "call dentist")
         self.assertEqual(resp["seal"], "S")
+
+    def test_reminder_status_list_closes_all(self):
+        uid, sess = "rl", "s"
+        rid1 = R.add(uid, sess, {"do": "first job", "in_turns": 1}, turn_n=1)
+        rid2 = R.add(uid, sess, {"do": "second job", "in_turns": 1}, turn_n=1)
+        resp = {"verdict": "pass"}
+        R.apply(resp, uid, sess, note="-", reminder_status=[
+            {"id": rid1, "s": "DONE"}, {"id": rid2, "status": "DONE"},
+        ], turn_n=2)
+        self.assertNotIn("reminders", resp)
+
+    def test_past_due_at_rejected(self):
+        uid = "rp"
+        with self.assertRaises(ValueError):
+            R.add(uid, "s", {"do": "old task", "at": "2020-01-01 09:00"}, turn_n=1, now=time.time())
+
+    def test_apply_skips_set_on_revise(self):
+        uid, sess = "rv", "s"
+        resp = {"verdict": "revise", "saved": False}
+        R.apply(resp, uid, sess, note="remind 2t: skip this | why | close", turn_n=1)
+        self.assertEqual(R.due(uid, sess, turn_n=10), [])
+
+    def test_add_idempotent_same_session_do(self):
+        uid, sess = "ri", "s"
+        a = R.add(uid, sess, {"do": "same job", "in_turns": 3}, turn_n=1)
+        b = R.add(uid, sess, {"do": "same job", "in_turns": 3}, turn_n=1)
+        self.assertEqual(a, b)
+
+
+class JsonPolish(unittest.TestCase):
+    def test_profile_drops_ids_in_project_profile(self):
+        resp = {
+            "project_profile": ["[prof:alpha] keep in project"],
+            "profile": ["[prof:alpha] dup line", "[prof:beta] unique"],
+        }
+        L.polish_json(resp)
+        self.assertEqual(resp["profile"], ["[prof:beta] unique"])
+
+    def test_board_unchanged_pops_list(self):
+        resp = {"board_unchanged": True, "board": [{"id": "n1"}]}
+        L.polish_json(resp)
+        self.assertNotIn("board", resp)
+
+    def test_memory_hits_jaccard(self):
+        a = "nginx keepalive timeout is seventy five seconds on the proxy"
+        b = "nginx keepalive timeout is seventy five seconds on the proxy host"
+        resp = {"memory": {"hits": [{"text": a}, {"text": b}, {"text": "unrelated cube vote"}], "shown": 3}}
+        L.polish_json(resp)
+        self.assertEqual(len(resp["memory"]["hits"]), 2)
+        self.assertEqual(resp["memory"]["shown"], 2)
+
+    def test_deep_search_call_quotes_intact(self):
+        from app import turn_diet17 as D
+        long_q = 'say "hello" (' + ("x" * 200) + ")"
+        resp = D.attach_facts_hint({"facts": []}, message=long_q)
+        call = resp.get("deep_search_call") or ""
+        self.assertTrue(call.startswith("memory_recall_later(query="))
+        self.assertTrue(call.endswith(")"))
+        inner = call[len("memory_recall_later(query="):-1]
+        import json
+        json.loads(inner)
 
 
 def datetime_ts():

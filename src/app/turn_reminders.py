@@ -38,21 +38,28 @@ def _conn(uid):
 
 
 def parse_remind(note, reminder_status=""):
-    """Return ('set', spec) | ('done', id) | ('noop', None)."""
+    """Return ('set', spec) | ('done', [ids]) | ('noop', None)."""
+    done_ids = []
     raw = (note or "").strip()
     m = _DONE.match(raw)
     if m:
-        return "done", m.group(1)
-    blob = reminder_status
-    if isinstance(blob, str) and blob.strip().startswith("["):
+        done_ids.append(m.group(1))
+    rows = None
+    if isinstance(reminder_status, list):
+        rows = reminder_status
+    elif isinstance(reminder_status, str) and reminder_status.strip().startswith("["):
         try:
             import json
-            rows = json.loads(blob)
-            for row in rows or []:
-                if str((row or {}).get("s") or "").upper() == "DONE" and (row or {}).get("id"):
-                    return "done", str(row["id"])
+            rows = json.loads(reminder_status)
         except Exception:
-            pass
+            rows = None
+    for row in rows or []:
+        if isinstance(row, dict) and str(row.get("s") or row.get("status") or "").upper() == "DONE" and row.get("id"):
+            rid = str(row["id"]).strip()
+            if rid and rid not in done_ids:
+                done_ids.append(rid)
+    if done_ids:
+        return "done", done_ids
     h = _HEAD.match(raw)
     if not h:
         return "noop", None
@@ -84,26 +91,42 @@ def _due_at(when, now_ts):
         return None
     hour = int(m.group(2) or 9)
     minute = int(m.group(3) or 0)
+    if hour > 23 or minute > 59:
+        return None
     d = datetime.strptime(m.group(1), "%Y-%m-%d").replace(hour=hour, minute=minute, tzinfo=MSK)
     return d.timestamp()
 
 
 def add(uid, session, spec, turn_n=0, now=None):
     now_ts = _now(now)
-    rid = "r_" + uuid.uuid4().hex[:8]
     due_turn, due_at = None, None
     if spec.get("in_turns"):
         due_turn = int(turn_n) + int(spec["in_turns"])
     else:
         due_at = _due_at(spec.get("at") or "", now_ts)
-        if due_at is None:
-            raise ValueError("unknown remind time")
+        if due_at is None or due_at < now_ts - 60:
+            raise ValueError("unknown or past remind time")
+    sess = session or "s"
+    do_txt = (spec.get("do") or "").strip()
     c = _conn(uid)
     try:
+        if due_turn is not None:
+            ex = c.execute(
+                "SELECT id FROM turn_reminders WHERE session=? AND status='open' AND do=? AND coalesce(due_turn,-1)=?",
+                (sess, do_txt, int(due_turn)),
+            ).fetchone()
+        else:
+            ex = c.execute(
+                "SELECT id FROM turn_reminders WHERE session=? AND status='open' AND do=? AND due_turn IS NULL AND abs(coalesce(due_at,0)-?)<1",
+                (sess, do_txt, float(due_at)),
+            ).fetchone()
+        if ex:
+            return ex[0]
+        rid = "r_" + uuid.uuid4().hex[:8]
         c.execute(
             "INSERT INTO turn_reminders (id, session, due_turn, due_at, do, why, close, status, created_at) "
             "VALUES (?,?,?,?,?,?,?,'open',?)",
-            (rid, session or "s", due_turn, due_at, spec.get("do") or "", spec.get("why") or "",
+            (rid, sess, due_turn, due_at, do_txt, spec.get("why") or "",
              spec.get("close") or "", datetime.fromtimestamp(now_ts, MSK).strftime("%Y-%m-%d %H:%M")),
         )
         c.commit()
@@ -152,12 +175,14 @@ def apply(resp, uid, session, note="-", reminder_status="", turn_n=0, now=None):
         return resp
     op, payload = parse_remind(note, reminder_status)
     if op == "done" and payload:
-        done(uid, payload)
+        for rid in (payload if isinstance(payload, list) else [payload]):
+            done(uid, rid)
     elif op == "set" and payload:
-        try:
-            add(uid, session, payload, turn_n=turn_n, now=now)
-        except Exception:
-            pass
+        if resp.get("saved") is not False and resp.get("verdict") != "revise":
+            try:
+                add(uid, session, payload, turn_n=turn_n, now=now)
+            except Exception:
+                pass
     fired = due(uid, session, turn_n=turn_n, now=now)
     if fired:
         resp["reminders"] = fired

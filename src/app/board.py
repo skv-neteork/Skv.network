@@ -829,6 +829,8 @@ def parse_note(raw):
     if not s or s == "-":
         return {"op": "noop"}
     low = s.lower()
+    if re.match(r"^remind\b", low):
+        return {"op": "noop"}
     matched = re.match(r"^@([a-z0-9_-]{1,24})\s*(?::\s*(.*))?$", s, re.I)
     if matched:
         return {"op": "switch", "project": matched.group(1).lower(), "text": (matched.group(2) or "").strip()}

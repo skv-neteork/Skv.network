@@ -24,7 +24,7 @@ PROTECTED = (
     "used_ids", "used_fact_ids", "event_id", "next_step",
     "ctx", "memory", "profile_errors", "board_error",
     "board_version", "active_project", "project_folder", "project_profile", "pinned", "agents_alert",
-    "layer_tokens", "layer_mode", "step_one", "reminders",
+    "layer_tokens", "layer_mode", "step_one", "reminders", "deep_search_call",
 )
 
 _BDAY = re.compile(r"рожден|birthday|годовщин|anniversar|юбиле", re.I)
@@ -56,6 +56,8 @@ def auto_step_one(st, recap=None, first=False, existed=False, now=None, gap_sec=
     last = float(st.get("last_at") or 0)
     if last and (now_ts - last) >= gap:
         fire = True
+    if recap is not None and not _recap_empty(recap):
+        st["empty_recap_step"] = 0
     if existed and (not first) and _recap_empty(recap) and not st.get("empty_recap_step"):
         fire = True
         st["empty_recap_step"] = 1
@@ -310,4 +312,60 @@ def apply_payload(resp, ctx=None):
                     resp["constitution_full"] = text
             except Exception:
                 pass
+    polish_json(resp)
     return apply_token_cap(resp, step_one=step_one)
+
+
+_PROF_ID = re.compile(r"\[prof:([a-z0-9_]+)\]", re.I)
+_HIT_TOKS = re.compile(r"[a-zа-яё0-9]{3,}", re.I)
+
+
+def _hit_text(hit):
+    if isinstance(hit, dict):
+        return str(hit.get("text") or hit.get("fact") or hit.get("summary") or hit.get("voice") or "")
+    return str(hit or "")
+
+
+def _jacc(a, b):
+    ta = set(_HIT_TOKS.findall((a or "").lower()))
+    tb = set(_HIT_TOKS.findall((b or "").lower()))
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / float(len(ta | tb))
+
+
+def polish_json(resp):
+    """Live-turn JSON cleanups: profile dupes, stale board list, near-dup memory hits."""
+    if not isinstance(resp, dict):
+        return resp
+    proj = resp.get("project_profile") or []
+    prof = resp.get("profile")
+    if isinstance(proj, list) and isinstance(prof, list) and proj and prof:
+        taken = set()
+        for line in proj:
+            taken.update(_PROF_ID.findall(str(line)))
+        if taken:
+            kept = []
+            for line in prof:
+                ids = _PROF_ID.findall(str(line))
+                if ids and all(i in taken for i in ids):
+                    continue
+                kept.append(line)
+            resp["profile"] = kept
+    if resp.get("board_unchanged") is True and isinstance(resp.get("board"), list):
+        resp.pop("board", None)
+    mem = resp.get("memory")
+    if isinstance(mem, dict) and isinstance(mem.get("hits"), list):
+        hits = mem["hits"]
+        kept = []
+        texts = []
+        for hit in hits:
+            t = _hit_text(hit)
+            if any(_jacc(t, prev) >= 0.85 for prev in texts):
+                continue
+            kept.append(hit)
+            texts.append(t)
+        mem["hits"] = kept
+        if "shown" in mem:
+            mem["shown"] = len(kept)
+    return resp

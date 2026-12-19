@@ -779,7 +779,9 @@ def attach_facts_hint(resp, message="", skipped=False):
     weak = facts_are_weak(resp.get("facts"))
     if not weak and not skipped:
         return resp
-    q = re.sub(r"\s+", " ", (message or "").strip())[:120]
+    q = re.sub(r"\s+", " ", (message or "").strip())
+    if len(q) > 80:
+        q = q[:80]
     shown = json.dumps(q, ensure_ascii=False)
     label = "nothing found" if skipped or not resp.get("facts") else "weak found"
     resp["facts_note"] = HINT_LINE % (label, shown, shown)

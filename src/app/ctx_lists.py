@@ -452,6 +452,13 @@ def attach(reply, user, message="", search_as="", associations="", session_id=""
         elif prev_expand:
             mem["expand"] = prev_expand
         save_map(session_id or "", short_map, None)   # chat keeps the map so used_ids still resolve
+        try:
+            from app.turn_layer import polish_json as _pj
+            mem_wrap = {"memory": mem}
+            _pj(mem_wrap)
+            mem = mem_wrap.get("memory") or mem
+        except Exception:
+            pass
         reply["memory"] = mem
         reply["_mem_v2_done"] = True
         reply.pop("ctx", None)

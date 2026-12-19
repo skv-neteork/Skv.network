@@ -2496,6 +2496,18 @@ def _rs_put(ref: int, seal_n: int, code: str, eid: str) -> None:
         pass
 
 
+def _rs_other_owner(rn: int, seal_n: int, eid: str) -> bool:
+    """True when this seal/event was issued for a DIFFERENT ref (single-call: the answer carries the previous turn's seal)."""
+    try:
+        c = _rs_db()
+        rows = c.execute("select ref from turn_ref_seal where k=? and ref<>? and (seal=? or (eid<>'' and eid=?))",
+                         (_tw_key(), int(rn or 0), int(seal_n), eid or "")).fetchall()
+        c.close()
+        return bool(rows)
+    except Exception:
+        return False
+
+
 def _gap_mod():
     try:
         from app import seal_gap as _sg
@@ -2560,12 +2572,19 @@ def _seal_recaps(recap, session_id: str = "mcp", sensitive: str = "", agent_toke
             sn, code = int(cl["n"]), str(cl.get("code") or "")
             eid_have = str(cl.get("event_id") or "")
             s = SEAL_CODE_FMT.format(n=sn, c=code)
-            if eid_have:
-                dup.append({"ref": ref, "seal": s, "event_id": _sid(eid_have), "note": "journal seal already on this answer: not saved or sealed again"})
-                _rs_put(rn, sn, code, eid_have)
-                continue
-            seal = s + ((" " + smark) if smark else "")
-            via = "recap"
+            if eid_have and rn and _rs_other_owner(rn, sn, eid_have):
+                # stale seal of a previous ref (single-call): this is a NEW turn, save it and mint a fresh seal
+                sn = _seal_next(False)
+                code = _seal_code(user, sn, clean)
+                seal = SEAL_CODE_FMT.format(n=sn, c=code) + ((" " + smark) if smark else "")
+                via = "recap_new"
+            else:
+                if eid_have:
+                    dup.append({"ref": ref, "seal": s, "event_id": _sid(eid_have), "note": "journal seal already on this answer: not saved or sealed again"})
+                    _rs_put(rn, sn, code, eid_have)
+                    continue
+                seal = s + ((" " + smark) if smark else "")
+                via = "recap"
         else:
             sn = _seal_next(False)
             code = _seal_code(user, sn, clean)

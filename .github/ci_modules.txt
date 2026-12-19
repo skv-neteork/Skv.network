@@ -81,3 +81,4 @@ test_t96_followup
 test_t96_gemini_testset
 test_tool_annotations
 test_turn_context
+test_recap_seal_increment

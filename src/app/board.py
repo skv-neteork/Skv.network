@@ -1044,8 +1044,8 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
     parsed = parse_note(note)
     if parsed["op"] == "noop":
         return None
-    if not saving:
-        return _block("a note is saved only together with draft or answer")
+    # A single-call turn applies the note before the answer exists. saving stays
+    # in the signature so older callers still pass it.
     if parsed["op"] in ("empty", "boiler", "short"):
         return _block(parsed.get("reason") or "note was refused")
     prev = session_project(uid, session_id)
@@ -1423,7 +1423,8 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
     st = _sess_load(uid, session_id)
     project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id), pinned=bool(st.get("pinned")))
     wrote = None
-    if ok_saved and saving:
+    note_op = parse_note(note_n).get("op")
+    if ok_saved and (saving or note_op not in ("noop", "", None)):
         wrote = commit_note(
             uid, note_n, actor_id=actor_id, event_id=event_id, session_id=session_id, msg_ref=msg_ref,
             user_message=user_message, search_as=search_as, chain_id=chain_id, key_id=key_id,
@@ -1455,11 +1456,13 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
         return payload
     saving = bool((draft or answer or "").strip())
     saved = payload.get("saved") is True
-    context = payload.get("mode") == "context"
+    mode = str(payload.get("mode") or "")
+    context = mode == "context" or mode.startswith("context+")
     if not saved and not context:
         return payload
     try:
-        if saved and saving:
+        note_op = parse_note(coerce_note(note, source)).get("op")
+        if (saved and saving) or (context and note_op not in ("noop", "", None)):
             wrote = commit_note(
                 uid, note, actor_id=actor_id, event_id=event_id or payload.get("event_id") or "",
                 session_id=session_id, msg_ref=msg_ref, user_message=user_message, search_as=search_as,

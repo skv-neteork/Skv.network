@@ -584,7 +584,7 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
     return result
 
 
-def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status=""):
+def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids=""):
     """T84 pack after the watch. Pops the stashed account id so it never leaves the server."""
     if not isinstance(res, dict):
         return res
@@ -615,6 +615,7 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
             "compressed": bool(compressed),
             "compressed_at": str(compressed_at or ""),
             "used_fact_ids": used_fact_ids or "",
+            "used_ids": used_ids or "",
             "answer": answer_text or "",
             "l1_just_saved": bool(str(l1_summary or "").strip()),
             "l1_summary": l1_summary or "",
@@ -888,7 +889,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                 except Exception:
                     pass
             was_blocked = isinstance(res, dict) and bool(res.get("board_note_blocked"))
-            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status)
+            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids)
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
             res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer)
@@ -998,6 +999,44 @@ def _turn_main(*a, **kw):
     except Exception:
         pass
     return res
+
+
+def _fold_context_profile(body, user, profile, profile_review):
+    """Apply profile ops when this turn has no draft. Invalid ops still revise."""
+    if not isinstance(body, dict):
+        return body
+    if profile in (None, "", [], {}) and profile_review in (None, "", [], {}):
+        return body
+    try:
+        from app import profile as _prof
+        pc = _prof.precheck(user, profile=profile, profile_review=profile_review, has_l2=False)
+        if pc.get("errors"):
+            body = dict(body)
+            body["verdict"] = "revise"
+            body["saved"] = False
+            body["seal"] = None
+            body["profile_errors"] = list(pc.get("errors") or [])
+            body["profile_ignored"] = list(pc.get("profile_ignored") or [])
+            body["profile_results"] = list(pc.get("profile_results") or [])
+            return body
+        if pc.get("enabled") is False:
+            body = dict(body)
+            if pc.get("profile_ignored"):
+                body["profile_ignored"] = list(pc["profile_ignored"])
+            if pc.get("profile_results"):
+                body["profile_results"] = list(pc["profile_results"])
+            if pc.get("warnings"):
+                body["profile_warnings"] = list(pc["warnings"])
+            return body
+        got = _prof.apply(user, "", "", "", profile, profile_review, False, author="agent") or {}
+        body = dict(body)
+        for key, val in got.items():
+            if key in ("verdict", "saved", "seal") or val in (None, [], {}, ""):
+                continue
+            body[key] = val
+        return body
+    except Exception:
+        return body
 
 
 def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations="", note="-"):
@@ -1138,11 +1177,15 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     )
     if not draft and compact:
         c.close(); cg_commit()
-        return _with_ctx(_stamp_user(_decorate({"mode": "context", "compact": True, "facts": facts, **cg, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, True), "next": _light_ctx_prefix + "self-check, then turn with answer=<final> and compact=true"}, user, user_message, facts, launch_ok=False), user))
+        body = {"mode": "context", "compact": True, "facts": facts, **cg, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, True), "next": _light_ctx_prefix + "self-check, then turn with answer=<final> and compact=true"}
+        body = _fold_context_profile(body, user, profile, profile_review)
+        return _with_ctx(_stamp_user(_decorate(body, user, user_message, facts, launch_ok=False), user))
     if not draft:
         c.close()
-        return _with_ctx(_stamp_user(_decorate({"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, False),
-                "next": _light_ctx_prefix + "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}, user, user_message, facts, launch_ok=False), user))
+        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, False),
+                "next": _light_ctx_prefix + "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}
+        body = _fold_context_profile(body, user, profile, profile_review)
+        return _with_ctx(_stamp_user(_decorate(body, user, user_message, facts, launch_ok=False), user))
     drawn = [m.group(0) for m in re.finditer(r"🔐?\s*SKV\s*\|\s*#[^\n]*", draft)]
     clean = re.sub(r"\n?🔐?\s*SKV\s*\|\s*#[^\n]*", "", draft).rstrip()
     if same and ext_src and re.sub(r"\n?🔐?\s*SKV\s*\|\s*#[^\n]*", "", last_final or "").rstrip() != clean:

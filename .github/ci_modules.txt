@@ -73,6 +73,7 @@ test_t93_metrics
 test_t93_orient
 test_t93_turn_polish
 test_turn_golden
+test_turn_ergonomics
 test_t95_chunks
 test_t96_17cf
 test_t96_diet

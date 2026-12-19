@@ -669,6 +669,11 @@ def _close_result(resp, ctx):
         return {"status": "ACCEPTED", "id": "unsealed", "kind": "unsealed"}
     duty_raw = str(req.get("duty") or ctx.get("duty") or "").strip()
     ack = str(req.get("duty_ack") or ctx.get("duty_ack") or "").strip()
+    # unsealed_gap_nothing is the documented close. It does not need a long duty_reason.
+    if duty_raw.split(":", 1)[0].strip().lower() in ("unsealed_gap_nothing", "unsealed_nothing"):
+        if not_saved or is_context:
+            return None
+        return {"status": "ACCEPTED", "id": "unsealed", "kind": "unsealed"}
     reason = str(ctx.get("duty_reason") or req.get("duty_reason") or "")
     try:
         from app.duty_recipes import parse_nothing_exit, NOTHING_MIN
@@ -799,6 +804,17 @@ def _key(user, session):
     return (str(user or "env") + "|" + str(session or "s"))[:160]
 
 
+def _clear_miss(state, kind):
+    """Zero the reminded counter for a closed debt, including unsealed aliases."""
+    miss = state.setdefault("miss", {})
+    miss[kind] = 0
+    if kind == "unsealed":
+        for alias in ("unsealed", "unsealed_gap", "missed_turns"):
+            miss[alias] = 0
+        if state.get("gate_kind") in ("unsealed", "unsealed_gap", "missed_turns"):
+            state["gate_kind"] = ""
+
+
 _GATE_KINDS = ("l1", "l2", "profile", "unsealed", "cube", "vote")
 
 
@@ -860,7 +876,7 @@ def apply(resp, ctx=None):
         resp["duty_result"] = {k: v for k, v in result.items() if k != "kind"}
         kind = result.get("kind") or "other"
         if accepted:
-            state["miss"][kind] = 0
+            _clear_miss(state, kind)
             state["rejected"] = None
             state["gate_kind"] = ""
             if kind == "sync":
@@ -888,15 +904,21 @@ def apply(resp, ctx=None):
         else:
             state["rejected"] = {"id": result.get("id") or kind, "kind": kind, "missing": result.get("missing") or []}
     recap = ctx.get("recap") if "recap" in ctx else req.get("recap")
+    recap_closed_unsealed = False
     if recap not in (None, "", [], {}) and not is_context and not not_saved:
         sig = _sync_sig(resp)
         if sig:
             state["sync_closed_sig"] = sig
             state["sync_closed_turn"] = int(state.get("turn") or 0)
+        # A saved recap is how an unsealed gap is closed. The miss counter must not survive it.
+        _clear_miss(state, "unsealed")
+        recap_closed_unsealed = True
     items = collect(resp, state)
     if accepted:
         kind = result.get("kind")
         items = [item for item in items if item.get("kind") != kind and str(item.get("id")) != str(result.get("id"))]
+    if recap_closed_unsealed:
+        items = [item for item in items if item.get("kind") != "unsealed"]
     chosen, queued = pick(items, state)
     message = ctx.get("message") or req.get("message") or ""
     bypass = _directive(message)

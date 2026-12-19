@@ -3364,6 +3364,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "compressed": bool(compressed),
             "compressed_at": str(compressed_at or ""),
             "used_fact_ids": used_fact_ids or "",
+            "used_ids": used_ids or "",
             "l1_just_saved": bool(str(l1_summary or "").strip()),
             "l1_summary": l1_summary or "",
             "l2_summary": l2_summary or "",
@@ -3639,20 +3640,36 @@ def _no_draft_profile(profile, profile_review=None):
     bad = profile_revise_response(profile, pc, profile_review)
     if bad:
         return bad
-    return {
-        "verdict": "revise",
-        "saved": False,
-        "seal": None,
-        "profile_errors": ["profile ops require draft or answer in turn()"],
-        "profile_results": [{
-            "op_index": 0,
-            "op": "",
-            "status": "rejected",
-            "error": "needs_draft",
-            "hint": "pass draft or answer to turn() alongside profile ops",
-        }],
-        "next": "profile ops were not applied on context-only turn; pass draft or answer to turn() alongside profile ops",
-    }
+    return None
+
+
+def _fold_context_profile(body, profile, profile_review=None):
+    """Apply profile ops on a context-only turn. A failed precheck still revises."""
+    if not isinstance(body, dict):
+        return body
+    extra = _no_draft_profile(profile, profile_review)
+    if extra is None and not (_profile_blank(profile) and _profile_blank(profile_review)):
+        try:
+            from app import profile as _prof
+            uid = (USER or _caller_id() or "").strip()
+            if uid:
+                extra = _prof.apply(uid, "", "", "", profile, profile_review, False, author="agent") or {}
+            else:
+                extra = {}
+        except Exception as exc:
+            extra = {"profile_errors": ["profile apply failed: %s" % type(exc).__name__]}
+    if not isinstance(extra, dict):
+        return body
+    if extra.get("verdict") == "revise":
+        body.update({k: v for k, v in extra.items() if k != "next"})
+        body["next"] = extra.get("next") or "profile ops were not applied; fix profile or the precheck errors"
+        return body
+    for key, val in extra.items():
+        if key in ("verdict", "saved", "seal", "mode", "facts", "next"):
+            continue
+        if val not in (None, [], {}, ""):
+            body[key] = val
+    return body
 
 
 def profile_pass_fields(pc, saved):
@@ -3803,27 +3820,21 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
     except Exception:
         pass
     if not draft and compact:
-        _badp = _no_draft_profile(profile, profile_review)
-        if not _badp:
-            cg_commit()
         _cres = _with_gap({"mode": "context", "compact": True, "facts": facts, **_nim, **cg, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, True), "next": "self-check, then turn(user_message, answer=<final>, compact=true)", **_rsx})
+        _cres = _fold_context_profile(_cres, profile, profile_review)
+        if _cres.get("verdict") != "revise":
+            cg_commit()
         try:
             _DIET.log_context(COMPACT_DB, _caller_id() or "env", session_id or "mcp", _cres, "context_seal" if _rsx else "context")
         except Exception:
             pass
         _cres = _accept_summary_on_context(_cres, session_id, l1_summary, l2_summary, source_event_ids)
-        if _badp:
-            _cres.update({k: v for k, v in _badp.items() if k != "next"})
-            _cres["next"] = _badp.get("next") or "profile ops were not applied on context-only turn; fix profile or pass draft/answer"
         return _dumps(_cres)
     if not draft:
-        _badp = _no_draft_profile(profile, profile_review)
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
                        **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx})
+        _plain = _fold_context_profile(_plain, profile, profile_review)
         _plain = _accept_summary_on_context(_plain, session_id, l1_summary, l2_summary, source_event_ids)
-        if _badp:
-            _plain.update({k: v for k, v in _badp.items() if k != "next"})
-            _plain["next"] = _badp.get("next") or "profile ops were not applied on context-only turn; fix profile or pass draft/answer"
         return _dumps(_plain)
     clean = re.sub(r"\n?🔐 SKV \|[^\n]*", "", draft).rstrip()
     # deterministic check: cited ids must exist in THIS account

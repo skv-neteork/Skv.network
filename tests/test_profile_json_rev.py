@@ -266,20 +266,35 @@ class ProfileJsonRev(unittest.TestCase):
                     self.assertTrue(res["profile_errors"])
                     self.assertTrue(any(p == "/remember" and b.get("l1_summary") for _, p, b in calls), is_compact)
 
-                # Valid profile ops on a context-only turn -> needs_draft revise without mentioning profile_apply
+                # Valid profile ops on a context-only turn are applied, not rejected for a missing draft.
                 precheck_ok = True
-                for is_compact in (False, True):
-                    raw_ok = mcp_skv._turn_core(
-                        user_message="hello", draft="", compact=is_compact,
-                        profile=[self._add()],
-                    )
-                    res_ok = json.loads(raw_ok)
-                    self.assertEqual(res_ok["mode"], "context")
-                    self.assertEqual(res_ok["verdict"], "revise")
-                    self.assertFalse(res_ok["saved"])
-                    self.assertEqual(res_ok["profile_results"][0]["error"], "needs_draft")
-                    self.assertNotIn("profile_apply", res_ok.get("next", ""))
-                    self.assertNotIn("profile_apply", " ".join(res_ok.get("profile_errors") or []))
+                applied = []
+
+                def fake_apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False, author="agent", agent_name=""):
+                    applied.append(ops)
+                    return {"profile_applied": [{"op": "add", "result": "ACCEPTED"}], "profile_results": [{"op": "add", "status": "accepted"}]}
+
+                import app.profile as _profile
+                old_apply = _profile.apply
+                old_user = mcp_skv.USER
+                _profile.apply = fake_apply
+                mcp_skv.USER = "u1"
+                try:
+                    for is_compact in (False, True):
+                        applied.clear()
+                        raw_ok = mcp_skv._turn_core(
+                            user_message="hello", draft="", compact=is_compact,
+                            profile=[self._add()],
+                        )
+                        res_ok = json.loads(raw_ok)
+                        self.assertEqual(res_ok["mode"], "context")
+                        self.assertNotEqual(res_ok.get("verdict"), "revise")
+                        self.assertNotEqual((res_ok.get("profile_results") or [{}])[0].get("error"), "needs_draft")
+                        self.assertTrue(applied, is_compact)
+                        self.assertEqual(res_ok["profile_applied"][0]["result"], "ACCEPTED")
+                finally:
+                    _profile.apply = old_apply
+                    mcp_skv.USER = old_user
             finally:
                 mcp_skv.COMPACT_DB = old_db
                 for k, v in saved_attrs.items():

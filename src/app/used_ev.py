@@ -187,3 +187,123 @@ def note_used(turn_ref, answer, used_fact_ids=None):
     def _run(conn):
         log_used(conn, turn_ref, answer, used_fact_ids=used_fact_ids)
     _with_db(_run)
+
+
+_HIT_LINE = re.compile(r"\[(m\d+|f\d+)\s+ev:([^\]\s]+)")
+
+
+def _ensure_hits(conn):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS hit_map ("
+        "session TEXT NOT NULL, short_id TEXT NOT NULL, event_id TEXT NOT NULL, "
+        "turn_ref TEXT, PRIMARY KEY(session, short_id))"
+    )
+
+
+def _as_map(hits):
+    """short id -> event id from a map, memory.hits lines, or {id, event_id} rows."""
+    if isinstance(hits, dict):
+        return {str(k): str(v) for k, v in hits.items() if str(k) and str(v)}
+    out = {}
+    for i, hit in enumerate(hits or [], 1):
+        if isinstance(hit, dict):
+            sid = str(hit.get("id") or hit.get("sid") or "").strip()
+            eid = str(hit.get("event_id") or hit.get("ev") or "").strip()
+            if eid and not sid:
+                sid = "m%d" % i
+            if sid and eid:
+                out[sid] = eid
+            continue
+        found = _HIT_LINE.search(str(hit or ""))
+        if found:
+            out[found.group(1)] = found.group(2)
+    return out
+
+
+def _tokens(raw):
+    if raw is None or raw == "" or raw == []:
+        return []
+    if isinstance(raw, (list, tuple)):
+        items = raw
+    else:
+        text = str(raw).strip()
+        if text.startswith("["):
+            try:
+                items = json.loads(text)
+            except Exception:
+                items = re.split(r"[\s,]+", text)
+        else:
+            items = re.split(r"[\s,]+", text)
+    out = []
+    for one in items or []:
+        tok = str(one or "").strip()
+        if tok.startswith("+"):
+            tok = tok[1:].strip()
+        if tok:
+            out.append(tok)
+    return out
+
+
+def note_turn_usage(session, turn_ref, used_ids, hits=None):
+    """Remember this turn's m1/m2 map and write used_ids into used_ev_log and event_links.
+
+    Resolves against the previous map first, then this turn's hits. An empty answer
+    still writes. Never raises.
+    """
+    def _run(conn):
+        current = _as_map(hits)
+        tokens = _tokens(used_ids)
+        if not current and not tokens:
+            return
+        _ensure(conn)
+        _ensure_hits(conn)
+        sess = str(session or "")
+        prev = {}
+        try:
+            rows = conn.execute(
+                "SELECT short_id, event_id FROM hit_map WHERE session=?", (sess,)
+            ).fetchall()
+            prev = {r[0]: r[1] for r in rows}
+        except Exception:
+            prev = {}
+        resolved, seen = [], set()
+        for tok in tokens:
+            eid = prev.get(tok) or current.get(tok) or ""
+            if not eid and tok not in prev and not re.fullmatch(r"[mf]\d+", tok):
+                eid = tok
+            eid = str(eid or "").strip()
+            if not eid or eid in seen:
+                continue
+            seen.add(eid)
+            resolved.append(eid)
+        ref = str(turn_ref or sess or "turn")
+        if resolved:
+            row = conn.execute(
+                "SELECT 1 FROM used_ev_log WHERE turn_ref=?", (ref,)
+            ).fetchone()
+            payload = json.dumps(resolved, separators=(",", ":"))
+            if row:
+                conn.execute(
+                    "UPDATE used_ev_log SET used=? WHERE turn_ref=?", (payload, ref)
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO used_ev_log(turn_ref, delivered, used, facts) VALUES(?,?,?,?)",
+                    (ref, payload, payload, "[]"),
+                )
+            conn.commit()
+            try:
+                from app.breadcrumbs import link as _link
+                _link(conn, resolved, ref, kind="usage")
+            except Exception:
+                pass
+        for sid, eid in current.items():
+            conn.execute(
+                "INSERT INTO hit_map(session, short_id, event_id, turn_ref) VALUES(?,?,?,?) "
+                "ON CONFLICT(session, short_id) DO UPDATE SET event_id=excluded.event_id, turn_ref=excluded.turn_ref",
+                (sess, sid, eid, ref),
+            )
+        if current and not resolved:
+            log_delivered(conn, ref, [{"ev": eid, "text": sid} for sid, eid in current.items()])
+        conn.commit()
+    _with_db(_run)

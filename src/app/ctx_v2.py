@@ -937,6 +937,11 @@ def maybe_attach(reply, message="", search_as="", associations="", session_id=""
 
         if conn is not None or used_ids:
             block["used_resolved"] = resolve_used(session_id, used_ids, conn)
+        try:
+            from app.used_ev import note_turn_usage
+            note_turn_usage(session_id or "", str(reply.get("event_id") or session_id or ""), used_ids, block.get("map") or {})
+        except Exception:
+            pass
         save_map(session_id, block["map"], conn)
         if conn is not None:
             block["reminder_applied"] = apply_reminder_status(conn, user or session_id, turn_n, reminder_status)

@@ -2402,12 +2402,24 @@ def _finish(resp, ctx):
             pass
     resp["facts"] = facts
     try:
-        from app.used_ev import note_delivered, note_used
-        _ref = str(ctx.get("session") or resp.get("event_id") or "")
+        from app.used_ev import note_delivered, note_used, note_turn_usage
+        _ref = str(resp.get("event_id") or ctx.get("session") or "")
         note_delivered(_ref, facts)
         _ans = str(ctx.get("answer") or "")
         if _ans:
             note_used(_ref, _ans, used_fact_ids=ctx.get("used_fact_ids"))
+        _hits = None
+        _mem = resp.get("memory") if isinstance(resp.get("memory"), dict) else None
+        if _mem and _mem.get("hits"):
+            _hits = _mem.get("hits")
+        elif facts:
+            _hits = {}
+            for _i, _f in enumerate(facts, 1):
+                if isinstance(_f, dict):
+                    _ev = str(_f.get("ev") or _f.get("event_id") or "")
+                    if _ev:
+                        _hits["m%d" % _i] = _ev
+        note_turn_usage(str(ctx.get("session") or ""), _ref, ctx.get("used_ids"), _hits)
     except Exception:
         pass
     if window:

@@ -194,13 +194,26 @@ class JsonPolish(unittest.TestCase):
         L.polish_json(resp)
         self.assertNotIn("board", resp)
 
-    def test_memory_hits_jaccard(self):
-        a = "nginx keepalive timeout is seventy five seconds on the proxy"
-        b = "nginx keepalive timeout is seventy five seconds on the proxy host"
-        resp = {"memory": {"hits": [{"text": a}, {"text": b}, {"text": "unrelated cube vote"}], "shown": 3}}
+    def test_board_error_keeps_board(self):
+        board = [{"id": "n1"}]
+        resp = {"board_unchanged": True, "board": board, "board_error": "note cap"}
         L.polish_json(resp)
-        self.assertEqual(len(resp["memory"]["hits"]), 2)
-        self.assertEqual(resp["memory"]["shown"], 2)
+        self.assertEqual(resp["board"], board)
+        resp2 = {"board_unchanged": True, "board": board, "board_note_blocked": True}
+        L.polish_json(resp2)
+        self.assertEqual(resp2["board"], board)
+
+    def test_memory_hits_jaccard(self):
+        a = "[m1 ev:remember_111 2026-12-19] nginx keepalive timeout is seventy five seconds on the proxy"
+        b = "★ [m2 ev:remember_222 2026-12-19] nginx keepalive timeout is seventy five seconds on the proxy host"
+        short1 = "[m3 ev:remember_333 2026-12-19] limit 10 tasks"
+        short2 = "[m4 ev:remember_444 2026-12-19] limit 15 tasks"
+        resp = {"memory": {"hits": [a, b, short1, short2, "unrelated cube vote"], "shown": 5, "pool": 5}}
+        L.polish_json(resp)
+        self.assertEqual(len(resp["memory"]["hits"]), 4)
+        self.assertTrue(resp["memory"]["hits"][0].startswith("★"))
+        self.assertEqual(resp["memory"]["shown"], 4)
+        self.assertEqual(resp["memory"]["pool"], 4)
 
     def test_deep_search_call_quotes_intact(self):
         from app import turn_diet17 as D

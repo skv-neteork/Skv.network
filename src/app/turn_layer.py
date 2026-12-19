@@ -317,19 +317,28 @@ def apply_payload(resp, ctx=None):
 
 
 _PROF_ID = re.compile(r"\[prof:([a-z0-9_]+)\]", re.I)
+_HIT_META = re.compile(r"^\s*★?\s*\[m\d+\s+ev:[^\]]+\]\s*", re.I)
 _HIT_TOKS = re.compile(r"[a-zа-яё0-9]{3,}", re.I)
 
 
 def _hit_text(hit):
     if isinstance(hit, dict):
-        return str(hit.get("text") or hit.get("fact") or hit.get("summary") or hit.get("voice") or "")
-    return str(hit or "")
+        raw = str(hit.get("text") or hit.get("fact") or hit.get("summary") or hit.get("voice") or "")
+    else:
+        raw = str(hit or "")
+    return _HIT_META.sub("", raw).strip()
+
+
+def _hit_starred(hit):
+    if isinstance(hit, dict):
+        return bool(hit.get("star") or hit.get("starred")) or str(hit.get("text") or "").lstrip().startswith("★")
+    return str(hit or "").lstrip().startswith("★")
 
 
 def _jacc(a, b):
     ta = set(_HIT_TOKS.findall((a or "").lower()))
     tb = set(_HIT_TOKS.findall((b or "").lower()))
-    if not ta or not tb:
+    if len(ta) < 6 or len(tb) < 6:
         return 0.0
     return len(ta & tb) / float(len(ta | tb))
 
@@ -352,20 +361,36 @@ def polish_json(resp):
                     continue
                 kept.append(line)
             resp["profile"] = kept
-    if resp.get("board_unchanged") is True and isinstance(resp.get("board"), list):
+    if (
+        resp.get("board_unchanged") is True
+        and isinstance(resp.get("board"), list)
+        and not resp.get("board_error")
+        and not resp.get("board_note_blocked")
+    ):
         resp.pop("board", None)
     mem = resp.get("memory")
     if isinstance(mem, dict) and isinstance(mem.get("hits"), list):
         hits = mem["hits"]
+        orig_len = len(hits)
         kept = []
         texts = []
         for hit in hits:
             t = _hit_text(hit)
-            if any(_jacc(t, prev) >= 0.85 for prev in texts):
+            dup_idx = -1
+            for idx, prev in enumerate(texts):
+                if _jacc(t, prev) >= 0.85:
+                    dup_idx = idx
+                    break
+            if dup_idx >= 0:
+                if _hit_starred(hit) and not _hit_starred(kept[dup_idx]):
+                    kept[dup_idx] = hit
+                    texts[dup_idx] = t
                 continue
             kept.append(hit)
             texts.append(t)
         mem["hits"] = kept
         if "shown" in mem:
             mem["shown"] = len(kept)
+        if mem.get("pool") == orig_len:
+            mem["pool"] = len(kept)
     return resp

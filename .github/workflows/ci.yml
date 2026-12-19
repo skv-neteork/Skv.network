@@ -1,0 +1,29 @@
+name: ci
+
+# Fast unit tests that passed locally with no network and no prod DB writes.
+# Heavy ML/numpy/fastembed modules are not in .github/ci_modules.txt.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: light runtime pins
+        run: pip install fastapi==0.115.0 pydantic==2.9.0 requests==2.34.2 httpx==0.28.1 cryptography==50.0.2
+      - name: public tool list matches mcp_public_tools
+        run: python ops/check_mcp_public_sync.py && python -m unittest tests.test_mcp_public_sync
+        env:
+          PYTHONPATH: src
+      - name: fast green unit tests
+        run: python -m unittest $(sed 's/^/tests./' .github/ci_modules.txt)
+        env:
+          PYTHONPATH: src
+          SKV_NO_LOCAL_EMBEDDER: "1"

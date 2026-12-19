@@ -18,10 +18,14 @@ backups/
 backups_*
 *.bak
 *.bak.*
+*.bak*
 *.pre_*
 *.new
 *.swp
+*.swo
+*.tmp
 *.orig
+clients/chrome-ext/node_modules/
 __pycache__/
 *.py[cod]
 runtime/

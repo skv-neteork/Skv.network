@@ -665,235 +665,35 @@ def _uid_body(extra: Optional[dict] = None) -> dict:
     return body
 
 
-_HTTP_CLIENTS: dict = {}
-_REQ_RETRY_WINDOW = float(os.environ.get("SKV_REQ_RETRY_WINDOW", "15"))   # API restart window we wait out (was 60 s: longer than MCP client timeouts)
-# connect timeout short + immediate retry: some egress tunnels (e.g. the sandbox box) silently drop ~1/3 of new
-# TCP connects, which used to hang a call for the whole 90 s timeout (MCP -32001 on turn)
-_CONNECT_TMO = float(os.environ.get("SKV_CONNECT_TIMEOUT", "2.5"))
-_SLOW_PATHS = ("/consult", "/import", "/sandbox", "/bureau", "/court", "/agent/step_zero")
-# idempotent reads: first try with a short read timeout, then one retry on a fresh connection. The box tunnel
-# sometimes loses a response on a reused keep-alive connection (server answered in 0.02 s, client waited 20 s).
-_FAST_READ = float(os.environ.get("SKV_FAST_READ_TIMEOUT", "2.5"))
-# step_zero page=N is a read. Give it a long read and two retries. It is listed in _SLOW_PATHS
-# so operators see it, and handled on its own so the slow flag does not turn the retries off.
-_STEP_ZERO_READ = float(os.environ.get("SKV_STEP_ZERO_READ_TIMEOUT", "60"))
-# POSTs safe to resend: reads, validation, get/set and the seal counter (a resend can only skip one seal number).
-# /remember is resent only with a client_key: the server replays the first result instead of saving twice.
-_IDEMPOTENT_POST = ("/search", "/profile/precheck", "/session/step_zero", "/account/timezone", "/agent/seal_next", "/agent/step_zero")
+import transport as _transport
+_transport.BASE = BASE
+_transport._headers = _headers
+from transport import (
+    _HTTP_CLIENTS,
+    _REQ_RETRY_WINDOW,
+    _CONNECT_TMO,
+    _SLOW_PATHS,
+    _FAST_READ,
+    _STEP_ZERO_READ,
+    _IDEMPOTENT_POST,
+    _http_client,
+    _req,
+)
+import common as _common
+from common import (
+    _shrink,
+    _core_ceiling,
+    RESP_LIMIT,
+    PAGE_CHARS,
+    _dumps_step_zero,
+    _dumps_skill,
+    _dumps,
+    _dumps_keep,
+    _cut_at,
+    _chunks,
+    _trim_words,
+)
 
-
-def _http_client(base: str) -> "httpx.Client":
-    """One keep-alive client per API base: TLS handshake once (~0.7 s via proxy) instead of on every call
-    (a turn makes ~10 sequential calls). Short connect/pool timeouts: a stalled connection fails fast and is retried."""
-    # one client for all bases: API and SITE share the host, so they share the keep-alive pool
-    c = _HTTP_CLIENTS.get("*")
-    if c is None or c.is_closed:
-        c = httpx.Client(timeout=httpx.Timeout(20.0, connect=_CONNECT_TMO, pool=5.0),
-                         limits=httpx.Limits(max_keepalive_connections=8, keepalive_expiry=60.0))
-        _HTTP_CLIENTS["*"] = c
-    return c
-
-
-def _req(method: str, path: str, body: Any = None, params: Optional[dict] = None, base: Optional[str] = None) -> Any:
-    url = f"{(base or BASE).rstrip('/')}{path}"
-    c = _http_client((base or BASE).rstrip('/'))
-    step_zero_post = "/agent/step_zero" in (path or "")
-    slow = any(x in path for x in _SLOW_PATHS) and not step_zero_post
-    if step_zero_post:
-        tmo = httpx.Timeout(_STEP_ZERO_READ, connect=_CONNECT_TMO, pool=5.0)
-        tmo_fast = tmo
-        read_retries = 2
-    else:
-        tmo = httpx.Timeout(120.0 if slow else 20.0, connect=_CONNECT_TMO, pool=5.0)
-        idem = (method.upper() == "GET" or path.rstrip("/") in _IDEMPOTENT_POST
-                or (isinstance(body, dict) and bool(body.get("client_key")))) and not slow
-        tmo_fast = httpx.Timeout(_FAST_READ, connect=_CONNECT_TMO, pool=5.0) if idem else tmo
-        read_retries = 1 if idem else 0
-    if True:
-        h = dict(_headers())
-        if step_zero_post:
-            # Plain pages stay under the HTTPS stall. Gzip pages are sized by the
-            # compressed body and come back uncompressed at 30 KB or more.
-            h["Accept-Encoding"] = "identity"
-        try:   # per-account rate bucket: without it every MCP user shares the docker-gateway IP bucket (300/min for all)
-            import hashlib as _hl
-            _dc = _demo_client_var.get() if "_demo_client_var" in globals() else ""
-            if _dc:
-                h["X-Real-IP"] = _dc   # public demo: one bucket per guest IP, not one for all guests
-            h.setdefault("X-Real-IP", "mcp-" + _hl.sha1(str(h.get("Authorization", "")).encode()).hexdigest()[:12])
-        except Exception:
-            pass
-        # API restart window: retry only when the request surely was not processed (connect failed / pool stalled /
-        # stale keep-alive dropped before a response, or the proxy's 502/503 = upstream unreachable).
-        # Read timeouts: idempotent calls (GET, _IDEMPOTENT_POST, bodies with client_key) wait _FAST_READ first and are
-        # resent once on a fresh try (some client networks lose a response on a reused connection); other POSTs wait
-        # the full timeout and are never resent. step_zero waits _STEP_ZERO_READ and is resent twice.
-        # Total wait <= _REQ_RETRY_WINDOW for connect failures.
-        _w = 0.0; _rt = 0; r = None
-        while True:
-            try:
-                r = c.request(method, url, headers=h, json=body, params=params, timeout=tmo_fast if _rt == 0 else tmo)
-                if r.status_code not in (502, 503) or _w >= _REQ_RETRY_WINDOW:
-                    break
-            except (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.RemoteProtocolError) as e:
-                if _w >= _REQ_RETRY_WINDOW:
-                    return {"ok": False, "status": 503, "error": "SKV API unreachable: %s" % (str(e)[:120] or type(e).__name__)}
-                _w += _CONNECT_TMO; continue   # dropped connect / stale keep-alive: retry at once on a fresh connection
-            except httpx.ConnectError as e:
-                if _w >= _REQ_RETRY_WINDOW:
-                    return {"ok": False, "status": 503, "error": "SKV API unavailable (restart?): %s" % str(e)[:120]}
-            except (httpx.ReadTimeout, httpx.ReadError, httpx.WriteError, httpx.WriteTimeout) as e:
-                if _rt >= read_retries:
-                    return {"ok": False, "status": 504, "error": "SKV API timeout on %s: %s" % (path[:60], str(e)[:120] or type(e).__name__)}
-                _rt += 1; continue
-            _d = 1.0 if _w < 5 else 3.0
-            _time.sleep(_d); _w += _d
-        try:
-            data = r.json()
-        except Exception:
-            data = {"raw": (r.text or "")[:4000]}
-        if r.status_code >= 400:
-            return {"ok": False, "status": r.status_code, "error": data}
-        return data
-
-
-def _shrink(o: Any, cap: int) -> Any:
-    # Author-cube CORE on a cube reminder is once per episode and must survive the duty cap.
-    if isinstance(o, str):
-        if "AUTHOR CUBE CORE (" in o or len(o) <= cap:
-            return o
-        return o[:cap] + "…(trimmed)"
-    if isinstance(o, list):
-        return [_shrink(x, cap) for x in o]
-    if isinstance(o, dict):
-        return {k: _shrink(v, cap) for k, v in o.items()}
-    return o
-
-
-def _core_ceiling(obj, limit: int) -> int:
-    """A reply that carries CORE may pass the normal cap by one block. Other replies stay put."""
-    try:
-        from app.cube_reminder_core import CORE_SLACK, carries_core
-        if carries_core(obj):
-            return limit + CORE_SLACK
-    except Exception:
-        pass
-    return limit
-
-
-RESP_LIMIT = 9000  # chars; JSON-RPC escaping inflates ~10-30% -> wire stays < ~14KB (public path stalls >15-20KB)
-PAGE_CHARS = 8000
-
-
-def _dumps_step_zero(obj: Any) -> str:
-    """A step_zero page is already one transport page. Do not cut its text down to RESP_LIMIT."""
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-
-
-def _dumps_skill(obj: Any) -> str:
-    """Fit a cube page. Never put a trim marker inside skill_md. Shrink the other fields first."""
-    if not isinstance(obj, dict):
-        return _dumps(obj)
-    s = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-    if len(s) <= RESP_LIMIT:
-        return s
-    skill = obj.get("skill_md")
-    rest = {k: v for k, v in obj.items() if k != "skill_md"}
-    cap = 2000
-    while cap >= 80:
-        trial = dict(_shrink(rest, cap))
-        if skill is not None:
-            trial["skill_md"] = skill
-        s = json.dumps(trial, ensure_ascii=False, separators=(",", ":"))
-        if len(s) <= RESP_LIMIT:
-            return s
-        cap //= 2
-    trial = dict(_shrink(rest, 80))
-    if skill is not None:
-        trial["skill_md"] = skill
-    return json.dumps(trial, ensure_ascii=False, separators=(",", ":"))
-
-
-def _dumps(obj: Any, limit: int = RESP_LIMIT) -> str:
-    """Valid compact JSON always: over the limit, trim long strings (keeps every key).
-
-    A cube reminder that carries AUTHOR CUBE CORE is allowed one extra block so the
-    manual is not hard-cut. Strings without that marker still shrink.
-    A compact turn object keeps seal as the first key, including after a shrink.
-    """
-    try:
-        from app.turn_pack import seal_first
-        obj = seal_first(obj)
-    except Exception:
-        seal_first = None
-    limit = min(int(limit), RESP_LIMIT)
-    ceiling = _core_ceiling(obj, limit)
-    s = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-    cap = 3000
-    while len(s) > ceiling and cap >= 100:
-        obj = _shrink(obj, cap)
-        if seal_first is not None:
-            obj = seal_first(obj)
-        s = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-        cap //= 2
-    if len(s) > ceiling:
-        if ceiling > limit:
-            return s
-        s = s[:limit] + "…(trimmed; use detail/page params)"
-    return s
-
-
-def _dumps_keep(out: dict, trim_keys: list) -> str:
-    """Never trims ESSENTIALS: only shortens the listed (memory) fields until it fits."""
-    while True:
-        s = json.dumps(out, ensure_ascii=False, separators=(",", ":"))
-        if len(s) <= RESP_LIMIT:
-            return s
-        over = len(s) - RESP_LIMIT + 50
-        for k in trim_keys:
-            path = k.split(".")
-            o = out
-            for p in path[:-1]:
-                o = o.get(p) or {}
-            v = o.get(path[-1])
-            if isinstance(v, str) and len(v) > 200:
-                cut = min(over, len(v) - 200)
-                o[path[-1]] = v[: len(v) - cut] + "…"
-                over -= cut
-            if over <= 0:
-                break
-        else:
-            if over > 0:
-                return s  # cannot trim further; still return full essentials
-
-
-def _cut_at(text: str, size: int) -> int:
-    """Best cut position <= size on a cube/paragraph/sentence/word boundary (never mid-word)."""
-    if len(text) <= size:
-        return len(text)
-    win = text[:size]
-    for sep in ("\n\n", "\n", ". ", "! ", "? ", "; ", ", ", " "):
-        k = win.rfind(sep)
-        if k >= size * 0.5:
-            return k + len(sep)
-    k = win.rfind(" ")
-    return k + 1 if k > 0 else size
-
-
-def _chunks(text: str, size: int) -> list:
-    out, t = [], text or ""
-    while t:
-        k = _cut_at(t, size)
-        out.append(t[:k]); t = t[k:]
-    return out or [""]
-
-
-def _trim_words(text: str, n: int) -> str:
-    """Shorten at a sentence/word boundary; marks the cut explicitly (no silent mid-word cut)."""
-    text = text or ""
-    if len(text) <= n:
-        return text
-    return text[:_cut_at(text, n)].rstrip() + " [cut]"
 
 
 def _ev_time(eid: str) -> str:
@@ -5919,6 +5719,7 @@ API_BASE_FOR_KEYCHECK = "http://127.0.0.1:8000"
 import contextvars as _cv_demo, hashlib as _hl_demo, json as _json_demo
 DEMO_KEY_FILE = "/data/skv/.demo_key"
 _demo_client_var = _cv_demo.ContextVar("skv_demo_client", default="")
+_transport._demo_client_var = _demo_client_var
 KEYLESS_BLOCKED_METHODS = {"tools/call", "resources/read", "prompts/get"}
 DEMO_URL = "https://skv.network/mcp/k/demo/"
 # demo sandbox: memory + agent loop only (the API enforces its own allowlist too)
@@ -6801,6 +6602,24 @@ def main(argv: Optional[list[str]] = None) -> None:
     else:
         print(f"[skv-mcp] transport=stdio base={BASE}", file=sys.stderr)
         mcp.run(transport="stdio")
+
+
+
+import sys as _sys_mod
+import types as _types_mod
+
+
+class _McpSkvModule(_types_mod.ModuleType):
+    """A patch of mcp_skv.NAME also lands in transport/common when they own that name."""
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        for mod in (_transport, _common):
+            if name in mod.__dict__:
+                mod.__dict__[name] = value
+
+
+_sys_mod.modules[__name__].__class__ = _McpSkvModule
 
 
 if __name__ == "__main__":

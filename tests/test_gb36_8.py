@@ -176,7 +176,7 @@ class TestGb36C7(unittest.TestCase):
         self.assertTrue(text.startswith('{"seal":'))
         full = json.dumps(seal_first({"verdict": "pass", "seal": "🔐 SKV | #2·abcd"}), ensure_ascii=False)
         self.assertTrue(full.startswith('{"verdict":'))
-        src_path = os.path.join(os.path.dirname(__file__), "..", "mcp", "mcp_skv.py")
+        src_path = os.path.join(os.path.dirname(__file__), "..", "mcp", "common.py")
         with open(src_path, encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("seal_first", src)

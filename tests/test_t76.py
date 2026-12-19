@@ -197,7 +197,7 @@ def _ensure_feedback_schema(conn):
 
 class FeedbackRatingTests(unittest.TestCase):
     def test_request_model_has_rating_field(self):
-        src = open(_src("src", "app", "routers", "v7_core.py"), encoding="utf-8").read()
+        src = open(_src("src", "app", "routers", "v7", "models.py"), encoding="utf-8").read()
         i = src.find("class FeedbackRequest")
         j = src.find("class ", i + 10)
         body = src[i:j]

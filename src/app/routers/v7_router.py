@@ -26,6 +26,33 @@ for _m in _parts:
     _merged.update({_k: _v for _k, _v in vars(_m).items() if not _k.startswith("__")})
 globals().update(_merged)
 
+# Names moved into app.routers.v7 stay importable from this facade.
+# Bind them after the parts load so startup order is unchanged.
+# _V7Module.__setattr__ below is unchanged.
+from app.routers.v7.buffer import GLOBAL_MEMORY_BUFFER
+from app.routers.v7.memory_map import build_memory_map
+from app.routers.v7.forget import (
+    FORGET_TTL_S, FORGET_RETENTION_S, FORGET_PURGE_INTERVAL_S, FORGET_WARNING,
+    _forget_db, _l1_archive_table, _forget_l1, _restore_l1, _purge_at,
+    purge_forgotten, purge_forgotten_all, _purge_loop, _forget_apply,
+    _DEEP_JOBS, _DEEP_LOCK, _DEEP_TTL_S, _ts_key, _deep_scan,
+)
+from app.routers.v7.models import (
+    SearchRequest, ChatRequest, FeedbackRequest, MemoryRequest,
+    SearchResultItem, SearchResponse, ExperienceCreateRequest, EventWriteRequest,
+    RegisterRequest, LoginRequest, ConfirmRequest, VoteRequest,
+    SummarizeRequest, MapUpdateRequest, BatchFlushRequest,
+    MemorySettingsRequest, MemoryLensRequest, MemoryProfileRequest,
+    RememberRequest, ForgetPreviewRequest, ForgetConfirmRequest,
+    ShelfIngestRequest, ShelfRenameRequest, DigRequest,
+    TechnicalRequest, CalendarRequest, CubeLinkRequest, AgentRunRequest,
+    SecondLookRequest, FeedbackIn, DeleteAccountRequest, DeepRecallRequest,
+    HelpCreateRequest, HelpAnswerRequest, HelpVerifyRequest,
+    SolutionConfirmRequest, ProjectCreateRequest, ProjectNodeRequest,
+    ProjectNodeStatusRequest, ProjectMemberRequest, ProjectHelpRequest,
+    CourtVerdictRequest,
+)
+
 # keep the original route order (matters for overlapping paths)
 try:
     with open(_os.path.join(_os.path.dirname(__file__), "v7_route_order.json")) as _f:

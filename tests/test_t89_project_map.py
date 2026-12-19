@@ -19,7 +19,7 @@ class SchemaKindsCap(unittest.TestCase):
         c = _conn()
         bad = PM.add_node(c, "skv", "widget", "x", "X")
         self.assertFalse(bad.get("ok"))
-        bad_e = PM.add_edge(c, "a", "likes", "b")
+        bad_e = PM.add_edge(c, "p", "a", "likes", "b")
         self.assertFalse(bad_e.get("ok"))
         self.assertEqual(len(PM.KINDS), 6)
         self.assertEqual(len(PM.RELS), 6)
@@ -59,7 +59,7 @@ class SecretFilter(unittest.TestCase):
 class ParseIntercept(unittest.TestCase):
     def test_five_commands_not_board_notes(self):
         samples = [
-            'map +node person:den "Денис" | owner [Deniz, D]',
+            'map +node person:den "Денис" [Deniz, D] | owner',
             "map +edge person:den owns area:core",
             "map ~node person:den | new summary here",
             "map merge person:den -> person:boss",
@@ -73,6 +73,13 @@ class ParseIntercept(unittest.TestCase):
             ops.append(p.get("cmd"))
         self.assertEqual(ops, ["+node", "+edge", "~node", "merge", "archive"])
         self.assertEqual(board.parse_note("map: graphify query foo")["op"], "map")
+        vault = board.parse_note('map +node person:x "Bob" [b] | use [vault:name] for the token')
+        self.assertEqual(vault.get("op"), "pmap")
+        self.assertEqual(vault.get("aliases"), ["b"])
+        self.assertIn("[vault:name]", vault.get("summary") or "")
+        misplaced = board.parse_note('map +node person:y "Ann" | owner [should-not-alias]')
+        self.assertEqual(misplaced.get("aliases"), [])
+        self.assertIn("[should-not-alias]", misplaced.get("summary") or "")
 
 
 class MergePreserve(unittest.TestCase):
@@ -81,15 +88,15 @@ class MergePreserve(unittest.TestCase):
         a = PM.add_node(c, "skv", "person", "a", "Alice", aliases=["A1"])
         b = PM.add_node(c, "skv", "person", "b", "Bob", aliases=["B1"])
         g = PM.add_node(c, "skv", "goal", "g", "Ship")
-        c.execute("UPDATE map_nodes SET refs_json=? WHERE id=?", ('["board:T1"]', a["id"]))
+        c.execute("UPDATE map_nodes SET refs_json=? WHERE project=? AND id=?", ('["board:T1"]', "skv", a["id"]))
         c.commit()
-        PM.add_edge(c, a["id"], "owns", g["id"])
-        m = PM.merge_nodes(c, a["id"], b["id"])
+        PM.add_edge(c, "skv", a["id"], "owns", g["id"])
+        m = PM.merge_nodes(c, "skv", a["id"], b["id"])
         self.assertTrue(m.get("ok"), m)
-        src = PM._load(c, a["id"])
+        src = PM._load(c, "skv", a["id"])
         self.assertEqual(src["status"], "merged")
         self.assertEqual(src["merged_into"], b["id"])
-        dst = PM._load(c, b["id"])
+        dst = PM._load(c, "skv", b["id"])
         self.assertTrue(any(PM.norm_alias(x) == "a1" or x == "Alice" for x in dst["aliases"]))
         self.assertTrue(any("T1" in str(x) for x in dst["refs"]))
         e = c.execute("SELECT src_id, dst_id FROM map_edges WHERE rel='owns'").fetchone()
@@ -113,14 +120,41 @@ class TurnLineSkeleton(unittest.TestCase):
         self.assertTrue(resp.get("step_one"))
 
 
+class PerProjectIds(unittest.TestCase):
+    def test_same_id_two_projects(self):
+        c = _conn()
+        a = PM.add_node(c, "skv", "person", "den", "Denis SKV")
+        b = PM.add_node(c, "inbox", "person", "den", "Denis inbox")
+        self.assertTrue(a.get("ok") and b.get("ok"), (a, b))
+        self.assertEqual(a["id"], b["id"])
+        self.assertEqual(PM._load(c, "skv", a["id"])["title"], "Denis SKV")
+        self.assertEqual(PM._load(c, "inbox", a["id"])["title"], "Denis inbox")
+        g1 = PM.add_node(c, "skv", "goal", "g", "G1")
+        g2 = PM.add_node(c, "inbox", "goal", "g", "G2")
+        PM.add_edge(c, "skv", a["id"], "owns", g1["id"])
+        PM.add_edge(c, "inbox", b["id"], "owns", g2["id"])
+        q1 = PM.query(c, "skv", q=a["id"], depth=1)
+        q2 = PM.query(c, "inbox", q=b["id"], depth=1)
+        self.assertTrue(any(n["title"] == "G1" for n in q1["nodes"]))
+        self.assertFalse(any(n["title"] == "G2" for n in q1["nodes"]))
+        self.assertTrue(any(n["title"] == "G2" for n in q2["nodes"]))
+        self.assertTrue(all(n.get("project") == "skv" for n in q1["nodes"]))
+        m = PM.merge_nodes(c, "skv", a["id"], "person:other")
+        self.assertFalse(m.get("ok"))
+        other = PM.add_node(c, "skv", "person", "boss", "Boss")
+        m2 = PM.merge_nodes(c, "skv", a["id"], other["id"])
+        self.assertTrue(m2.get("ok"), m2)
+        self.assertEqual(PM._load(c, "inbox", b["id"])["status"], "active")
+
+
 class QueryHops(unittest.TestCase):
     def test_query_id_ru_depth_archive(self):
         c = _conn()
         p = PM.add_node(c, "skv", "person", "den", "Денис", aliases=["ёлка-алиас"])
         a = PM.add_node(c, "skv", "area", "core", "Core")
         g = PM.add_node(c, "skv", "goal", "ship", "Ship")
-        PM.add_edge(c, p["id"], "owns", a["id"])
-        PM.add_edge(c, a["id"], "part_of", g["id"])
+        PM.add_edge(c, "skv", p["id"], "owns", a["id"])
+        PM.add_edge(c, "skv", a["id"], "part_of", g["id"])
         by_id = PM.query(c, "skv", q=p["id"], depth=1)
         ids = {n["id"] for n in by_id["nodes"]}
         self.assertIn(p["id"], ids)
@@ -131,7 +165,7 @@ class QueryHops(unittest.TestCase):
         d2 = PM.query(c, "skv", q=p["id"], depth=2)
         ids2 = {n["id"] for n in d2["nodes"]}
         self.assertIn(g["id"], ids2)
-        PM.archive_node(c, g["id"])
+        PM.archive_node(c, "skv", g["id"])
         hid = PM.query(c, "skv", q="Ship", include_archived=False)
         self.assertEqual(hid["n"], 0)
         shown = PM.query(c, "skv", q="Ship", include_archived=True)

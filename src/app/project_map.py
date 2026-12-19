@@ -15,7 +15,7 @@ LABEL_MAX = 30
 
 _CMD = re.compile(r"^map\s+", re.I)
 _NODE = re.compile(
-    r'^map\s+\+node\s+(\w+)\s*:\s*([A-Za-z0-9_-]{1,40})\s+"([^"]{1,120})"(?:\s*\|\s*(.*))?$',
+    r'^map\s+\+node\s+(\w+)\s*:\s*([A-Za-z0-9_-]{1,40})\s+"([^"]{1,120})"\s*(?:\[([^\]]*)\])?\s*(?:\|\s*(.*))?$',
     re.I | re.S,
 )
 _EDGE = re.compile(
@@ -25,7 +25,6 @@ _EDGE = re.compile(
 _EDIT = re.compile(r"^map\s+~node\s+(\S+)\s*\|\s*(.*)$", re.I | re.S)
 _MERGE = re.compile(r"^map\s+merge\s+(\S+)\s*->\s*(\S+)\s*$", re.I)
 _ARCH = re.compile(r"^map\s+archive\s+(\S+)\s*$", re.I)
-_ALIAS_BR = re.compile(r"\[([^\]]+)\]")
 _SLUG = re.compile(r"[^a-z0-9_-]+")
 
 
@@ -55,18 +54,59 @@ def _node_id(kind, slug):
     return "%s:%s" % (kind, slug)
 
 
+def _pk_cols(conn, table):
+    return [r[1] for r in conn.execute("PRAGMA table_info(%s)" % table).fetchall() if r[5]]
+
+
+def _has_col(conn, table, col):
+    return col in {r[1] for r in conn.execute("PRAGMA table_info(%s)" % table).fetchall()}
+
+
 def ensure(conn):
     conn.execute(
         "CREATE TABLE IF NOT EXISTS map_nodes ("
-        "id TEXT PRIMARY KEY, project TEXT, kind TEXT, title TEXT, aliases_json TEXT, "
+        "id TEXT NOT NULL, project TEXT NOT NULL, kind TEXT, title TEXT, aliases_json TEXT, "
         "summary TEXT, status TEXT, merged_into TEXT, refs_json TEXT, heat REAL DEFAULT 0, "
-        "created_at TEXT, updated_at TEXT, last_touched_at TEXT)"
+        "created_at TEXT, updated_at TEXT, last_touched_at TEXT, PRIMARY KEY (project, id))"
     )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS map_edges ("
-        "src_id TEXT, dst_id TEXT, rel TEXT, label TEXT, weight REAL DEFAULT 1, updated_at TEXT, "
-        "PRIMARY KEY (src_id, dst_id, rel))"
+        "project TEXT NOT NULL, src_id TEXT, dst_id TEXT, rel TEXT, label TEXT, "
+        "weight REAL DEFAULT 1, updated_at TEXT, PRIMARY KEY (project, src_id, dst_id, rel))"
     )
+    n_pk = _pk_cols(conn, "map_nodes")
+    if n_pk and n_pk != ["project", "id"] and n_pk != ["id", "project"]:
+        conn.execute(
+            "CREATE TABLE map_nodes_t89 ("
+            "id TEXT NOT NULL, project TEXT NOT NULL, kind TEXT, title TEXT, aliases_json TEXT, "
+            "summary TEXT, status TEXT, merged_into TEXT, refs_json TEXT, heat REAL DEFAULT 0, "
+            "created_at TEXT, updated_at TEXT, last_touched_at TEXT, PRIMARY KEY (project, id))"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO map_nodes_t89 SELECT id, project, kind, title, aliases_json, summary, "
+            "status, merged_into, refs_json, heat, created_at, updated_at, last_touched_at FROM map_nodes"
+        )
+        conn.execute("DROP TABLE map_nodes")
+        conn.execute("ALTER TABLE map_nodes_t89 RENAME TO map_nodes")
+    e_pk = _pk_cols(conn, "map_edges")
+    if (not _has_col(conn, "map_edges", "project")) or (e_pk and "project" not in e_pk):
+        conn.execute(
+            "CREATE TABLE map_edges_t89 ("
+            "project TEXT NOT NULL, src_id TEXT, dst_id TEXT, rel TEXT, label TEXT, "
+            "weight REAL DEFAULT 1, updated_at TEXT, PRIMARY KEY (project, src_id, dst_id, rel))"
+        )
+        if _has_col(conn, "map_edges", "project"):
+            conn.execute(
+                "INSERT OR IGNORE INTO map_edges_t89 SELECT project, src_id, dst_id, rel, label, weight, updated_at FROM map_edges"
+            )
+        else:
+            conn.execute(
+                "INSERT OR IGNORE INTO map_edges_t89 "
+                "SELECT coalesce((SELECT n.project FROM map_nodes n WHERE n.id=e.src_id LIMIT 1),'inbox'), "
+                "e.src_id, e.dst_id, e.rel, e.label, e.weight, e.updated_at FROM map_edges e"
+            )
+        conn.execute("DROP TABLE map_edges")
+        conn.execute("ALTER TABLE map_edges_t89 RENAME TO map_edges")
     conn.execute("CREATE INDEX IF NOT EXISTS map_nodes_proj ON map_nodes(project, status)")
 
 
@@ -74,17 +114,12 @@ def parse_command(raw):
     s = (raw or "").strip()
     if not _CMD.match(s) or s.lower().startswith("map:") or s.lower() == "map_ok":
         return None
-    aliases = []
-    br = _ALIAS_BR.search(s)
-    if br:
-        aliases = [a.strip() for a in br.group(1).split(",") if a.strip()]
-        s_wo = (s[: br.start()] + s[br.end() :]).strip()
-    else:
-        s_wo = s
-    m = _NODE.match(s_wo) or _NODE.match(s)
+    m = _NODE.match(s)
     if m:
-        kind, slug, title, rest = m.group(1).lower(), m.group(2), m.group(3), m.group(4) or ""
-        summary = _ALIAS_BR.sub("", rest).strip().strip("|").strip()
+        kind, slug, title = m.group(1).lower(), m.group(2), m.group(3)
+        raw_al = m.group(4) or ""
+        aliases = [a.strip() for a in raw_al.split(",") if a.strip()] if raw_al else []
+        summary = (m.group(5) or "").strip()
         return {
             "op": "pmap",
             "cmd": "+node",
@@ -94,7 +129,7 @@ def parse_command(raw):
             "summary": summary,
             "aliases": aliases,
         }
-    m = _EDGE.match(s_wo) or _EDGE.match(s)
+    m = _EDGE.match(s)
     if m:
         return {
             "op": "pmap",
@@ -116,11 +151,11 @@ def parse_command(raw):
     return {"op": "pmap", "cmd": "error", "error": "unknown map command; use +node +edge ~node merge archive"}
 
 
-def _load(conn, nid):
+def _load(conn, project, nid):
     row = conn.execute(
         "SELECT id, project, kind, title, aliases_json, summary, status, merged_into, refs_json, heat, "
-        "created_at, updated_at, last_touched_at FROM map_nodes WHERE id=?",
-        (nid,),
+        "created_at, updated_at, last_touched_at FROM map_nodes WHERE project=? AND id=?",
+        (project or "inbox", nid),
     ).fetchone()
     if not row:
         return None
@@ -183,8 +218,9 @@ def add_node(conn, project, kind, slug, title, summary="", aliases=None):
     err = _guard_text(title, summary, " ".join(aliases or []))
     if err:
         return {"ok": False, "error": err}
+    project = project or "inbox"
     nid = _node_id(kind, slug)
-    if _load(conn, nid):
+    if _load(conn, project, nid):
         return {"ok": False, "error": "duplicate node id %s" % nid, "id": nid}
     hit = _dup_id(conn, project, title, aliases or [])
     if hit:
@@ -204,8 +240,9 @@ def add_node(conn, project, kind, slug, title, summary="", aliases=None):
     return {"ok": True, "op": "+node", "id": nid, "kind": kind}
 
 
-def add_edge(conn, src, rel, dst, label=""):
+def add_edge(conn, project, src, rel, dst, label=""):
     ensure(conn)
+    project = project or "inbox"
     rel = (rel or "").lower()
     if rel not in RELS:
         return {"ok": False, "error": "rel must be one of %s" % ",".join(RELS)}
@@ -216,56 +253,58 @@ def add_edge(conn, src, rel, dst, label=""):
     err = _guard_text(label)
     if err:
         return {"ok": False, "error": err}
-    if not _load(conn, src) or not _load(conn, dst):
+    if not _load(conn, project, src) or not _load(conn, project, dst):
         return {"ok": False, "error": "unknown node %s or %s" % (src, dst)}
     ts = _now()
     conn.execute(
-        "INSERT INTO map_edges (src_id, dst_id, rel, label, weight, updated_at) VALUES (?,?,?,?,1,?) "
-        "ON CONFLICT(src_id, dst_id, rel) DO UPDATE SET label=excluded.label, weight=weight+1, updated_at=excluded.updated_at",
-        (src, dst, rel, label or "", ts),
+        "INSERT INTO map_edges (project, src_id, dst_id, rel, label, weight, updated_at) VALUES (?,?,?,?,?,1,?) "
+        "ON CONFLICT(project, src_id, dst_id, rel) DO UPDATE SET label=excluded.label, weight=weight+1, updated_at=excluded.updated_at",
+        (project, src, dst, rel, label or "", ts),
     )
-    _touch(conn, src)
-    _touch(conn, dst)
+    _touch(conn, project, src)
+    _touch(conn, project, dst)
     conn.commit()
     return {"ok": True, "op": "+edge", "src": src, "rel": rel, "dst": dst}
 
 
-def edit_node(conn, nid, summary):
+def edit_node(conn, project, nid, summary):
     ensure(conn)
+    project = project or "inbox"
     err = _guard_text(summary)
     if err:
         return {"ok": False, "error": err}
-    row = _load(conn, nid)
+    row = _load(conn, project, nid)
     if not row or row["status"] == "merged":
         return {"ok": False, "error": "unknown node %s" % nid}
     ts = _now()
     conn.execute(
-        "UPDATE map_nodes SET summary=?, updated_at=?, last_touched_at=?, heat=coalesce(heat,0)+0.5 WHERE id=?",
-        (summary or "", ts, ts, nid),
+        "UPDATE map_nodes SET summary=?, updated_at=?, last_touched_at=?, heat=coalesce(heat,0)+0.5 WHERE project=? AND id=?",
+        (summary or "", ts, ts, project, nid),
     )
     conn.commit()
     return {"ok": True, "op": "~node", "id": nid}
 
 
-def archive_node(conn, nid):
+def archive_node(conn, project, nid):
     ensure(conn)
-    row = _load(conn, nid)
+    project = project or "inbox"
+    row = _load(conn, project, nid)
     if not row:
         return {"ok": False, "error": "unknown node %s" % nid}
     ts = _now()
     conn.execute(
-        "UPDATE map_nodes SET status='archived', updated_at=? WHERE id=? AND status='active'",
-        (ts, nid),
+        "UPDATE map_nodes SET status='archived', updated_at=? WHERE project=? AND id=? AND status='active'",
+        (ts, project, nid),
     )
     conn.commit()
     return {"ok": True, "op": "archive", "id": nid}
 
 
-def _touch(conn, nid):
+def _touch(conn, project, nid):
     ts = _now()
     conn.execute(
-        "UPDATE map_nodes SET last_touched_at=?, heat=coalesce(heat,0)+0.2, updated_at=? WHERE id=?",
-        (ts, ts, nid),
+        "UPDATE map_nodes SET last_touched_at=?, heat=coalesce(heat,0)+0.2, updated_at=? WHERE project=? AND id=?",
+        (ts, ts, project or "inbox", nid),
     )
 
 
@@ -286,9 +325,10 @@ def _merge_json_list(a, b):
     return out
 
 
-def merge_nodes(conn, src_id, dst_id):
+def merge_nodes(conn, project, src_id, dst_id):
     ensure(conn)
-    src, dst = _load(conn, src_id), _load(conn, dst_id)
+    project = project or "inbox"
+    src, dst = _load(conn, project, src_id), _load(conn, project, dst_id)
     if not src or not dst:
         return {"ok": False, "error": "unknown node for merge"}
     if src_id == dst_id:
@@ -299,42 +339,48 @@ def merge_nodes(conn, src_id, dst_id):
     refs = _merge_json_list(src.get("refs"), dst.get("refs"))
     ts = _now()
     edges = conn.execute(
-        "SELECT src_id, dst_id, rel, label, weight FROM map_edges WHERE src_id=? OR dst_id=?",
-        (src_id, src_id),
+        "SELECT src_id, dst_id, rel, label, weight FROM map_edges WHERE project=? AND (src_id=? OR dst_id=?)",
+        (project, src_id, src_id),
     ).fetchall()
     for e_src, e_dst, rel, label, weight in edges:
         nsrc = dst_id if e_src == src_id else e_src
         ndst = dst_id if e_dst == src_id else e_dst
         if nsrc == ndst:
-            conn.execute("DELETE FROM map_edges WHERE src_id=? AND dst_id=? AND rel=?", (e_src, e_dst, rel))
+            conn.execute(
+                "DELETE FROM map_edges WHERE project=? AND src_id=? AND dst_id=? AND rel=?",
+                (project, e_src, e_dst, rel),
+            )
             continue
         exist = conn.execute(
-            "SELECT weight, label FROM map_edges WHERE src_id=? AND dst_id=? AND rel=?",
-            (nsrc, ndst, rel),
+            "SELECT weight, label FROM map_edges WHERE project=? AND src_id=? AND dst_id=? AND rel=?",
+            (project, nsrc, ndst, rel),
         ).fetchone()
         if exist:
             conn.execute(
-                "UPDATE map_edges SET weight=?, label=?, updated_at=? WHERE src_id=? AND dst_id=? AND rel=?",
-                (float(exist[0] or 0) + float(weight or 1), exist[1] or label or "", ts, nsrc, ndst, rel),
+                "UPDATE map_edges SET weight=?, label=?, updated_at=? WHERE project=? AND src_id=? AND dst_id=? AND rel=?",
+                (float(exist[0] or 0) + float(weight or 1), exist[1] or label or "", ts, project, nsrc, ndst, rel),
             )
-            conn.execute("DELETE FROM map_edges WHERE src_id=? AND dst_id=? AND rel=?", (e_src, e_dst, rel))
+            conn.execute(
+                "DELETE FROM map_edges WHERE project=? AND src_id=? AND dst_id=? AND rel=?",
+                (project, e_src, e_dst, rel),
+            )
         else:
             conn.execute(
-                "UPDATE map_edges SET src_id=?, dst_id=?, updated_at=? WHERE src_id=? AND dst_id=? AND rel=?",
-                (nsrc, ndst, ts, e_src, e_dst, rel),
+                "UPDATE map_edges SET src_id=?, dst_id=?, updated_at=? WHERE project=? AND src_id=? AND dst_id=? AND rel=?",
+                (nsrc, ndst, ts, project, e_src, e_dst, rel),
             )
     conn.execute(
         "UPDATE map_nodes SET aliases_json=?, refs_json=?, updated_at=?, last_touched_at=?, "
-        "heat=coalesce(heat,0)+? WHERE id=?",
+        "heat=coalesce(heat,0)+? WHERE project=? AND id=?",
         (
             json.dumps(aliases, ensure_ascii=False),
             json.dumps(refs, ensure_ascii=False),
-            ts, ts, float(src.get("heat") or 0), dst_id,
+            ts, ts, float(src.get("heat") or 0), project, dst_id,
         ),
     )
     conn.execute(
-        "UPDATE map_nodes SET status='merged', merged_into=?, updated_at=? WHERE id=?",
-        (dst_id, ts, src_id),
+        "UPDATE map_nodes SET status='merged', merged_into=?, updated_at=? WHERE project=? AND id=?",
+        (dst_id, ts, project, src_id),
     )
     conn.commit()
     return {"ok": True, "op": "merge", "src": src_id, "dst": dst_id, "aliases": aliases, "refs": refs}
@@ -342,17 +388,18 @@ def merge_nodes(conn, src_id, dst_id):
 
 def apply(conn, parsed, project):
     cmd = (parsed or {}).get("cmd")
+    project = project or "inbox"
     if cmd == "+node":
         return add_node(conn, project, parsed.get("kind"), parsed.get("slug"), parsed.get("title"),
                         parsed.get("summary") or "", parsed.get("aliases") or [])
     if cmd == "+edge":
-        return add_edge(conn, parsed.get("src"), parsed.get("rel"), parsed.get("dst"), parsed.get("label") or "")
+        return add_edge(conn, project, parsed.get("src"), parsed.get("rel"), parsed.get("dst"), parsed.get("label") or "")
     if cmd == "~node":
-        return edit_node(conn, parsed.get("id"), parsed.get("summary") or "")
+        return edit_node(conn, project, parsed.get("id"), parsed.get("summary") or "")
     if cmd == "merge":
-        return merge_nodes(conn, parsed.get("src"), parsed.get("dst"))
+        return merge_nodes(conn, project, parsed.get("src"), parsed.get("dst"))
     if cmd == "archive":
-        return archive_node(conn, parsed.get("id"))
+        return archive_node(conn, project, parsed.get("id"))
     return {"ok": False, "error": (parsed or {}).get("error") or "unknown map command"}
 
 
@@ -409,8 +456,8 @@ def skeleton(conn, project, include_archived=False):
     ids = [r[0] for r in nodes]
     ph = ",".join("?" * len(ids))
     edges = conn.execute(
-        "SELECT src_id, rel, dst_id FROM map_edges WHERE src_id IN (%s) OR dst_id IN (%s) LIMIT 40" % (ph, ph),
-        ids + ids,
+        "SELECT src_id, rel, dst_id FROM map_edges WHERE project=? AND (src_id IN (%s) OR dst_id IN (%s)) LIMIT 40" % (ph, ph),
+        [project] + ids + ids,
     ).fetchall()
     ntxt = "; ".join("%s %s %s" % (r[1], r[0], r[2]) for r in nodes)
     etxt = "; ".join("%s-%s-%s" % (a, b, c) for a, b, c in edges[:20])
@@ -456,7 +503,7 @@ def _match_q(conn, project, q, include_archived=False):
     return hits
 
 
-def _neighbors(conn, nids, hops):
+def _neighbors(conn, project, nids, hops):
     seen = set(nids)
     frontier = set(nids)
     links = []
@@ -464,8 +511,8 @@ def _neighbors(conn, nids, hops):
         nxt = set()
         for nid in frontier:
             rows = conn.execute(
-                "SELECT src_id, dst_id, rel, label FROM map_edges WHERE src_id=? OR dst_id=?",
-                (nid, nid),
+                "SELECT src_id, dst_id, rel, label FROM map_edges WHERE project=? AND (src_id=? OR dst_id=?)",
+                (project or "inbox", nid, nid),
             ).fetchall()
             for src, dst, rel, label in rows:
                 links.append({"src": src, "dst": dst, "rel": rel, "label": label or ""})
@@ -498,16 +545,16 @@ def query(conn, project, q="", depth=1, include_archived=False):
                 refs = json.loads(r[7] or "[]")
             except Exception:
                 refs = []
-            out.append({"id": r[0], "kind": r[1], "title": r[2], "summary": r[3], "status": r[4], "heat": r[5], "aliases": al, "refs": refs})
+            out.append({"id": r[0], "kind": r[1], "title": r[2], "summary": r[3], "status": r[4], "heat": r[5], "aliases": al, "refs": refs, "project": project})
         return {"ok": True, "project": project, "nodes": out, "n": len(out)}
     hits = _match_q(conn, project, q, include_archived=include_archived)
     if not hits:
         return {"ok": True, "project": project, "nodes": [], "n": 0, "q": q}
-    seen, links = _neighbors(conn, hits, depth or 1)
+    seen, links = _neighbors(conn, project, hits, depth or 1)
     if not include_archived:
         keep = set()
         for nid in seen:
-            row = _load(conn, nid)
+            row = _load(conn, project, nid)
             if row and row["status"] == "active":
                 keep.add(nid)
             elif row and nid in hits:
@@ -516,7 +563,7 @@ def query(conn, project, q="", depth=1, include_archived=False):
         links = [e for e in links if e["src"] in seen and e["dst"] in seen]
     nodes = []
     for nid in seen:
-        row = _load(conn, nid)
+        row = _load(conn, project, nid)
         if not row:
             continue
         if not include_archived and row["status"] == "archived" and nid not in hits:
@@ -524,7 +571,7 @@ def query(conn, project, q="", depth=1, include_archived=False):
         nodes.append({
             "id": row["id"], "kind": row["kind"], "title": row["title"], "summary": row["summary"],
             "status": row["status"], "aliases": row["aliases"], "refs": row["refs"], "heat": row["heat"],
-            "hit": nid in hits,
+            "hit": nid in hits, "project": project,
         })
     return {"ok": True, "project": project, "q": q, "nodes": nodes, "edges": links, "n": len(nodes)}
 

@@ -3203,7 +3203,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     """Skill+hook (never compressed in chat). Call turn before every user-visible reply.
     compressed=true after step_zero or a context compress (server also auto-fires step_one after a long gap).
     Loop: check facts (search more if thin), close duty_now, put hits in used_ids, end with the seal.
-    note='-' usually; remind 10t: do | why | close ; remind tomorrow: do; remind done <id>. recap=[{ref,user,answer}]."""
+    note: remind <when> <text> / remind done <id>. recap=[{ref,user,answer}]."""
     _dn_tok = None
     try:
         from app import duty_now as _dn

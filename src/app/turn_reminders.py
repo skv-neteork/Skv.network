@@ -32,8 +32,11 @@ def _conn(uid):
     c.execute(
         "CREATE TABLE IF NOT EXISTS turn_reminders ("
         "id TEXT PRIMARY KEY, session TEXT, due_turn INTEGER, due_at REAL, "
-        "do TEXT, why TEXT, close TEXT, status TEXT, created_at TEXT)"
+        "do TEXT, why TEXT, close TEXT, status TEXT, created_at TEXT, shown_count INTEGER DEFAULT 0)"
     )
+    cols = {r[1] for r in c.execute("PRAGMA table_info(turn_reminders)")}
+    if "shown_count" not in cols:
+        c.execute("ALTER TABLE turn_reminders ADD COLUMN shown_count INTEGER DEFAULT 0")
     return c
 
 
@@ -146,27 +149,37 @@ def done(uid, rid):
     return n > 0
 
 
+def _focus_line(rid, text, n):
+    return 'FOCUS: [missed %dx] %s — close with note="remind done %s"' % (int(n), text or "", rid)
+
+
 def due(uid, session, turn_n=0, now=None):
     now_ts = _now(now)
     c = _conn(uid)
     try:
         rows = c.execute(
-            "SELECT id, do, why, close FROM turn_reminders WHERE session=? AND status='open' AND ("
+            "SELECT id, do, why, close, coalesce(shown_count,0) FROM turn_reminders WHERE session=? AND status='open' AND ("
             "(due_turn IS NOT NULL AND due_turn<=?) OR (due_at IS NOT NULL AND due_at<=?))",
             (session or "s", int(turn_n), now_ts),
         ).fetchall()
+        out = []
+        for rid, do, why, close, shown in rows:
+            n = int(shown or 0) + 1
+            c.execute("UPDATE turn_reminders SET shown_count=? WHERE id=?", (n, rid))
+            item = {
+                "id": rid,
+                "do": do or "",
+                "why": why or "",
+                "close": close or "",
+                "how_to_close": "note='remind done %s'" % rid,
+            }
+            if n >= 3:
+                item["focus"] = _focus_line(rid, do or "", n)
+            out.append(item)
+        if rows:
+            c.commit()
     finally:
         c.close()
-    out = []
-    for rid, do, why, close in rows:
-        item = {
-            "id": rid,
-            "do": do or "",
-            "why": why or "",
-            "close": close or "",
-            "how_to_close": "note='remind done %s'" % rid,
-        }
-        out.append(item)
     return out
 
 
@@ -186,6 +199,14 @@ def apply(resp, uid, session, note="-", reminder_status="", turn_n=0, now=None):
     fired = due(uid, session, turn_n=turn_n, now=now)
     if fired:
         resp["reminders"] = fired
-    elif "reminders" in resp:
-        resp.pop("reminders", None)
+        focus = [x["focus"] for x in fired if x.get("focus")]
+        if focus:
+            resp["focus"] = focus
+        elif "focus" in resp:
+            resp.pop("focus", None)
+    else:
+        if "reminders" in resp:
+            resp.pop("reminders", None)
+        if "focus" in resp:
+            resp.pop("focus", None)
     return resp

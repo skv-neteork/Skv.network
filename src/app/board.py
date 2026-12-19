@@ -258,6 +258,15 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
         else:
             if not row:
                 raise KeyError(item_id or "item_id required")
+            if action == "reopen" and not override and (row[0] or "") == "task" and _status(row[3] or "") in _CLOSED:
+                tproj = _project_of(c, item_id) or "inbox"
+                n_open = _count_open_tasks(c, tproj)
+                if n_open >= BOARD_OPEN_TASK_CAP:
+                    oldest = _oldest_open_task_ids(c, tproj, 5)
+                    raise ValueError(
+                        "one in, one out: folder %s already has %d open tasks (cap %d); close or archive one before reopening %s. oldest: %s"
+                        % (tproj, n_open, BOARD_OPEN_TASK_CAP, item_id, ", ".join(oldest))
+                    )
             if actor_id and action == "start":
                 from app.room.claims import assert_doing
                 assert_doing(c, item_id, actor_id)
@@ -791,19 +800,20 @@ def pin_project(uid, session_id, project, pin=True):
     if pin and slug and not _folder_exists(uid, slug):
         raise ValueError("no folder %s" % slug)
     st = _sess_load(uid, session_id)
+    target = slug or st.get("active_project") or "inbox"
     if pin:
         _sess_save(
-            uid, session_id, slug or st.get("active_project") or "inbox",
+            uid, session_id, target,
             st.get("board_h") or "", st.get("turn_n") or 0, st.get("seen") or 0,
             layer_shown=st.get("layer_shown") or 0, pinned=1,
         )
-        return {"action": "pin", "project": slug or st.get("active_project") or "inbox", "pinned": True}
+        return {"action": "pin", "project": target, "pinned": True}
     _sess_save(
-        uid, session_id, st.get("active_project") or slug or "inbox",
+        uid, session_id, target,
         st.get("board_h") or "", st.get("turn_n") or 0, st.get("seen") or 0,
         layer_shown=st.get("layer_shown") or 0, pinned=0,
     )
-    return {"action": "unpin", "project": st.get("active_project") or slug or "inbox", "pinned": False}
+    return {"action": "unpin", "project": target, "pinned": False}
 
 
 def _dup_note(c, project, text):
@@ -822,6 +832,9 @@ def parse_note(raw):
     matched = re.match(r"^@([a-z0-9_-]{1,24})\s*(?::\s*(.*))?$", s, re.I)
     if matched:
         return {"op": "switch", "project": matched.group(1).lower(), "text": (matched.group(2) or "").strip()}
+    sw = re.match(r"^switch(?:\s+([a-z0-9_-]{0,24}))?\s*(?::\s*(.*))?$", s, re.I)
+    if sw:
+        return {"op": "switch", "project": (sw.group(1) or "").lower(), "text": (sw.group(2) or "").strip()}
     if low == "map_ok":
         return {"op": "map_ok"}
     if low.startswith("map:"):
@@ -1031,7 +1044,9 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
     mutating = parsed["op"] != "noop"
     if mutating and has_agents and (implicit or not (actor_id or "").strip()):
         return _block("IDENTIFY_REQUIRED", code="IDENTIFY_REQUIRED")
-    if parsed["op"] in ("switch", "pin") and parsed.get("project") and not _folder_exists(uid, parsed.get("project") or ""):
+    if parsed["op"] == "switch" and not _folder_exists(uid, parsed.get("project") or ""):
+        return _block("no folder %s; create it with board_act action=add kind=folder" % (parsed.get("project") or ""))
+    if parsed["op"] == "pin" and parsed.get("project") and not _folder_exists(uid, parsed.get("project") or ""):
         return _block("no folder %s; create it with board_act action=add kind=folder" % (parsed.get("project") or ""))
     if parsed["op"] in ("done", "cancel", "update", "merge"):
         if not _exists(uid, parsed["id"]):
@@ -1075,6 +1090,8 @@ def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", 
     project = detect_project(uid, user_message, search_as, note, session_project(uid, session_id), pinned=bool(st.get("pinned")))
     if parsed["op"] == "switch":
         project = parsed["project"] if _folder_exists(uid, parsed["project"]) else project
+        if st.get("pinned") and project:
+            pin_project(uid, session_id, project, pin=True)
         if len(parsed.get("text") or "") >= 12:
             parsed = {"op": "add", "text": parsed["text"]}
         else:

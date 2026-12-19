@@ -152,6 +152,25 @@ class TestT93Block5(unittest.TestCase):
         self.assertIn("extra dated paragraph here", body)
         self.assertRegex(body, r"\[\d{4}-\d{2}-\d{2}\]")
 
+    def test_reopen_respects_open_task_cap_and_switch_updates_pin(self):
+        uid = "b5reopen"
+        board.act(uid, "", "add", "folder", kind="folder", title="cap", project="cap")
+        board.act(uid, "", "add", "folder2", kind="folder", title="other", project="other")
+        for i in range(15):
+            board.act(uid, "R%02d" % i, "add", "task %d" % i, "task", "Task %d" % i, project="cap")
+        board.act(uid, "R99", "add", "extra", "task", "Extra", project="cap", override=True)
+        board.act(uid, "R99", "done", result="closed extra")
+        with self.assertRaises(ValueError) as ctx:
+            board.act(uid, "R99", "reopen")
+        self.assertIn("one in, one out", str(ctx.exception))
+
+        self.turn(uid, "pin cap", session="sp", note="pin cap")
+        sw = self.turn(uid, "switch other", session="sp", note="switch other")
+        self.assertEqual(sw["active_project"], "other")
+        self.assertTrue(sw.get("pinned"))
+        nxt = self.turn(uid, "plain message without mentions", session="sp", search_as="general", note="-")
+        self.assertEqual(nxt["active_project"], "other")
+
 
 if __name__ == "__main__":
     unittest.main()

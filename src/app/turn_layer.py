@@ -19,7 +19,7 @@ PROTECTED = (
     "error", "ok", "status", "verdict", "mode", "turn_mode",
     "used_ids", "used_fact_ids", "event_id", "next_step",
     "ctx", "memory", "profile_errors", "board_error",
-    "board_version", "active_project", "project_folder", "project_profile", "agents_alert",
+    "board_version", "active_project", "project_folder", "project_profile", "pinned", "agents_alert",
     "layer_tokens", "layer_mode", "step_one",
 )
 

@@ -64,6 +64,14 @@ def no_local_embedder():
     return os.environ.get("SKV_NO_LOCAL_EMBEDDER", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _tag_dim(tag=None):
+    tag = tag or active_tag()
+    info = MODELS.get(tag) if tag in MODELS else None
+    if isinstance(info, dict) and info.get("dim"):
+        return int(info["dim"])
+    return 384
+
+
 def get_model(tag, threads=None):
     if no_local_embedder():
         raise LocalEmbedderDisabled("SKV_NO_LOCAL_EMBEDDER=1: use skv_api HTTP /api/v7/embed")
@@ -78,34 +86,94 @@ def get_model(tag, threads=None):
         return _models[tag]
 
 
+def _resolve_api_embed_target():
+    """Return (embed_url, api_key) from env and multi-tenant mcp_skv._active_key."""
+    import sys
+
+    raw_base = (
+        os.environ.get("SKV_API_BASE")
+        or os.environ.get("SKV_API_URL")
+        or os.environ.get("SKV_URL")
+        or "http://127.0.0.1:8000/api/v7"
+    ).strip().rstrip("/")
+    if not raw_base.endswith("/api/v7"):
+        raw_base = raw_base + "/api/v7"
+
+    key = (os.environ.get("SKV_API_KEY") or os.environ.get("SKV_KEY") or "").strip()
+    mcp_mod = sys.modules.get("mcp_skv")
+    if mcp_mod is not None:
+        fn = getattr(mcp_mod, "_active_key", None)
+        if callable(fn):
+            try:
+                k = (fn() or "").strip()
+                if k:
+                    key = k
+            except Exception:
+                pass
+        if not key:
+            k = getattr(mcp_mod, "ENV_KEY", "") or ""
+            if isinstance(k, str) and k.strip():
+                key = k.strip()
+    return raw_base + "/embed", key
+
+
 def _embed_via_api(texts, tag=None, batch_size=16):
     import json
     import urllib.error
     import urllib.request
 
     tag = tag or active_tag()
-    base = (os.environ.get("SKV_API_BASE") or "http://127.0.0.1:8000/api/v7").rstrip("/")
-    key = (os.environ.get("SKV_API_KEY") or "").strip()
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    items = [str(t or "")[:1000] for t in (texts or [])]
+    if not items:
+        return np.zeros((0, _tag_dim(tag)), dtype=np.float32)
+
+    try:
+        bs = max(1, min(64, int(batch_size or 16)))
+    except (TypeError, ValueError):
+        bs = 16
+    try:
+        timeout = float(os.environ.get("SKV_EMBED_HTTP_TIMEOUT") or 5.0)
+    except (TypeError, ValueError):
+        timeout = 5.0
+
+    url, key = _resolve_api_embed_target()
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-SKV-Internal-Embed": "1",
+    }
     if key:
         headers["Authorization"] = "Bearer " + key
-    payload = json.dumps({"texts": list(texts or []), "tag": tag, "batch_size": batch_size}).encode("utf-8")
-    req = urllib.request.Request(base + "/embed", data=payload, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
-        raise LocalEmbedderDisabled("skv_api embed unreachable: %s" % type(exc).__name__) from exc
-    vecs = np.array(data.get("vectors") or [], dtype=np.float32)
-    if vecs.ndim != 2:
-        raise LocalEmbedderDisabled("skv_api embed bad vectors")
-    return vecs
+
+    chunks = []
+    for start in range(0, len(items), 64):
+        part = items[start:start + 64]
+        payload = json.dumps({"texts": part, "tag": tag, "batch_size": bs}).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+            raise LocalEmbedderDisabled("skv_api embed unreachable: %s" % type(exc).__name__) from exc
+        arr = np.array((data or {}).get("vectors") or [], dtype=np.float32)
+        if arr.ndim != 2 or arr.shape[0] != len(part):
+            raise LocalEmbedderDisabled("skv_api embed bad vectors shape")
+        norms = np.linalg.norm(arr, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        chunks.append(arr / norms)
+
+    return chunks[0] if len(chunks) == 1 else np.vstack(chunks)
 
 
 def embed_local(texts, tag=None, threads=None, batch_size=16):
     tag = tag or active_tag()
+    items = [(t or "")[:1000] for t in (texts or [])]
+    if not items:
+        return np.zeros((0, _tag_dim(tag)), dtype=np.float32)
     model = get_model(tag, threads)
-    vecs = np.array(list(model.embed([(t or "")[:1000] for t in texts], batch_size=batch_size)), dtype=np.float32)
+    vecs = np.array(list(model.embed(items, batch_size=batch_size)), dtype=np.float32)
+    if vecs.ndim != 2:
+        raise RuntimeError("unexpected embedding shape")
     norms = np.linalg.norm(vecs, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     return vecs / norms

@@ -21,7 +21,14 @@ async def trigger_vectorization(request: Request):
 @router.post("/embed")
 async def embed_texts(request: Request):
     """In-process FastEmbed on skv_api only. MCP uses this so it never loads model weights."""
-    if not _request_user(request):
+    client_host = (request.client.host if request.client else "") or ""
+    is_direct_loopback = (
+        client_host in ("127.0.0.1", "::1", "localhost")
+        and not request.headers.get("x-forwarded-for")
+        and not request.headers.get("x-real-ip")
+        and request.headers.get("x-skv-internal-embed") == "1"
+    )
+    if not is_direct_loopback and not _request_user(request):
         raise HTTPException(status_code=401, detail="auth required")
     try:
         body = await request.json()
@@ -29,19 +36,32 @@ async def embed_texts(request: Request):
         body = {}
     if not isinstance(body, dict):
         body = {}
-    texts = body.get("texts") or []
-    if not isinstance(texts, list):
+    raw_texts = body.get("texts")
+    if raw_texts is None:
+        raw_texts = []
+    if not isinstance(raw_texts, list):
         raise HTTPException(status_code=422, detail="texts must be a list")
-    texts = [str(t or "")[:1000] for t in texts[:64]]
-    tag = body.get("tag")
-    batch_size = int(body.get("batch_size") or 16)
+    if len(raw_texts) > 64:
+        raise HTTPException(status_code=422, detail="at most 64 texts per chunk")
     from app import semantic as _sem
 
+    active = _sem.active_tag()
+    req_tag = str(body.get("tag") or "").strip()
+    if req_tag and req_tag != active:
+        raise HTTPException(status_code=422, detail="unsupported model tag; active tag is %s" % active)
+    try:
+        batch_size = max(1, min(64, int(body.get("batch_size") or 16)))
+    except (TypeError, ValueError):
+        batch_size = 16
+    if not raw_texts:
+        return {"status": "ok", "tag": active, "vectors": []}
+    texts = [str(t or "")[:1000] for t in raw_texts]
+
     def _run():
-        return _sem.embed_local(texts, tag=tag, batch_size=batch_size)
+        return _sem.embed_local(texts, tag=active, batch_size=batch_size)
 
     vecs = await asyncio.to_thread(_run)
-    return {"status": "ok", "tag": tag or _sem.active_tag(), "vectors": vecs.tolist()}
+    return {"status": "ok", "tag": active, "vectors": vecs.tolist()}
 
 @router.post("/cache/clear")
 async def clear_search_cache(buffer: ChronoBufferV77Ultimate = Depends(get_memory_buffer)):

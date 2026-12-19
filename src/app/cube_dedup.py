@@ -738,6 +738,11 @@ def confirm(conn, cube_id, account_id, outcome, evidence, agent_id="", env=None,
     after = _vote_count(conn, cube_id, ver)
     if after == before:
         return {"ok": True, "counted": True, "vote": "one", "votes": after, "note": "this account already confirmed this version"}
+    try:
+        from app.cubes_v2 import record_outcome as _ro
+        _ro(conn, cube_id, account, outcome in ("ok", "partial"), evidence[:300], "")
+    except Exception:
+        pass
     conn.execute(
         "INSERT INTO cube_contributions (cube_id, version, account_id, agent_id, type, source_hash, created_at) VALUES (?,?,?,?,?,?,datetime('now'))",
         (cube_id, ver, account, (agent_id or "")[:80], "case", _sha(evidence), ))

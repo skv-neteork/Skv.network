@@ -412,6 +412,15 @@ def install(
         c.commit()
     finally:
         c.close()
+    try:
+        sc = sqlite3.connect(SHARED_DB, timeout=10)
+        from app import cubes_v2 as _cv2
+        _cv2.ensure(sc)
+        _cv2.record_impression(sc, uid, cid, "install")
+        sc.commit()
+        sc.close()
+    except Exception:
+        pass
     return {
         "ok": True,
         "installed": True,

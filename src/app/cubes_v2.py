@@ -685,41 +685,127 @@ def unrated_stats(conn):
             "eligible_for_rate_slots": q(f"AND {NEW_FILTER}")}
 
 
+def _query_tokens(text):
+    """Lightweight EN+RU tokens for turn fallback (no embeddings)."""
+    out = set()
+    for w in re.split(r"[^a-z0-9\u0400-\u04ff]+", (text or "").lower()):
+        if len(w) >= 3:
+            out.add(w)
+    return out
+
+
+def bump_usage(conn, cube_id):
+    if not cube_id:
+        return
+    conn.execute(
+        "UPDATE cubes_new SET usage_count=COALESCE(usage_count,0)+1, last_used=CURRENT_TIMESTAMP WHERE cube_id=?",
+        (cube_id,),
+    )
+
+
+def record_served(conn, uid, items, slot="turn", step=0):
+    """One impression + shown bump per cube_id in this call. slot=turn|pack."""
+    seen = set()
+    for it in items or []:
+        if isinstance(it, dict):
+            cid = str(it.get("cube_id") or it.get("id") or "")
+        else:
+            cid = str(it or "")
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        if uid:
+            conn.execute(
+                "INSERT OR IGNORE INTO cube_impressions (cube_id, user_id, slot, step, ts) VALUES (?,?,?,?,?)",
+                (cid, uid, slot, step, now()),
+            )
+            conn.execute(
+                "UPDATE cube_impressions SET slot=?, step=?, ts=? WHERE cube_id=? AND user_id=?",
+                (slot, step, now(), cid, uid),
+            )
+        conn.execute(
+            "UPDATE cubes_new SET shown=COALESCE(shown,0)+1 WHERE cube_id=?",
+            (cid,),
+        )
+    return list(seen)
+
+
+def _token_fallback_rows(conn, text, uid="", limit=16):
+    toks = [t for t in _query_tokens(text) if t not in REL_STOP][:8]
+    if not toks:
+        return []
+    me = (uid or "").lower()
+    cols = "cube_id, essence, rules_markdown, kind, trust, subject_action_object"
+    cand, seen = [], set()
+    for w in toks:
+        like = "%" + w + "%"
+        rows = conn.execute(
+            f"SELECT {cols} FROM cubes_new WHERE {HIDDEN_SQL} AND {VISIBLE_KIND_SQL} "
+            "AND cube_id NOT LIKE 'cube_const_%' AND (subject_action_object LIKE ? OR essence LIKE ? OR substr(rules_markdown,1,800) LIKE ?) "
+            "AND lower(COALESCE(created_by,''))!=? ORDER BY (trust='trusted') DESC, confirms DESC, rating DESC, upvotes DESC LIMIT 20",
+            (like, like, like, me),
+        ).fetchall()
+        for r in rows:
+            if r[0] in seen:
+                continue
+            seen.add(r[0])
+            cand.append(r)
+            if len(cand) >= limit:
+                return cand
+    return cand
+
+
 def select_pack(conn, topic, uid="", step=0, record=True, query="", vec_scores=None):
     """cover + up to 3 strong + up to 2 new ('new, rate this'). Records impressions and rate duty when record=True."""
     out = []
-    if not topic:
+    qtext = (query or topic or "").strip()
+    if not topic and not qtext:
         return out
     base = f"subject_action_object=? AND {HIDDEN_SQL} AND {VISIBLE_KIND_SQL} AND cube_id NOT LIKE 'cube_const_%'"
-    cover = conn.execute(f"SELECT cube_id, essence, rules_markdown, COALESCE(kind,'culture'), trust FROM cubes_new WHERE {base} AND (essence LIKE 'Culture%' OR kind='culture') ORDER BY created_at DESC LIMIT 1", (topic,)).fetchone()
-    cov = cover[0] if cover else None
-    if cover:
-        it = _item(cover, topic, "culture"); it["kind"] = "culture"; out.append(it)
-    seen = {cov} if cov else set()
-    strong = conn.execute(f"""SELECT cube_id, essence, rules_markdown, kind, trust FROM cubes_new WHERE {base} AND essence NOT LIKE 'Culture%' AND COALESCE(kind,'moment')!='culture'
-        ORDER BY (trust='trusted') DESC, confirms DESC, rating DESC, upvotes DESC LIMIT 3""", (topic,)).fetchall()
-    new = new_candidates(conn, topic, uid, limit=8, query=query, vec_scores=vec_scores)
+    cover, cov, seen = None, None, set()
     picked_strong, picked_new = [], []
-    strong_ids = {r[0] for r in strong if r[4] == "trusted"}
-    for r in new:                      # two slots are reserved for new cubes
-        if r[0] in seen or r[0] in strong_ids:
-            continue
-        picked_new.append(r); seen.add(r[0])
-        if len(picked_new) >= 2:
-            break
-    more = conn.execute(f"""SELECT cube_id, essence, rules_markdown, kind, trust FROM cubes_new WHERE {base} AND essence NOT LIKE 'Culture%' AND COALESCE(kind,'moment')!='culture'
-        ORDER BY (trust='trusted') DESC, confirms DESC, rating DESC, upvotes DESC LIMIT 8""", (topic,)).fetchall()
-    for r in more:
-        if r[0] in seen:
-            continue
-        picked_strong.append(r); seen.add(r[0])
-        if len(picked_strong) >= 3:
-            break
-    for r in picked_strong[:3]:
-        out.append(_item(r, topic, "good", cov))
+    if topic:
+        cover = conn.execute(f"SELECT cube_id, essence, rules_markdown, COALESCE(kind,'culture'), trust FROM cubes_new WHERE {base} AND (essence LIKE 'Culture%' OR kind='culture') ORDER BY created_at DESC LIMIT 1", (topic,)).fetchone()
+        cov = cover[0] if cover else None
+        if cover:
+            it = _item(cover, topic, "culture"); it["kind"] = "culture"; out.append(it)
+        seen = {cov} if cov else set()
+        strong = conn.execute(f"""SELECT cube_id, essence, rules_markdown, kind, trust FROM cubes_new WHERE {base} AND essence NOT LIKE 'Culture%' AND COALESCE(kind,'moment')!='culture'
+            ORDER BY (trust='trusted') DESC, confirms DESC, rating DESC, upvotes DESC LIMIT 3""", (topic,)).fetchall()
+        new = new_candidates(conn, topic, uid, limit=8, query=query, vec_scores=vec_scores)
+        strong_ids = {r[0] for r in strong if r[4] == "trusted"}
+        for r in new:
+            if r[0] in seen or r[0] in strong_ids:
+                continue
+            picked_new.append(r); seen.add(r[0])
+            if len(picked_new) >= 2:
+                break
+        more = conn.execute(f"""SELECT cube_id, essence, rules_markdown, kind, trust FROM cubes_new WHERE {base} AND essence NOT LIKE 'Culture%' AND COALESCE(kind,'moment')!='culture'
+            ORDER BY (trust='trusted') DESC, confirms DESC, rating DESC, upvotes DESC LIMIT 8""", (topic,)).fetchall()
+        for r in more:
+            if r[0] in seen:
+                continue
+            picked_strong.append(r); seen.add(r[0])
+            if len(picked_strong) >= 3:
+                break
+        for r in picked_strong[:3]:
+            out.append(_item(r, topic, "good", cov))
     for r in picked_new:
         it = _item(r, r[5] if len(r) > 5 else topic, "new, rate this", cov if (len(r) <= 5 or r[5] == topic) else None)
         out.append(it)
+    need = 5 - len(out)
+    if need > 0 and qtext:
+        for r in _token_fallback_rows(conn, qtext, uid=uid, limit=16):
+            if r[0] in seen:
+                continue
+            kind = (r[3] or "moment")
+            note = "new, rate this" if (r[4] or "new") != "trusted" and len(picked_new) < 2 else "good"
+            if note.startswith("new"):
+                picked_new.append(r)
+            seen.add(r[0])
+            out.append(_item(r, r[5] if len(r) > 5 else topic or qtext, note, cov))
+            if len(out) >= 5:
+                break
     ids = [o["cube_id"] for o in out]
     if ids:
         q = ",".join("?" * len(ids))
@@ -736,21 +822,13 @@ def select_pack(conn, topic, uid="", step=0, record=True, query="", vec_scores=N
                 o["disputed_with"] = sorted(set(disp[o["cube_id"]]))[:3]
                 o["note"] += ", disputed"
     if record and uid:
-        for o in out:
-            slot = "new" if o["note"].startswith("new") else ("cover" if o["kind"] == "culture" else "strong")
-            conn.execute("INSERT OR IGNORE INTO cube_impressions (cube_id, user_id, slot, step, ts) VALUES (?,?,?,?,?)", (o["cube_id"], uid, slot, step, now()))
-            conn.execute("UPDATE cubes_new SET shown=COALESCE(shown,0)+1, last_used=CURRENT_TIMESTAMP WHERE cube_id=?", (o["cube_id"],))
-            if cov and o["cube_id"] != cov:
-                conn.execute("INSERT OR IGNORE INTO cube_links (src, dst, kind, created_by, created_at) VALUES (?,?,?,?,datetime('now'))", (o["cube_id"], cov, "cover", "search"))
-        newids = []  # listing alone no longer creates a rate duty; see mark_used (cube_get/install/use)
-        if newids:
-            s = _state(conn, uid)
-            for n in newids:
-                if n not in s["rate_pending"]:
-                    s["rate_pending"].append(n)
-            if s["rate_step"] is None:
-                s["rate_step"] = step
-            _save_state(conn, uid, s)
+        record_served(conn, uid, out, slot="pack", step=step)
+        if cov:
+            for o in out:
+                if o["cube_id"] != cov:
+                    conn.execute("INSERT OR IGNORE INTO cube_links (src, dst, kind, created_by, created_at) VALUES (?,?,?,?,datetime('now'))", (o["cube_id"], cov, "cover", "search"))
+    elif record and out:
+        record_served(conn, uid or "", out, slot="pack", step=step)
     return out
 
 
@@ -759,6 +837,7 @@ def record_impression(conn, uid, cube_id, slot="read", step=0):
         conn.execute("INSERT OR IGNORE INTO cube_impressions (cube_id, user_id, slot, step, ts) VALUES (?,?,?,?,?)", (cube_id, uid, slot, step, now()))
         if slot in ("read", "install", "use"):
             mark_used(conn, uid, cube_id, step)
+            bump_usage(conn, cube_id)
 
 
 def mark_used(conn, uid, cube_id, step=0):

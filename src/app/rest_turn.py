@@ -1107,6 +1107,19 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 cubes = _pick_cubes(cubes)
             except Exception:
                 cubes = cubes[:5]
+            try:
+                from app import cubes_v2 as _cv2
+                _cpath = os.environ.get("SKV_SHARED_DB") or "/data/skv/metadata_store/shared_master.db"
+                if cubes and user and os.path.isfile(_cpath):
+                    _cc = sqlite3.connect(_cpath, timeout=5)
+                    try:
+                        _cv2.ensure(_cc)
+                        _cv2.record_served(_cc, user, cubes, slot="turn", step=0)
+                        _cc.commit()
+                    finally:
+                        _cc.close()
+            except Exception:
+                pass
     except Exception:
         cubes = []
     # Static text. Cube ids live on the cubes field. Putting them here changed the

@@ -148,11 +148,13 @@ def format_missing(essence="", rules="", kind="moment", cube_id="", skill_md="")
     blob = " ".join((essence or "", rules or "", skill_md or "")).lower()
     miss = []
     has_when = bool(re.search(
-        r"\b(when not|when to|when |if |trap|hook|at start|on_task|on_create|obvious)\b", blob))
-    has_action = bool(re.search(r"(^\s*\d+[.)]|instead|\bdo \b|\balways\b|\bmust\b)", blob, re.M))
-    has_example = "example" in blob or "obvious" in blob
-    has_when_not = bool(re.search(r"when not|anti-pattern|\bmiss\b", blob))
-    has_scope = "scope" in blob or bool(re.search(r"\bcheck\b", blob))
+        r"\b(when not|when to|when |if |trap|hook|at start|on_task|on_create|obvious|"
+        r"когда|если|ловушка)\b", blob))
+    has_action = bool(re.search(
+        r"(^\s*\d+[.)]|instead|\bdo \b|\balways\b|\bmust\b|вместо|делай|всегда|нужно)", blob, re.M))
+    has_example = "example" in blob or "obvious" in blob or "пример" in blob
+    has_when_not = bool(re.search(r"when not|anti-pattern|\bmiss\b|когда не|антипаттерн|промах", blob))
+    has_scope = "scope" in blob or bool(re.search(r"\bcheck\b", blob)) or "область" in blob or "проверь" in blob
     if not has_when:
         miss.append("trigger/when or trap")
     if not has_action:

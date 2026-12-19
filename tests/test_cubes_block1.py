@@ -66,6 +66,15 @@ class FormatGate(unittest.TestCase):
         self.assertEqual(V.format_missing("x", "short", "moment", cube_id="cube_const_00_v5"), [])
         self.assertEqual(V.format_missing("Culture: hello", "norm", "culture"), [])
 
+    def test_russian_r4_ok_and_empty_fails(self):
+        self.assertEqual(V.format_missing(
+            "Если точного id нет, это не факт",
+            "1. Нужно проверить источник.\nПример: цитата с датой.\nКогда не: догадка.\nОбласть: факты. Промах: выдумка. Всегда цитируй.",
+            "moment"), [])
+        miss = V.format_missing("просто текст без структуры", "коротко", "moment")
+        self.assertTrue(miss)
+        self.assertIn("Example", miss)
+
 
 class MergeScript(unittest.TestCase):
     def test_dry_run_and_apply_on_temp_copy(self):

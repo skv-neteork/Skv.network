@@ -8,6 +8,7 @@ import hashlib, json, os, re, uuid
 from app import shelves as _sh
 
 KINDS = ("folder", "map", "task", "resource", "note")
+BOARD_OPEN_TASK_CAP = max(1, int(os.environ.get("SKV_BOARD_OPEN_TASK_CAP", "15") or "15"))
 # Constitution pin (CUBE 05 v14 "PINNED TODO"): one never-closed note per account; done/park/remove are refused.
 PIN_TURN_KEY = "pin_turn"
 PIN_TURN_ID = "n_pin_turn"
@@ -18,7 +19,7 @@ STATUSES = ("todo", "doing", "blocked", "done", "cancelled", "parked")
 OPEN = ("todo", "doing", "blocked")
 _CLOSED = ("done", "parked", "cancelled")
 _OLD_STATUS = {"open": "todo", "in_progress": "doing", "closed": "done", "": "todo"}
-ACTIONS = ("add", "add_subtask", "update", "start", "block", "done", "cancel", "park", "reopen", "remove", "important", "unimportant", "claim", "release")
+ACTIONS = ("add", "add_subtask", "update", "start", "block", "done", "cancel", "park", "reopen", "remove", "important", "unimportant", "claim", "release", "pin", "unpin", "merge")
 MAX_OPEN_NOTES_PER_FOLDER = 10
 _BOILER = {"ok", "done", "checked", "working", "n/a", "na"}
 _SLUG_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
@@ -128,7 +129,8 @@ def _latest_event(c):
 
 
 def act(uid, item_id="", action="add", text="", kind="", title="", priority=None, parent_id="", waiting_for="",
-        result="", event_id="", status="", key="", actor_id="", expected_rev=None, author_kind="agent", chain_id="", key_id="", project=""):
+        result="", event_id="", status="", key="", actor_id="", expected_rev=None, author_kind="agent", chain_id="", key_id="", project="",
+        session_id="", override=False, pin=None):
     action = (action or "add").lower().strip()
     key = re.sub(r"[^A-Za-z0-9_.:-]", "", key or "")[:120]
     action = ALIASES.get(action, action)
@@ -175,6 +177,18 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
             _k = c.execute("SELECT item_id FROM board_items WHERE idem_key=? AND removed=0", (key,)).fetchone()
             if _k:
                 return {"id": _k[0], "action": action, "idempotent": True, "note": "an item with this key already exists; nothing added"}
+        if action in ("pin", "unpin"):
+            slug = _clean_project(project) or _project_of(c, item_id) or session_project(uid, session_id) or "inbox"
+            want = False if action == "unpin" else True
+            if pin is False:
+                want = False
+            elif pin is True:
+                want = True
+            return pin_project(uid, session_id or "s", slug, pin=want)
+        if action == "merge":
+            if not item_id:
+                raise ValueError("merge needs item_id of an existing note")
+            return merge_note(uid, item_id, text or result, actor_id=actor_id)
         if action in ("add", "add_subtask"):
             if not (title or text) and kind != "folder":
                 raise ValueError("add needs title or text")
@@ -191,12 +205,20 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 title = title or proj
                 text = text or title
             title, text = _strip_by(title), _strip_by(text)
+            if kind == "task" and not override:
+                n_open = _count_open_tasks(c, proj)
+                if n_open >= BOARD_OPEN_TASK_CAP:
+                    oldest = _oldest_open_task_ids(c, proj, 5)
+                    raise ValueError(
+                        "one in, one out: folder %s already has %d open tasks (cap %d); close or archive one first. oldest: %s"
+                        % (proj, n_open, BOARD_OPEN_TASK_CAP, ", ".join(oldest))
+                    )
             if kind == "note" and not pin:
                 dup = _dup_note(c, proj, (title or "") + " " + (text or ""))
                 if dup:
                     return {"id": dup, "action": action, "idempotent": True, "existing_id": dup, "note": "open note in this folder already says this"}
                 if _count_open_notes(c, proj) >= MAX_OPEN_NOTES_PER_FOLDER:
-                    raise ValueError("В папке %s уже 10 открытых заметок: сначала закрой устаревшую (done/cancel <ID>: ...) или обнови существующую (update <ID>: ...)" % proj)
+                    raise ValueError(_note_cap_hint(c, proj, (title or "") + " " + (text or "")))
             if not item_id:
                 n = c.execute("SELECT count(*) FROM board_items").fetchone()[0] + 1
                 item_id = ("T%02d" % n) if kind == "task" else (kind[0] + "_" + uuid.uuid4().hex[:6])
@@ -615,11 +637,16 @@ def _migrate_projects(c):
     hist = {r[1] for r in c.execute("PRAGMA table_info(board_history)")}
     if "actor_id" not in hist:
         c.execute("ALTER TABLE board_history ADD COLUMN actor_id TEXT DEFAULT ''")
-    c.execute("CREATE TABLE IF NOT EXISTS board_sess (session TEXT PRIMARY KEY, active_project TEXT DEFAULT '', board_h TEXT DEFAULT '', turn_n INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, layer_shown INTEGER DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS board_sess (session TEXT PRIMARY KEY, active_project TEXT DEFAULT '', board_h TEXT DEFAULT '', turn_n INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, layer_shown INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0)")
     cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
     if "layer_shown" not in cols:
         try:
             c.execute("ALTER TABLE board_sess ADD COLUMN layer_shown INTEGER DEFAULT 0")
+        except Exception:
+            pass
+    if "pinned" not in cols:
+        try:
+            c.execute("ALTER TABLE board_sess ADD COLUMN pinned INTEGER DEFAULT 0")
         except Exception:
             pass
     try:
@@ -685,6 +712,100 @@ def _count_open_notes(c, project):
     return len(_open_notes(c, project))
 
 
+def _open_tasks(c, project):
+    return c.execute(
+        "SELECT item_id, created_at FROM board_items WHERE removed=0 AND kind='task' "
+        "AND coalesce(project,'inbox')=? AND lower(coalesce(status,'')) IN ('todo','doing','blocked','open','in_progress') "
+        "ORDER BY coalesce(created_at,''), item_id",
+        (project or "inbox",),
+    ).fetchall()
+
+
+def _count_open_tasks(c, project):
+    return len(_open_tasks(c, project))
+
+
+def _oldest_open_task_ids(c, project, n=5):
+    return [r[0] for r in _open_tasks(c, project)[: max(1, min(int(n), 8))]]
+
+
+def _note_cap_hint(c, project, text=""):
+    merge_id = _suggest_merge_id(c, project, text)
+    extra = " merge into %s" % merge_id if merge_id else ""
+    return (
+        "В папке %s уже 10 открытых заметок:%s; сначала закрой устаревшую (done/cancel <ID>: ...) "
+        "или обнови существующую (update <ID>: ...) или merge into <ID>"
+        % (project, extra)
+    )
+
+
+def _suggest_merge_id(c, project, text=""):
+    rows = _open_notes(c, project)
+    if not rows:
+        return ""
+    best_id, best = rows[0][0], -1.0
+    for item_id, title, body in rows:
+        score = _jaccard(text, (title or "") + " " + (body or ""))
+        if score > best:
+            best, best_id = score, item_id
+    return best_id
+
+
+def merge_note(uid, item_id, text, actor_id=""):
+    item_id = re.sub(r"[^A-Za-z0-9_.-]", "", item_id or "")[:40]
+    extra = _strip_by(text or "")
+    if not item_id:
+        raise ValueError("merge needs item_id")
+    if len(extra) < 3:
+        raise ValueError("merge needs text of at least 3 characters")
+    c = _conn(uid)
+    try:
+        row = c.execute(
+            "SELECT kind, body, status FROM board_items WHERE item_id=? AND removed=0",
+            (item_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError(item_id)
+        if row[0] != "note":
+            raise ValueError("merge only appends to a note")
+        stamp = _stamp_now()
+        date = (stamp or "")[:10]
+        block = "\n[%s] %s" % (date, extra)
+        c.execute(
+            "UPDATE board_items SET body=coalesce(body,'')||?, updated_at=?, rev=coalesce(rev,0)+1 WHERE item_id=?",
+            (block, stamp, item_id),
+        )
+        c.execute(
+            "INSERT INTO board_history (item_id, action, text, ts, actor_id) VALUES (?,?,?,?,?)",
+            (item_id, "merge", extra[:300], stamp, actor_id or ""),
+        )
+        c.commit()
+        cur = c.execute("SELECT " + ", ".join(FIELDS) + " FROM board_items WHERE item_id=?", (item_id,)).fetchone()
+    finally:
+        c.close()
+    return {"id": item_id, "action": "merge", "item": dict(zip(FIELDS, cur)) if cur else {}}
+
+
+def pin_project(uid, session_id, project, pin=True):
+    slug = _clean_project(project)
+    if pin and slug and not _folder_exists(uid, slug):
+        raise ValueError("no folder %s" % slug)
+    st = _sess_load(uid, session_id)
+    if pin:
+        _sess_save(
+            uid, session_id, slug or st.get("active_project") or "inbox",
+            st.get("board_h") or "", st.get("turn_n") or 0, st.get("seen") or 0,
+            layer_shown=st.get("layer_shown") or 0, pinned=1,
+        )
+        return {"action": "pin", "project": slug or st.get("active_project") or "inbox", "pinned": True}
+    _sess_save(
+        uid, session_id, st.get("active_project") or slug or "inbox",
+        st.get("board_h") or "", st.get("turn_n") or 0, st.get("seen") or 0,
+        layer_shown=st.get("layer_shown") or 0, pinned=0,
+    )
+    return {"action": "unpin", "project": st.get("active_project") or slug or "inbox", "pinned": False}
+
+
 def _dup_note(c, project, text):
     for item_id, title, body in _open_notes(c, project):
         if _jaccard(text, (title or "") + " " + (body or "")) >= 0.75:
@@ -714,6 +835,14 @@ def parse_note(raw):
                 return {"op": "waiting", "text": s.split(":", 1)[1].strip()}
         except Exception:
             pass
+    if re.match(r"^unpin\b", low):
+        return {"op": "unpin"}
+    pin_m = re.match(r"^pin(?:\s+([a-z0-9_-]{1,24}))?\s*$", s, re.I)
+    if pin_m:
+        return {"op": "pin", "project": (pin_m.group(1) or "").lower()}
+    merge_m = re.match(r"^merge\s+into\s+([A-Za-z0-9_.-]{1,40})\s*:\s*(.*)$", s, re.I)
+    if merge_m:
+        return {"op": "merge", "id": merge_m.group(1), "text": merge_m.group(2).strip()}
     verb = re.match(r"^(done|cancel|update)\s+([A-Za-z0-9_.-]{1,40})\s*:\s*(.*)$", s, re.I)
     if verb:
         return {"op": verb.group(1).lower(), "id": verb.group(2), "text": verb.group(3).strip()}
@@ -848,14 +977,18 @@ def session_project(uid, session_id):
         return ""
 
 
-def detect_project(uid, message, search_as, note, prev_project):
+def detect_project(uid, message, search_as, note, prev_project, pinned=False):
     parsed = note if isinstance(note, dict) else parse_note(coerce_note(note, ""))
     if parsed.get("op") == "switch" and _folder_exists(uid, parsed.get("project") or ""):
+        return parsed["project"]
+    if parsed.get("op") == "pin" and parsed.get("project") and _folder_exists(uid, parsed.get("project") or ""):
         return parsed["project"]
     blob_sa = _as_text(search_as)
     tag = re.search(r"\[project:([a-z0-9_-]{1,24})\]", (blob_sa or "") + " " + (message or ""), re.I)
     if tag and _folder_exists(uid, tag.group(1).lower()):
         return tag.group(1).lower()
+    if pinned and prev_project and _folder_exists(uid, prev_project):
+        return prev_project
     note_text = note if isinstance(note, str) else ""
     mentioned = _mentioned_project(uid, " ".join([message or "", blob_sa or "", note_text]))
     if mentioned:
@@ -892,13 +1025,15 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
         return _block("a note is saved only together with draft or answer")
     if parsed["op"] in ("empty", "boiler", "short"):
         return _block(parsed.get("reason") or "note was refused")
-    project = detect_project(uid, user_message, search_as, note, session_project(uid, session_id))
+    prev = session_project(uid, session_id)
+    st = _sess_load(uid, session_id)
+    project = detect_project(uid, user_message, search_as, note, prev, pinned=bool(st.get("pinned")))
     mutating = parsed["op"] != "noop"
     if mutating and has_agents and (implicit or not (actor_id or "").strip()):
         return _block("IDENTIFY_REQUIRED", code="IDENTIFY_REQUIRED")
-    if parsed["op"] == "switch" and not _folder_exists(uid, parsed.get("project") or ""):
+    if parsed["op"] in ("switch", "pin") and parsed.get("project") and not _folder_exists(uid, parsed.get("project") or ""):
         return _block("no folder %s; create it with board_act action=add kind=folder" % (parsed.get("project") or ""))
-    if parsed["op"] in ("done", "cancel", "update"):
+    if parsed["op"] in ("done", "cancel", "update", "merge"):
         if not _exists(uid, parsed["id"]):
             near = _similar_ids(uid, project, parsed["id"])
             return _block("unknown id %s; open in this folder: %s" % (parsed["id"], ", ".join(near)))
@@ -906,6 +1041,8 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
             return _block("pinned item is never closed")
         if parsed["op"] in ("done", "cancel") and len((parsed.get("text") or "").strip()) < 3:
             return _block("cancel reason must be at least 3 characters" if parsed["op"] == "cancel" else "done needs a result of at least 3 characters")
+        if parsed["op"] == "merge" and len((parsed.get("text") or "").strip()) < 3:
+            return _block("merge into <ID> needs text of at least 3 characters")
     if parsed["op"] == "conn" and _SECRET_NOTE.search(parsed.get("text") or ""):
         return _block("connections line rejects secrets, tokens and addresses")
     if parsed["op"] == "conn" and len((parsed.get("text") or "").strip()) < 3:
@@ -921,7 +1058,7 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
         c = _conn(uid)
         try:
             if _count_open_notes(c, target) >= MAX_OPEN_NOTES_PER_FOLDER and not _dup_note(c, target, parsed.get("text") or ""):
-                return _block("В папке %s уже 10 открытых заметок: сначала закрой устаревшую (done/cancel <ID>: ...) или обнови существующую (update <ID>: ...)" % target)
+                return _block(_note_cap_hint(c, target, parsed.get("text") or ""))
         finally:
             c.close()
     return None
@@ -934,7 +1071,8 @@ def _touch_updated(c, item_id):
 def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", user_message="", search_as="", chain_id="", key_id="", author_kind="agent", source=""):
     note = coerce_note(note, source)
     parsed = parse_note(note)
-    project = detect_project(uid, user_message, search_as, note, session_project(uid, session_id))
+    st = _sess_load(uid, session_id)
+    project = detect_project(uid, user_message, search_as, note, session_project(uid, session_id), pinned=bool(st.get("pinned")))
     if parsed["op"] == "switch":
         project = parsed["project"] if _folder_exists(uid, parsed["project"]) else project
         if len(parsed.get("text") or "") >= 12:
@@ -954,6 +1092,14 @@ def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", 
             res = act(uid, parsed["id"], "cancel", result=text, actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
         elif parsed["op"] == "update":
             res = act(uid, parsed["id"], "update", text=text, actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
+        elif parsed["op"] == "merge":
+            res = merge_note(uid, parsed["id"], text, actor_id=actor_id)
+        elif parsed["op"] == "pin":
+            slug = parsed.get("project") or project
+            res = pin_project(uid, session_id, slug, pin=True)
+            project = slug or project
+        elif parsed["op"] == "unpin":
+            res = pin_project(uid, session_id, project, pin=False)
         elif parsed["op"] == "map":
             res = act(uid, _map_id(project), "update", text=text[:4000], actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
         elif parsed["op"] == "map_ok":
@@ -1056,9 +1202,10 @@ def folder_view(uid, project, compact=False):
     c_cap = 2 if compact else 3
     tasks = [i for i in rows if i.get("kind") == "task" and i.get("status") in OPEN][:t_cap]
     notes = [i for i in rows if i.get("kind") in ("note", "resource") and not int(i.get("pinned") or 0) and i.get("status") not in _CLOSED][:n_cap]
-    closed = [i for i in rows if i.get("status") in ("done", "cancelled")]
-    closed.sort(key=lambda i: i.get("closed_at") or "")
-    closed = closed[-c_cap:]
+    closed_all = [i for i in rows if i.get("status") in ("done", "cancelled")]
+    archive_n = len(closed_all)
+    closed_all.sort(key=lambda i: i.get("closed_at") or "")
+    closed = closed_all[-c_cap:]
     others = []
     seen = set()
     for item in items(uid, True):
@@ -1083,6 +1230,8 @@ def folder_view(uid, project, compact=False):
     lines.extend(_attr_open(i) for i in tasks)
     lines.extend(_attr_open(i) for i in notes)
     lines.extend(_attr_closed(i) for i in closed)
+    if archive_n:
+        lines.append("archive: %d closed; board_list(status=\"done\")" % archive_n)
     if others:
         lines.append("other_projects: " + ", ".join(others))
     debt = _map_debt(rows, project)
@@ -1096,6 +1245,8 @@ def folder_view(uid, project, compact=False):
         "lines": lines,
         "other_projects": ", ".join(others),
         "map_review": debt,
+        "archive_count": archive_n,
+        "archive": "board_list(status=\"done\")",
     }
     if not compact:
         out["text"] = "\n".join(lines)
@@ -1111,42 +1262,55 @@ def board_version(uid):
 
 
 def _sess_load(uid, session_id):
-    empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0, "layer_shown": 0}
+    empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0, "layer_shown": 0, "pinned": 0}
     try:
         c = _conn(uid)
         try:
             cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
+            fields = ["active_project", "board_h", "turn_n", "seen"]
             if "layer_shown" in cols:
-                row = c.execute(
-                    "SELECT active_project, board_h, turn_n, seen, layer_shown FROM board_sess WHERE session=?",
-                    (session_id or "",),
-                ).fetchone()
-            else:
-                row = c.execute(
-                    "SELECT active_project, board_h, turn_n, seen FROM board_sess WHERE session=?",
-                    (session_id or "",),
-                ).fetchone()
+                fields.append("layer_shown")
+            if "pinned" in cols:
+                fields.append("pinned")
+            row = c.execute(
+                "SELECT " + ", ".join(fields) + " FROM board_sess WHERE session=?",
+                (session_id or "",),
+            ).fetchone()
         finally:
             c.close()
     except Exception:
         return empty
     if not row:
         return empty
-    shown = int(row[4] or 0) if len(row) > 4 else 0
+    shown = 0
+    pinned = 0
+    idx = {name: i for i, name in enumerate(fields)}
+    if "layer_shown" in idx:
+        shown = int(row[idx["layer_shown"]] or 0)
+    if "pinned" in idx:
+        pinned = int(row[idx["pinned"]] or 0)
     return {
         "active_project": row[0] or "",
         "board_h": row[1] or "",
         "turn_n": int(row[2] or 0),
         "seen": int(row[3] or 0),
         "layer_shown": shown,
+        "pinned": pinned,
     }
 
 
-def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0):
+def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, pinned=None):
+    prev = _sess_load(uid, session_id)
+    pin_v = int(prev.get("pinned") or 0) if pinned is None else (1 if pinned else 0)
     c = _conn(uid)
     try:
         cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
-        if "layer_shown" in cols:
+        if "pinned" in cols:
+            c.execute(
+                "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown, pinned) VALUES (?,?,?,?,?,?,?)",
+                (session_id or "", project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0), pin_v),
+            )
+        elif "layer_shown" in cols:
             c.execute(
                 "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown) VALUES (?,?,?,?,?,?)",
                 (session_id or "", project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0)),
@@ -1178,8 +1342,8 @@ def slice_for(uid, session_id, project, compressed=False, compact=False):
             force = (not seen) or bool(compressed) or (last_shown and (n - last_shown) >= 10)
         full = (not seen) or changed or switched or force
         layer_shown = n if full else last_shown
-        _sess_save(uid, session_id, project, ver, n, 1, layer_shown=layer_shown)
-        out = {"board_version": ver, "project_folder": project_folder_line(uid, project), "active_project": project or ""}
+        _sess_save(uid, session_id, project, ver, n, 1, layer_shown=layer_shown, pinned=st.get("pinned") or 0)
+        out = {"board_version": ver, "project_folder": project_folder_line(uid, project), "active_project": project or "", "pinned": bool(st.get("pinned"))}
         if full:
             out["board_unchanged"] = False
             out["board"] = folder_view(uid, project, compact=compact)
@@ -1210,7 +1374,8 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
     if blocked:
         return blocked
     note_n = coerce_note(note, source)
-    project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id))
+    st = _sess_load(uid, session_id)
+    project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id), pinned=bool(st.get("pinned")))
     wrote = None
     if ok_saved and saving:
         wrote = commit_note(
@@ -1257,7 +1422,8 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
             if isinstance(wrote, dict) and wrote.get("error"):
                 payload["board_error"] = wrote["error"]
         note_n = coerce_note(note, source)
-        project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id))
+        st = _sess_load(uid, session_id)
+        project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id), pinned=bool(st.get("pinned")))
         payload.update(slice_for(
             uid, session_id, project,
             compressed=bool(compressed) or str(context_state or "").lower() in ("compressed", "compacted", "reset"),

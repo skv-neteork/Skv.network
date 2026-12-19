@@ -133,7 +133,7 @@ async def lifespan(app):
             except Exception as _e:
                 print(f"[V4] Neuro loop error: {_e}", flush=True)
     
-    _task = asyncio.create_task(neuro_loop())
+    from app.v4_loops import enabled as _v4_loops_on
 
     async def consolidation_cycle():
         """Nightly cycle: prune dead cubes."""
@@ -152,30 +152,35 @@ async def lifespan(app):
                     print(f"[V4] Pruned {pruned} dead cubes", flush=True)
             except Exception as _e:
                 print(f"[V4] Consolidation error: {_e}", flush=True)
-    asyncio.create_task(consolidation_cycle())
+    _task = None
+    if _v4_loops_on():
+        _task = asyncio.create_task(neuro_loop())
+        asyncio.create_task(consolidation_cycle())
+        try:
+            from app.routers.session_evolver import run_session_evolver
+            start_bg_task(run_session_evolver())
+            print("[EVOLVER] Started", flush=True)
+        except Exception as e:
+            print(f"[EVOLVER] {e}", flush=True)
+        try:
+            from app.routers.sleep_cycle import run_sleep_cycle
+            start_bg_task(run_sleep_cycle())
+            print("[SLEEP] Started", flush=True)
+        except Exception as e:
+            print(f"[SLEEP] {e}", flush=True)
+    else:
+        print("[V4] background loops off (SKV_V4_LOOPS_ENABLED=1 to start them)", flush=True)
     await startup()
-    # Start the session evolver and the sleep cycle
-    try:
-        from app.routers.session_evolver import run_session_evolver
-        start_bg_task(run_session_evolver())
-        print("[EVOLVER] Started", flush=True)
-    except Exception as e:
-        print(f"[EVOLVER] {e}", flush=True)
-    try:
-        from app.routers.sleep_cycle import run_sleep_cycle
-        start_bg_task(run_sleep_cycle())
-        print("[SLEEP] Started", flush=True)
-    except Exception as e:
-        print(f"[SLEEP] {e}", flush=True)
 
 
     yield
 
     # Shutdown: cancel background neuro loop and persist graph
-    try:
-        _task.cancel()
-    except Exception:
-        pass
+    if _task is not None:
+        try:
+            _task.cancel()
+        except Exception:
+            pass
     try:
         from app.routers.v4_graph import _v4_graph
         import json
@@ -457,9 +462,10 @@ async def add_server_time(request: Request, call_next):
         body += chunk
     try:
         data = __import__("json").loads(body)
-        if isinstance(data, dict) and "server_time" not in data:
-            data["server_time"] = stamp
-            body = __import__("json").dumps(data, ensure_ascii=False).encode()
+        from app.server_time import stamp_body
+        stamped = stamp_body(data, stamp)
+        if stamped is not data:
+            body = __import__("json").dumps(stamped, ensure_ascii=False).encode()
     except Exception as e:
         pass
     headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}

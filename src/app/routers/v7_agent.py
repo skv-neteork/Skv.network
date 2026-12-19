@@ -7,17 +7,14 @@ from app.routers.v7_memory import guardian_l1_memory, memory_dig
 
 @router.post("/agent/shell")
 async def agent_shell(data: dict, authorization: str = Header(None), x_api_key: str = Header(None)):
-    """Execute shell command. Owner account only (env SKV_SHELL_OWNERS, comma-separated user ids)."""
-    cmd = data.get("cmd", "")
-    token = (data.get("token") or "").strip()
-    if not token and authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
-    if not token and x_api_key:
-        token = x_api_key.strip()
-    if not token:
-        raise HTTPException(401, "Token required")
+    """Owner shell. Off unless SKV_SHELL_ENABLED=1. Token only from headers, never the body."""
+    from app.agent_shell_gate import ShellDenied, check as _shell_check, header_token as _header_token, owners as _shell_owners
+    try:
+        cmd = _shell_check(data, authorization, x_api_key)
+    except ShellDenied as denied:
+        raise HTTPException(denied.status, denied.detail)
+    token = _header_token(authorization, x_api_key)
 
-    # Verify token
     import sqlite3 as _sq
     conn = _sq.connect(SHARED_DB, timeout=5)
     cur = conn.cursor()
@@ -26,8 +23,8 @@ async def agent_shell(data: dict, authorization: str = Header(None), x_api_key: 
     conn.close()
     if not row:
         raise HTTPException(401, "Invalid token")
-    owners = {u.strip().lower() for u in os.environ.get("SKV_SHELL_OWNERS", "denizchavdarov@gmail.com").split(",") if u.strip()}
-    if str(row[0]).strip().lower() not in owners:
+    owners = _shell_owners()
+    if not owners or str(row[0]).strip().lower() not in owners:
         raise HTTPException(403, "Shell is restricted to the owner account")
     
     if not cmd:

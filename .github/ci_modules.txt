@@ -1,4 +1,5 @@
 test_access_registry
+test_agent_shell
 test_account_ids
 test_b12_onboarding
 test_b19_features

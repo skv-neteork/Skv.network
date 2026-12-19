@@ -13,7 +13,10 @@ if [ -x /root/gb35/runcore.sh ]; then
   LOG="${PREDEPLOY_LOG:-/root/gb35/predeploy_runcore.log}"
   /root/gb35/runcore.sh "$ROOT" "$LOG"
   "$PY" "$ROOT/ops/check_runcore_log.py" "$LOG"
-else
+elif [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${SKV_ALLOW_NO_RUNCORE:-}" = "1" ]; then
   echo "runcore.sh absent; public-tool sync only"
+else
+  echo "runcore.sh absent; set GITHUB_ACTIONS=true or SKV_ALLOW_NO_RUNCORE=1 to skip" >&2
+  exit 1
 fi
 echo "predeploy check ok"

@@ -93,164 +93,18 @@ def tok(obj):
     return max(1, len(raw) // 4)
 
 
-def msk_today(now=None):
-    if isinstance(now, date) and not isinstance(now, datetime):
-        return now
-    if now is None:
-        if _MSK is not None:
-            return datetime.now(_MSK).date()
-        return datetime.utcnow().date()
-    if isinstance(now, datetime):
-        if now.tzinfo is None and _MSK is not None:
-            return now.replace(tzinfo=_MSK).date()
-        if now.tzinfo is not None and _MSK is not None:
-            return now.astimezone(_MSK).date()
-        return now.date()
-    return now
 
 
-def _iso(d):
-    return d.isoformat()
 
 
-def _parse_explicit(text, today):
-    m = _ISO.search(text or "")
-    if m:
-        try:
-            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        except ValueError:
-            pass
-    m = _NAMED.search(text or "")
-    if m:
-        mon = _MON.get(m.group(2).lower())
-        if mon:
-            try:
-                return date(int(m.group(3)), mon, int(m.group(1)))
-            except ValueError:
-                pass
-    # A bare decimal (1.5, 3.5) or a size (1.5 KB, 5 КБ) is not a calendar day.
-    # A real short date has a 2-digit month (14.11, 3.05, 19.10) or an explicit year.
-    for m in _DMY.finditer(text or ""):
-        dd_s, mm_s, yy = m.group(1), m.group(2), m.group(3)
-        if _UNIT_AFTER.match((text or "")[m.end():]):
-            continue
-        if _NUM_BEFORE.search((text or "")[max(0, m.start() - 3):m.start()]):
-            continue
-        if re.match(r"[.,]\d", (text or "")[m.end():]):
-            continue
-        if not yy and len(mm_s) != 2:
-            continue
-        dd, mm = int(dd_s), int(mm_s)
-        if yy:
-            year = int(yy)
-            if year < 100:
-                year += 2000
-        else:
-            year = today.year
-        try:
-            if 1 <= mm <= 12 and 1 <= dd <= 31:
-                return date(year, mm, dd)
-        except ValueError:
-            continue
-    return None
 
 
-def date_window(message, today=None):
-    """MSK window for a time phrase. None when the message has no time reference.
-
-    yesterday / позавчера: that calendar day (since=until).
-    a week ago / неделю назад: today-7 ± 3 days.
-    An explicit date: that day ± 1, rank false (14.11 decision).
-    """
-    today = msk_today(today)
-    text = message or ""
-    low = text.lower()
-    explicit = _parse_explicit(text, today)
-    if re.search(r"\byesterday\b|\bвчера\b", low) and explicit is None:
-        day = today - timedelta(days=1)
-        return {"label": "yesterday", "since": _iso(day), "until": _iso(day), "rank": False}
-    if re.search(r"позавчера|day before", low) and explicit is None:
-        day = today - timedelta(days=2)
-        return {"label": "day_before", "since": _iso(day), "until": _iso(day), "rank": False}
-    if re.search(r"a week ago|неделю назад|last week|на прошлой неделе", low) and explicit is None:
-        center = today - timedelta(days=7)
-        return {
-            "label": "week_ago",
-            "since": _iso(center - timedelta(days=3)),
-            "until": _iso(center + timedelta(days=3)),
-            "rank": True,
-        }
-    if explicit is not None:
-        return {
-            "label": "date",
-            "since": _iso(explicit - timedelta(days=1)),
-            "until": _iso(explicit + timedelta(days=1)),
-            "rank": False,
-        }
-    return None
 
 
 def _when_on():
     return (os.environ.get("SKV_WHEN") or "").strip().lower() in ("1", "on", "true", "yes")
 
 
-def resolve_window(message, when, today=None):
-    """(window or None, source). source is opt_out, agent, guess, or none.
-
-    when=\"-\" opts out of the word guess. A dict {since, until} is validated
-    with search_window.parse. A bad explicit when is ignored (last_warning)
-    and the word guess is used. This does not read SKV_WHEN.
-    """
-    resolve_window.last_warning = ""
-    try:
-        if isinstance(when, str):
-            text = when.strip()
-            if text == "-":
-                return None, "opt_out"
-            if text.startswith("{"):
-                try:
-                    when = json.loads(text)
-                except Exception:
-                    resolve_window.last_warning = "when ignored: invalid json"
-                    when = "invalid"
-            elif text:
-                resolve_window.last_warning = "when ignored: unrecognized"
-                when = "invalid"
-            else:
-                when = None
-        if isinstance(when, dict):
-            if not any(str(when.get(k) or "").strip() for k in ("since", "until", "date")):
-                when = None
-            else:
-                try:
-                    from app.search_window import parse
-                    parsed = parse(date=when.get("date"), since=when.get("since"), until=when.get("until"))
-                except Exception as exc:
-                    resolve_window.last_warning = "when ignored: %s" % type(exc).__name__
-                    parsed = None
-                if isinstance(parsed, dict) and parsed.get("window_set") and (parsed.get("since") or parsed.get("until")):
-                    return {
-                        "since": parsed.get("since"),
-                        "until": parsed.get("until"),
-                        "label": "agent",
-                        "rank": True,
-                    }, "agent"
-                if not resolve_window.last_warning:
-                    resolve_window.last_warning = "when ignored: empty window"
-        elif when not in (None, "", "invalid"):
-            resolve_window.last_warning = "when ignored: unrecognized"
-        window = date_window(message, today=today)
-        if window:
-            return window, "guess"
-        return None, "none"
-    except Exception:
-        try:
-            window = date_window(message, today=today)
-        except Exception:
-            return None, "none"
-        if window:
-            return window, "guess"
-        return None, "none"
 
 
 def window_for_turn(message, when=None, today=None):
@@ -266,87 +120,18 @@ def window_for_turn(message, when=None, today=None):
 _WHEN_HINT = 'If the user refers to time, pass when={since,until} ISO dates, or when="-" when the words are only an example.'
 
 
-def strip_time_phrases(text):
-    t = _TIME_PHRASE.sub(" ", text or "")
-    t = _ISO.sub(" ", t)
-    t = _NAMED.sub(" ", t)
-    t = _DMY.sub(" ", t)
-    return re.sub(r"\s+", " ", t).strip()
 
 
-def is_junk_fragment(text):
-    """Email lines, bare links, github/nssurge links, masked-key URLs. Not a fact."""
-    t = re.sub(r"\s+", " ", text or "").strip()
-    t = re.sub(r"(?i)^\[critical\]\s*", "", t)
-    t = re.sub(r"(?i)^CRITICAL:\s*", "", t).strip()
-    if not t:
-        return True
-    if _SURGE.search(t) or _MASKED.search(t):
-        return True
-    if _GH.search(t) and len(t) < 240:
-        return True
-    bare = t.strip(" .,<>\"'")
-    if _URL.fullmatch(bare):
-        return True
-    em = _EMAIL.search(t)
-    if em:
-        rest = (t[:em.start()] + " " + t[em.end():])
-        rest = re.sub(r"(?i)\b(email|e-mail|mail|почта|address)\b", " ", rest)
-        rest = re.sub(r"[\s:;,|\-]+", " ", rest).strip()
-        if len(rest) < 24:
-            return True
-    return False
 
 
-def is_boilerplate_critical(text):
-    s = re.sub(r"(?i)^(?:\[critical\]\s*|CRITICAL:\s*)", "", text or "").strip()
-    if len(s) < 8:
-        return True
-    return bool(_BOILER.fullmatch(s))
 
 
 def _fact_time(fact):
     return str((fact or {}).get("time") or "")
 
 
-def _newer(a, b):
-    """True when fact a is newer than fact b. Missing time loses to a real time; else later in the list wins via the caller."""
-    ta, tb = _fact_time(a), _fact_time(b)
-    if ta and tb and ta != tb:
-        return ta > tb
-    if ta and not tb:
-        return True
-    if tb and not ta:
-        return False
-    return False
 
 
-def dedupe_facts(facts):
-    """One row per ev. Keep the newest time. Stable order of first appearance."""
-    best = {}
-    order = []
-    for i, f in enumerate(facts or []):
-        if not isinstance(f, dict):
-            continue
-        ev = str(f.get("ev") or "")
-        key = ev or ("#%d" % i)
-        prev = best.get(key)
-        if prev is None:
-            best[key] = (i, f)
-            order.append(key)
-            continue
-        if _newer(f, prev[1]) or (not _newer(prev[1], f) and _fact_time(f) == _fact_time(prev[1])):
-            # equal time: the later copy is the newest version
-            if _newer(f, prev[1]) or _fact_time(f) == _fact_time(prev[1]):
-                best[key] = (i, f)
-    out = []
-    seen = set()
-    for key in order:
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(best[key][1])
-    return out
 
 
 def _day_of(time_s):
@@ -387,24 +172,12 @@ def _in_window(fact, window):
     return (not since or since[:10] <= day) and (not until or day <= until[:10])
 
 
-def _is_critical_fact(fact):
-    layer = str(fact.get("layer") or "").lower()
-    text = str(fact.get("fact") or "")
-    return layer == "critical" or text.lower().startswith("[critical]") or text.startswith("CRITICAL:")
 
 
 def _signal_on():
     return (os.environ.get("SKV_SIGNAL_LOG") or "").strip().lower() in ("1", "on", "true", "yes")
 
 
-def _signal_drop(ev, reason, on):
-    if not on or not ev:
-        return
-    try:
-        from app.signal_log import note_drop
-        note_drop(ev, reason)
-    except Exception:
-        return
 
 
 def _signal_removed(before, after, reason, on):
@@ -417,250 +190,12 @@ def _signal_removed(before, after, reason, on):
         return
 
 
-def select_facts(facts, message="", recent_ids=None, seen_fact_ids=None, compressed=False, compressed_at="", today=None, window_cap=_WINDOW_CAP, topic_query="", search_as="", seen_out=None, when=None):
-    """Dedupe, drop junk, apply the session cutoff and the novelty filter.
-
-    Default (no compressed flag): drop ids in recent_ids (the last ~50 of this session).
-    compressed=true: the agent lost that window, so those ids may return.
-    compressed_at: drop facts whose time is at or after that stamp.
-    A time-only question keeps facts inside the date window (capped) instead of
-    requiring the word "yesterday" to match the fact.
-    The date window always comes from the user message. On a short message the
-    topic match uses topic_query, which is the query that was actually searched.
-    search_as is an extra lexical topic: a hit may match it when the message does not.
-    A fact with stable=True skips seen, recent, and topic filters and is appended
-    after the direct hits, at most two.
-    """
-    stable_in, plain_in = [], []
-    for f in list(facts or []):
-        if isinstance(f, dict) and f.get("stable"):
-            stable_in.append(f)
-        else:
-            plain_in.append(f)
-    rows = dedupe_facts(plain_in)
-    stable_kept = []
-    seen_stable = set()
-    for f in stable_in:
-        if is_junk_fragment(f.get("fact") or ""):
-            continue
-        ev = str(f.get("ev") or "")
-        if ev and ev in seen_stable:
-            continue
-        if ev:
-            seen_stable.add(ev)
-        item = dict(f)
-        item["stable"] = True
-        item["slot"] = "stable"
-        stable_kept.append(item)
-        if len(stable_kept) >= 2:
-            break
-    kept = []
-    log = _signal_on()
-    for f in rows:
-        if is_junk_fragment(f.get("fact") or ""):
-            continue
-        if _is_critical_fact(f) and is_boilerplate_critical(f.get("fact") or ""):
-            continue
-        kept.append(f)
-    recent = {str(x).split("::")[-1] for x in (recent_ids or []) if x}
-    recent |= {str(x) for x in (recent_ids or []) if x}
-    if not compressed and not (compressed_at or "").strip():
-        nxt = []
-        for f in kept:
-            ev = str(f.get("ev") or "")
-            if ev in recent or ev.split("::")[-1] in recent:
-                _signal_drop(ev, "recent", log)
-            else:
-                nxt.append(f)
-        kept = nxt
-    if (compressed_at or "").strip():
-        stamp = str(compressed_at).strip()
-        def _after(f):
-            ts = _fact_time(f)
-            return bool(ts) and ts >= stamp[:19]
-        kept = [f for f in kept if not _after(f)]
-    if not compressed and not (compressed_at or "").strip():
-        seen = {str(x).split("::")[-1] for x in (seen_fact_ids or []) if x}
-        seen |= {str(x) for x in (seen_fact_ids or []) if x}
-        was = kept
-        nxt = []
-        for f in was:
-            ev = str(f.get("ev") or "")
-            if ev in seen or ev.split("::")[-1] in seen:
-                _signal_drop(ev, "seen", log)
-            else:
-                nxt.append(f)
-        kept = nxt
-        if seen_out is not None:
-            ids = {id(f) for f in kept}
-            seen_out.extend(str(f.get("ev") or "") for f in was if id(f) not in ids and not f.get("reserve") and f.get("ev"))
-    window, _wsrc = window_for_turn(message, when, today=today)
-    topic_src = message or ""
-    extra = ""
-    try:
-        from app.turn_context import content_words, is_short, on_topic, forms
-        asked = str(topic_query or "").strip()
-        if asked and is_short(message or ""):
-            topic_src = asked
-        topic = strip_time_phrases(topic_src)
-        words = content_words(topic)
-        extra = " ".join(forms(search_as)) if search_as else ""
-    except Exception:
-        topic = strip_time_phrases(message or "")
-        words, on_topic = [], None
-
-    def _self(f):
-        return bool(f.get("is_self"))
-
-    def _keep(f):
-        # The wide 2400 pack and the active-state slice already chose this row.
-        if f.get("pack2400") or f.get("active_slice"):
-            return True
-        if _self(f):
-            return False
-        if window and _in_window(f, window):
-            return True
-        if words and on_topic is not None:
-            return bool(on_topic(topic, f.get("fact") or "", extra))
-        return False
-
-    soft = []
-    if words and on_topic is not None:
-        inside, outside = [], []
-        for f in kept:
-            if not _keep(f):
-                if f.get("pack_soft") and not _self(f):
-                    if soft_pass(f):
-                        outside.append(f)
-                    else:
-                        soft.append(f)
-                else:
-                    _signal_drop(f.get("ev"), "off_topic", log)
-                continue
-            if window and _in_window(f, window):
-                inside.append(f)
-            else:
-                outside.append(f)
-        for f in inside[window_cap:]:
-            _signal_drop(f.get("ev"), "budget", log)
-        kept = inside[:window_cap] + outside
-    elif window:
-        nxt = []
-        for f in kept:
-            if _keep(f) or f.get("pack_soft"):
-                nxt.append(f)
-            else:
-                _signal_drop(f.get("ev"), "off_topic", log)
-        for f in nxt[window_cap:]:
-            _signal_drop(f.get("ev"), "budget", log)
-        kept = nxt[:window_cap]
-    if any(isinstance(f, dict) and f.get("reserve") for f in list(kept) + soft):
-        # Reserve rows only stand in for facts the novelty or topic filter removed: same count, same budget.
-        before_cap = list(kept)
-        kept = _cap_normal(kept)
-        if log:
-            kept_ids = {id(f) for f in kept}
-            for f in before_cap:
-                if id(f) not in kept_ids:
-                    _signal_drop(f.get("ev"), "budget", log)
-        soft = [f for f in soft if not f.get("reserve")] + [f for f in soft if f.get("reserve")]
-    if soft and len(kept) < SOFT_FILL:
-        take = soft[:SOFT_FILL - len(kept)]
-        left = soft[len(take):]
-        for f in take:
-            try:
-                f["score"] = round(float(f.get("score") or 0) * SOFT_FACTOR, 6)
-            except (TypeError, ValueError):
-                f["score"] = 0.0
-            f["off_topic"] = True
-            kept.append(f)
-    else:
-        left = soft
-    for f in left:
-        _signal_drop(f.get("ev"), "off_topic", log)
-    for f in kept:
-        if isinstance(f, dict):
-            f.pop("pack2400", None)
-            f.pop("pack_soft", None)
-            f.pop("active_slice", None)
-            f.pop("cos", None)
-            f.pop("rare", None)
-            f.pop("reserve", None)
-    have = set()
-    for f in kept:
-        if isinstance(f, dict) and f.get("ev"):
-            ev = str(f.get("ev"))
-            have.add(ev)
-            have.add(ev.split("::")[-1])
-    for f in stable_kept:
-        ev = str(f.get("ev") or "")
-        tail = ev.split("::")[-1] if ev else ""
-        if ev and (ev in have or (tail and tail in have)):
-            continue
-        kept.append(f)
-        if ev:
-            have.add(ev)
-            if tail:
-                have.add(tail)
-    return kept
 
 
-def _cap_normal(rows, chars_only=False, n=SOFT_FILL, budget=1500):
-    """At most n normal rows within the normal character budget (1500). Wide rows are not touched."""
-    out, used = [], 0
-    for f in rows:
-        if not isinstance(f, dict):
-            continue
-        if not chars_only and len(out) >= n:
-            break
-        size = len(str(f.get("fact") or ""))
-        if out and used + size > budget + 120:
-            break
-        out.append(f)
-        used += size
-    return out
 
 
-def soft_pass(f, cos_floor=None):
-    """Semantic or exact-token evidence that a normal compact row is on topic.
-
-    cos is the best mml12 cosine of the event to the query or a search_as form (from /search).
-    rare is a keyword hit on a rare or latin query term (FTS rare mode).
-    """
-    floor = SOFT_COS if cos_floor is None else float(cos_floor)
-    if f.get("rare"):
-        return True
-    try:
-        return float(f.get("cos") or 0) >= floor
-    except (TypeError, ValueError):
-        return False
 
 
-def system_skip_refs(recap):
-    """Client refs marked skip=system are not chat messages (voice-call end and the like)."""
-    nums = []
-    items = []
-    if isinstance(recap, dict):
-        items = [recap]
-    elif isinstance(recap, list):
-        items = [x for x in recap if isinstance(x, dict)]
-    elif isinstance(recap, str) and recap.strip().startswith(("{", "[")):
-        try:
-            parsed = json.loads(recap)
-        except Exception:
-            parsed = None
-        if isinstance(parsed, dict):
-            items = [parsed]
-        elif isinstance(parsed, list):
-            items = [x for x in parsed if isinstance(x, dict)]
-    for x in items:
-        if str(x.get("skip") or "").strip().lower() != "system":
-            continue
-        ref = str(x.get("ref") or "")
-        m = _REF.search(ref) or re.fullmatch(r"\s*(\d{1,7})\s*", ref)
-        if m:
-            nums.append(int(m.group(1)))
-    return nums
 
 
 def nest_critical(records, criticals, rows=None):
@@ -1017,23 +552,6 @@ def closed_map(db, user):
     return out
 
 
-def judge_keep_direct(evidence, query, missing=""):
-    """A direct overlap in the top 5 stays selected even if the model says there is no event."""
-    try:
-        from app.turn_context import on_topic
-    except Exception:
-        return evidence, missing
-    changed = False
-    for item in list(evidence or [])[:5]:
-        if not isinstance(item, dict) or item.get("selected"):
-            continue
-        if on_topic(query or "", item.get("text") or ""):
-            item["selected"] = True
-            item["why"] = "direct match"
-            changed = True
-    if changed and re.search(r"нет события|no event", str(missing or ""), re.I):
-        missing = ""
-    return evidence, missing
 
 
 def looks_done_hint(board, commits):
@@ -1159,137 +677,16 @@ _HANG_PATTERNS = (
 )
 
 
-def _step_duty_kind(duty):
-    if isinstance(duty, dict):
-        did = str(duty.get("id") or "").strip().lower()
-        dkind = str(duty.get("kind") or "").strip().lower()
-        if did in ("duty_rules", "duties_more"):
-            return "other"
-        if did == "unsealed_gap" or dkind == "unsealed_gap":
-            return "unsealed"
-        if did in ("l1_overdue", "summary_due"):
-            return "l1"
-        if did == "l2_overdue":
-            return "l2"
-        if did == "profile_fact":
-            return "profile_fact"
-        if dkind.startswith("profile_") or did.startswith("pd_"):
-            return "profile"
-        if str(duty.get("source") or "").strip().lower() == "rate":
-            return "vote"
-        if did == "missed_turns" or dkind == "missed_turns":
-            return "missed"
-        if did == "cube_harvest" or dkind == "cube_harvest" or "cube_harvest" in duty:
-            return "cube"
-        text = " ".join(str(duty.get(k) or "") for k in ("id", "kind", "do", "note", "close", "text"))
-    elif isinstance(duty, str):
-        text = duty
-    else:
-        return "other"
-    s = text.strip()
-    if not s:
-        return "other"
-    m = _OVERDUE_RULE_RE.match(s)
-    if m:
-        return m.group(1).lower()
-    low = s.lower()
-    if low.startswith("rule ") or low.startswith("duty_rules_unchanged") or "cube nudge:" in low:
-        return "other"
-    if "unsealed_gap" in low or "without seal: send recap" in low or low.startswith("unsealed:"):
-        return "unsealed"
-    if "search_as_missing" in low:
-        return "search_as"
-    if "draft_summary_missing" in low:
-        return "draft_summary"
-    if any(x in low for x in ("vote_nothing", "cube_vote", "rate reminders", "проголосуй")) or low.startswith("vote:"):
-        return "vote"
-    if any(x in low for x in ("cube_harvest", "cube duty", "task cube", "cube_nothing", "author cube core")) or low.startswith(("куб:", "cube:")):
-        return "cube"
-    if any(x in low for x in ("profile_candidate", "profile_conflict", "profile_unconfirmed", "open profile duties")) or low.startswith("profile:"):
-        return "profile"
-    if "profile_fact" in low:
-        return "profile_fact"
-    if "l2" in low and any(x in low for x in ("l2_summary", "l2_action", "l2_ok", "l2 due", "l2 is due", "l2 overdue", "l2:")):
-        return "l2"
-    if "l1" in low or "summary" in low:
-        return "l1"
-    if "missed" in low:
-        return "missed"
-    return "other"
 
 
 def _canon_kind(raw_kind):
     return "profile" if raw_kind == "profile_fact" else raw_kind
 
 
-def _rule_overdue_counts(resp):
-    counts = {}
-    for d in (resp.get("duties") or []) if isinstance(resp, dict) else []:
-        items = (d.get("rules") or []) if (isinstance(d, dict) and d.get("id") == "duty_rules") else ([d] if isinstance(d, str) else [])
-        for r in items:
-            if not isinstance(r, str):
-                continue
-            m = _OVERDUE_RULE_RE.match(r.strip())
-            if m and m.group(2):
-                k = m.group(1).lower()
-                counts[k] = max(int(counts.get(k) or 0), int(m.group(2)))
-    return counts
 
 
-def _hang_turns(kind, item, open_counts=None, nag_counts=None, rule_counts=None):
-    vals = [1]
-    for mapping in (open_counts, nag_counts, rule_counts):
-        if isinstance(mapping, dict) and mapping.get(kind):
-            try:
-                vals.append(int(mapping[kind]))
-            except (TypeError, ValueError):
-                pass
-    if isinstance(item, dict):
-        for fld in ("turns_hanging", "hanging", "age", "ignored"):
-            if item.get(fld) is not None:
-                try:
-                    vals.append(int(item[fld]))
-                except (TypeError, ValueError):
-                    pass
-        if kind == "vote" and str(item.get("source") or "").lower() == "rate" and item.get("n"):
-            try:
-                vals.append(int(item["n"]))
-            except (TypeError, ValueError):
-                pass
-        text = " ".join(str(item.get(k) or "") for k in ("do", "close", "note", "text", "overdue"))
-    elif isinstance(item, str):
-        text = item
-    else:
-        text = ""
-    if text:
-        for pat in _HANG_PATTERNS:
-            for m in pat.finditer(text):
-                try:
-                    vals.append(int(m.group(1)))
-                except (TypeError, ValueError):
-                    pass
-    return max(1, max(vals))
 
 
-def _is_overdue_item(kind, raw_kind, item, hang, resp, rule_counts):
-    if rule_counts.get(kind):
-        return True
-    if isinstance(item, dict):
-        if item.get("overdue") or item.get("id") in ("l1_overdue", "l2_overdue"):
-            return True
-        blob = " ".join(str(item.get(k) or "") for k in ("do", "close", "text")).lower()
-    else:
-        blob = str(item or "").lower()
-    if "overdue" in blob or "error: pending_" in blob:
-        return True
-    if kind == "l1":
-        sd = resp.get("summary_due") if isinstance(resp, dict) else None
-        try:
-            if isinstance(sd, dict) and int(sd.get("l1_pending") or 0) >= 20:
-                return True
-        except (TypeError, ValueError):
-            pass
-    return raw_kind != "profile_fact" and hang >= 3
 
 
 def _collect_step_duties(resp, closed_duty=None):
@@ -1349,115 +746,6 @@ def _collect_step_duties(resp, closed_duty=None):
     return candidates
 
 
-def _step_close_action(kind, raw_kind, item, hang, resp):
-    from app.t89_rules import summary_ready_call
-    tag = "(hanging %d %s)" % (hang, "turn" if hang == 1 else "turns")
-    sd = resp.get("summary_due") if isinstance(resp, dict) else None
-    built = resp.get("summary_build") if isinstance(resp, dict) else None
-    if kind == "l1":
-        if isinstance(built, dict) and int(built.get("level") or 1) == 1 and built.get("ready_call"):
-            ready = built["ready_call"]
-        else:
-            ids = ""
-            where = "summary_build.source_event_ids"
-            if isinstance(sd, dict) and (sd.get("l1_source_event_ids") or sd.get("source_event_ids")):
-                ids = sd.get("l1_source_event_ids") or sd.get("source_event_ids") or ""
-                if sd.get("l1_source_event_ids"):
-                    where = "summary_due.l1_source_event_ids"
-            elif isinstance(item, dict) and item.get("source_event_ids"):
-                ids = item.get("source_event_ids") or ""
-            ready = summary_ready_call(1, ids, where=where)
-        return "close duty l1: %s %s" % (ready, tag)
-    if kind == "l2":
-        manual_failed2 = (
-            isinstance(built, dict)
-            and int(built.get("level") or 1) == 2
-            and not built.get("ok")
-            and "draft" not in (built.get("missing") or [])
-        )
-        if manual_failed2 and built.get("ready_call"):
-            return 'close duty l2: %s with profile_review={"ops":[...]} %s' % (built["ready_call"], tag)
-        if isinstance(resp, dict) and resp.get("l2_draft"):
-            return (
-                'close duty l2: call turn(l2_edit="<your headlines>", '
-                'profile_review={"no_changes":true,"reason":"<>=20 chars>"}) %s' % tag
-            )
-        src_ref = "see summary_due.l1_source_event_ids" if (isinstance(sd, dict) and sd.get("l1_source_event_ids")) else "<ev ids>"
-        return (
-            'close duty l2: call turn(l2_summary="<headlines + open items>", source_event_ids=%s, '
-            'profile_review={"ops":[...]}) %s' % (src_ref, tag)
-        )
-    if kind == "profile":
-        if isinstance(item, dict):
-            pkind = str(item.get("kind") or "").strip().lower()
-            did = str(item.get("id") or "").strip()
-            ev = str(item.get("event_id") or "this").strip() or "this"
-            pids = item.get("ids") or []
-            pid0 = str(pids[0]) if (isinstance(pids, list) and pids) else "prof:<id>"
-            if raw_kind == "profile_fact" or did == "profile_fact":
-                return (
-                    'close duty profile: call turn(profile=[{"op":"add","kind":"rule","text":"<rule>",'
-                    '"scope":"global","ev":["this"]}]) or profile_fact="no" %s' % tag
-                )
-            if pkind == "profile_conflict":
-                extra = ',"duty_id":"%s"' % did if did else ""
-                return (
-                    'close duty profile: call turn(profile=[{"op":"supersede","id":"%s","kind":"rule",'
-                    '"text":"<rule>","scope":"global","ev":["this"]%s}]) %s' % (pid0, extra, tag)
-                )
-            if pkind == "profile_unconfirmed":
-                extra = ',"duty_id":"%s"' % did if did else ""
-                return (
-                    'close duty profile: call turn(profile=[{"op":"confirm","id":"%s"%s}]) '
-                    'or profile=[{"op":"retract","id":"%s","reason":">=5 chars"%s}] %s'
-                    % (pid0, extra, pid0, extra, tag)
-                )
-            if pkind == "profile_candidate" or did.startswith("pd_"):
-                return (
-                    'close duty profile: call turn(profile=[{"op":"add","kind":"rule","text":"<rule>",'
-                    '"scope":"global","ev":["%s"]}]) or op="dismiss" with duty_id="%s" %s'
-                    % (ev, did or "<duty_id>", tag)
-                )
-        return (
-            'close duty profile: call turn(profile=[{"op":"add","kind":"rule","text":"<rule>","scope":"global",'
-            '"ev":["this"]}]) or turn(duty="rule_profile", duty_reason="<why>") %s' % tag
-        )
-    if kind == "unsealed":
-        ref = "<ref>"
-        if isinstance(item, dict) and item.get("refs"):
-            r0 = item["refs"][0] if isinstance(item["refs"], list) else item["refs"]
-            ref = str(r0).split(" (", 1)[0].strip()[:32] or "<ref>"
-        return (
-            'close duty unsealed: call turn(recap=[{"ref":"%s","user":"<msg>","answer":"<sent reply>"}]) '
-            'or turn(duty="unsealed_gap_nothing", duty_reason="<why>") %s' % (ref, tag)
-        )
-    if kind == "missed":
-        ref = "<ref>"
-        if isinstance(item, dict) and item.get("refs"):
-            ref = str(item.get("refs")).split(",")[0].strip()[:32] or "<ref>"
-        return 'close duty missed: call turn(recap=[{"ref":"%s","user":"<msg>","answer":"<reply>"}], msg_ref="tNNNu") %s' % (
-            ref, tag
-        )
-    if kind == "sensitive":
-        return 'close duty sensitive: call turn(sensitive="<exact secret>|...") or turn(duty="rule_sensitive", duty_reason="<why>") %s' % tag
-    if kind == "critical":
-        return 'close duty critical: call turn(critical="<lasting fact>") or turn(duty="rule_critical", duty_reason="<why>") %s' % tag
-    if kind == "cube":
-        b = _blob(item).lower()
-        if "cube_harvest" in b or (isinstance(item, dict) and "cube_harvest" in item):
-            return 'close duty cube: call cube_create(...) or turn(duty="cube_harvest", duty_reason="nothing: <why>") or duty="cube_nothing" %s' % tag
-        return 'close duty cube: call cube_create(...) or turn(duty="cube_nothing", duty_reason="<why>") %s' % tag
-    if kind == "vote":
-        m = _CUBE_ID.search(_blob(item))
-        cid = m.group(0) if m else "<cube_id>"
-        return 'close duty vote: call cube_vote(cube_id="%s", vote=1) or turn(duty="vote_nothing", duty_reason="<why>") %s' % (
-            cid, tag
-        )
-    if kind == "search_as":
-        return 'close duty search_as: call turn(search_as="<3-8 word meaning>") or turn(search_as="-") %s' % tag
-    if kind == "draft_summary":
-        return 'close duty draft_summary: call turn(draft_summary="<5-8 words: action and outcome>") %s' % tag
-    return "close duty %s: %s %s" % (kind, _close_line(item, hang), tag)
 
 
 def _clean_step_line(line, sensitive=None):
@@ -1471,34 +759,6 @@ def _clean_step_line(line, sensitive=None):
     return out
 
 
-def next_step_for(resp, message="", closed_duty=None, open_counts=None, nag_counts=None, sensitive=None):
-    """Name the single most urgent open duty's concrete close action and hang count.
-
-    kind=other and soft textbook rules never drive the line. Closed duties on
-    this turn are skipped. Always one compact line, scrubbed of secrets.
-    """
-    from app.t89_rules import search_first_line
-    candidates = _collect_step_duties(resp, closed_duty=closed_duty)
-    if candidates:
-        rule_counts = _rule_overdue_counts(resp)
-        best = None
-        for idx, (ck, rk, item) in enumerate(candidates):
-            hang = _hang_turns(ck, item, open_counts=open_counts, nag_counts=nag_counts, rule_counts=rule_counts)
-            base = _STEP_URGENCY.get(rk, _STEP_URGENCY.get(ck, 10))
-            overdue = 5 if _is_overdue_item(ck, rk, item, hang, resp, rule_counts) else 0
-            is_dict = 1 if isinstance(item, dict) else 0
-            key = (base + overdue, hang, is_dict, -idx)
-            if best is None or key > best[0]:
-                best = (key, ck, rk, item, hang)
-        _key, ck, rk, item, hang = best
-        return _clean_step_line(_step_close_action(ck, rk, item, hang, resp), sensitive=sensitive)
-    window = (resp.get("window") if isinstance(resp, dict) else None) or {}
-    weak = not (resp.get("facts") if isinstance(resp, dict) else None)
-    if window and weak:
-        return _clean_step_line("search first with since=%s until=%s" % (window.get("since"), window.get("until")), sensitive=sensitive)
-    if weak:
-        return _clean_step_line(search_first_line(message), sensitive=sensitive)
-    return "answer"
 
 
 def _asks_past(message):
@@ -1873,40 +1133,6 @@ def resolve_l1_ids(agent_raw, shown_raw, stored_raw, auto_raw, events_path=""):
     }
 
 
-def l1_cover_decision(summary_text, named_rowids, head_rowid, same_turn_rowids):
-    """Whether this L1 moves the watermark to the current head.
-
-    A valid summary covers the just-stored event and earlier rows in this
-    turn (recap included), not only the ids the agent managed to paste.
-    An empty summary, or one with no named row and no same-turn row, does
-    not move the watermark and says why.
-    """
-    text = " ".join(str(summary_text or "").split())
-    named = []
-    for x in named_rowids or []:
-        try:
-            named.append(int(x))
-        except (TypeError, ValueError):
-            continue
-    same = []
-    for x in same_turn_rowids or []:
-        try:
-            n = int(x)
-        except (TypeError, ValueError):
-            continue
-        if n:
-            same.append(n)
-    try:
-        head = int(head_rowid or 0)
-    except (TypeError, ValueError):
-        head = 0
-    if not text:
-        return {"ok": False, "to_rowid": None, "from_rowid": None, "error": "l1_summary is empty"}
-    if not named and not same:
-        return {"ok": False, "to_rowid": None, "from_rowid": None, "error": "l1_summary was not tied to a stored event"}
-    if not head:
-        return {"ok": False, "to_rowid": None, "from_rowid": None, "error": "l1_summary was not tied to a stored event"}
-    return {"ok": True, "to_rowid": head, "from_rowid": min(named) if named else min(same), "error": ""}
 
 
 def load_frozen_ids(db, user, session):
@@ -1927,80 +1153,12 @@ def pack_db_for_server():
     return ""
 
 
-def l1_cover_rowids(conn, explicit_ids, user_id, frozen_ids):
-    """Rowids for an L1 cover.
-
-    A non-empty explicit id list is used as given. Zero resolved rows stay empty.
-    An empty explicit list uses the frozen set, then the uncovered window.
-    """
-    def rows_for(ids):
-        norm = []
-        for raw in ids or []:
-            s = str(raw or "").strip()
-            if not s:
-                continue
-            if "::" not in s and user_id:
-                s = str(user_id) + "::" + s.replace("ev:", "")
-            norm.append(s)
-        if not norm:
-            return []
-        q = "SELECT rowid FROM event_metadata WHERE event_id IN (%s)" % ",".join("?" * len(norm))
-        return [r[0] for r in conn.execute(q, norm).fetchall()]
-
-    if isinstance(explicit_ids, str):
-        explicit = [x.strip() for x in explicit_ids.replace(",", " ").split() if x.strip()]
-    else:
-        explicit = [str(x).strip() for x in (explicit_ids or []) if str(x or "").strip()]
-    if explicit:
-        return rows_for(explicit)
-    if isinstance(frozen_ids, str):
-        frozen = [x.strip() for x in frozen_ids.replace(",", " ").split() if x.strip()]
-    else:
-        frozen = [str(x).strip() for x in (frozen_ids or []) if str(x or "").strip()]
-    found = rows_for(frozen) if frozen else []
-    if found:
-        return found
-    try:
-        to = conn.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()
-        watermark = int(to[0] or 0) if to else 0
-    except Exception:
-        watermark = 0
-    return [r[0] for r in conn.execute(
-        "SELECT rowid FROM event_metadata WHERE rowid>? ORDER BY rowid", (watermark,)
-    ).fetchall()]
 
 
-def apply_l1_cover(conn, summary_text, named_rowids, same_turn_rowids, session_id, head=None):
-    """Write summary_l1.to_rowid on conn when the summary covers this head. No /data/skv path."""
-    if head is None:
-        row = conn.execute("SELECT MAX(rowid) FROM event_metadata").fetchone()
-        head = row[0] if row and row[0] else 0
-    decision = l1_cover_decision(summary_text, named_rowids, head, same_turn_rowids)
-    if decision.get("ok") and session_id:
-        conn.execute(
-            "UPDATE summary_l1 SET from_rowid=?, to_rowid=? WHERE session_id=?",
-            (decision["from_rowid"], decision["to_rowid"], session_id),
-        )
-    return decision
 
 
-def seal_first(obj):
-    """Compact turn JSON keeps seal as the first key. Other objects stay as they are."""
-    if not isinstance(obj, dict) or obj.get("compact") is not True or "seal" not in obj:
-        return obj
-    if next(iter(obj), None) == "seal":
-        return obj
-    return {"seal": obj.get("seal"), **{k: v for k, v in obj.items() if k != "seal"}}
 
 
-def copy_l1_error(resp, saved):
-    """A rejected L1 or L2 stays visible on the turn reply."""
-    if isinstance(resp, dict) and isinstance(saved, dict):
-        if saved.get("l1_error"):
-            resp["l1_error"] = saved["l1_error"]
-        if saved.get("l2_error") and not resp.get("l2_error"):
-            resp["l2_error"] = saved["l2_error"]
-    return resp
 
 
 def covered_with_recap(param_ids, recap_ids):
@@ -2139,88 +1297,8 @@ def recent_session_ids(user, session, n=_SESSION_TAIL):
         return []
 
 
-def _spread(rows, n):
-    rows = list(rows or [])
-    if len(rows) <= n:
-        return rows
-    if n <= 1:
-        return rows[:1]
-    if n == 2:
-        return [rows[0], rows[-1]]
-    mid = rows[len(rows) // 2]
-    return [rows[0], mid, rows[-1]]
 
 
-def _load_window_shelf(user, window):
-    """2-3 events plus the L1/L2 that cover them. Never creates an account db."""
-    if not user or not window:
-        return []
-    try:
-        from app import shelves
-        path = os.path.join(shelves.BASE_DIR, shelves._name(user) + ".db")
-        if not os.path.isfile(path):
-            return []
-        from app.search_window import collect
-        bounds = {
-            "since": window.get("since"), "until": window.get("until"),
-            "since_kind": "date", "until_kind": "date", "window_set": True,
-        }
-        rows = [r for r in collect(user, bounds, db=path) if (r.get("content") or "").strip()]
-        picked = _spread(rows, 3)
-        if not picked:
-            return []
-        facts = []
-        conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
-        try:
-            ids = [r["id"] for r in picked]
-            qmarks = ",".join("?" * len(ids))
-            rids = [r[0] for r in conn.execute(
-                "SELECT rowid FROM event_metadata WHERE event_id IN (%s)" % qmarks, ids)]
-            l1s, l2s = [], []
-            if rids:
-                lo, hi = min(rids), max(rids)
-                try:
-                    l1s = conn.execute(
-                        "SELECT session_id, topic, summary_text FROM summary_l1 "
-                        "WHERE to_rowid >= ? AND from_rowid <= ? LIMIT 2",
-                        (lo, hi),
-                    ).fetchall()
-                except Exception:
-                    l1s = []
-                try:
-                    l2s = conn.execute(
-                        "SELECT id, text FROM summary_l2_blocks "
-                        "WHERE to_rowid >= ? AND from_rowid <= ? AND source != 'legacy_summary_l2' LIMIT 2",
-                        (lo, hi),
-                    ).fetchall()
-                except Exception:
-                    l2s = []
-        finally:
-            conn.close()
-        stamp = str(picked[0].get("date") or "")[:16]
-        for sess, topic, text in l1s:
-            body = ("%s: %s" % (topic or "", text or "")).strip(": ").strip()
-            if body:
-                facts.append({
-                    "ev": "l1:%s" % (sess or "win"), "time": stamp,
-                    "fact": "[l1] " + body[:400], "layer": "l1",
-                })
-        for lid, text in l2s:
-            if text:
-                facts.append({
-                    "ev": "l2:%s" % lid, "time": stamp,
-                    "fact": "[l2] " + str(text)[:400], "layer": "l2",
-                })
-        for r in picked:
-            facts.append({
-                "ev": str(r.get("id") or "").split("::")[-1],
-                "time": str(r.get("date") or "")[:16],
-                "fact": str(r.get("content") or "")[:400],
-                "layer": "event",
-            })
-        return [f for f in facts if f.get("ev") and f.get("fact")]
-    except Exception:
-        return []
 
 
 def _window_pack(ctx, user, window):

@@ -68,7 +68,7 @@ class TestItem11(unittest.TestCase):
         root = os.path.join(os.path.dirname(__file__), "..", "src", "app")
         with open(os.path.join(root, "context_assembler.py"), encoding="utf-8") as fh:
             rank = fh.read()
-        with open(os.path.join(root, "turn_pack.py"), encoding="utf-8") as fh:
+        with open(os.path.join(root, "turn_pack", "core.py"), encoding="utf-8") as fh:
             pack = fh.read()
         self.assertIn("SKV_VOCAB_FALLBACK", rank)
         self.assertIn("augment_fused", rank)

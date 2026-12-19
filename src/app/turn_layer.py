@@ -15,6 +15,7 @@ TOKEN_STEP_ONE = 5000
 
 PROTECTED = (
     "seal", "duty", "duties", "duty_now", "gate_info", "context_gate",
+    "duty_result",
     "error", "ok", "status", "verdict", "mode", "turn_mode",
     "used_ids", "used_fact_ids", "event_id", "next_step",
     "ctx", "memory", "profile_errors", "board_error",

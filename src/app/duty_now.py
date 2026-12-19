@@ -28,6 +28,7 @@ _PRIORITY = {
     "unsealed": 5,
     "cube": 6,
     "vote": 7,
+    "sync": 7,
     "other": 8,
 }
 _LABEL = {1: "P1", 2: "P2", 3: "P3", 4: "P4", 5: "P5", 6: "P5", 7: "P5", 8: "P5"}
@@ -85,6 +86,8 @@ def ack_to_duty(duty_ack, duty_reason=""):
         return "cube_nothing"
     if head == "vote":
         return "vote_nothing"
+    if head in ("l1_nothing", "l2_nothing", "sync_nothing"):
+        return head
     return ""
 
 
@@ -308,6 +311,8 @@ def _kind_of(duty):
         return "unsealed"
     if "profile" in blob:
         return "profile"
+    if did in ("sync", "while_away", "handoff") or "while_away" in blob or "handoff" in blob:
+        return "sync"
     if did in ("l2", "l2_summary") or ("l2" in blob and "l1" not in blob):
         return "l2"
     if did in ("l1", "l1_overdue", "summary_due") or "l1" in blob or "summary_due" in blob:
@@ -416,6 +421,16 @@ def collect(resp, state):
         if not str(item.get("do") or "").strip() and kind != "cube":
             continue
         items.append(item)
+    away = resp.get("while_away")
+    if away:
+        away_ids = _ids_of(resp.get("while_away_ids") or "")
+        items.append({
+            "kind": "sync",
+            "id": "sync",
+            "while_away": away if isinstance(away, str) else str(away)[:240],
+            "source_event_ids": away_ids,
+            "do": "turn(recap=[{ref,user,answer}]) or duty=sync_nothing with a reason",
+        })
     rejected = state.get("rejected")
     if isinstance(rejected, dict) and rejected.get("id"):
         rkind = str(rejected.get("kind") or rejected.get("id") or "")
@@ -488,6 +503,10 @@ def _render(item, state, queued, author=""):
         draft = {"cube_id": item.get("cube_id") or "", "how": item.get("how") or ["Vote on the cube you used."]}
     elif kind == "profile":
         draft = {"ids": list(item.get("row_ids") or []), "how": item.get("how") or []}
+    elif kind == "sync":
+        draft = {"how": item.get("how") or ["Cite peer [ev:id@agent] or skip with sync_nothing."]}
+        item = dict(item)
+        item["do"] = item.get("do") or "turn(recap=[{ref,user,answer}]) or duty=sync_nothing with a reason"
     out = {
         "id": item.get("id") or kind,
         "kind": kind,
@@ -498,6 +517,13 @@ def _render(item, state, queued, author=""):
         "do": item.get("do") or "",
         "draft": draft,
     }
+    try:
+        from app.duty_recipes import attach as _recipe_attach
+        _recipe_attach(out, item, author=author)
+        if not str(out.get("do") or "").strip() and out.get("recipe"):
+            out["do"] = str((out["recipe"] or {}).get("how") or "")
+    except Exception:
+        pass
     if item.get("n") is not None:
         out["n"] = item["n"]
     if item.get("refs"):
@@ -621,6 +647,22 @@ def _close_result(resp, ctx):
                 return None
             return {"status": "ACCEPTED", "id": "unsealed", "kind": "unsealed"}
         reason = str(ctx.get("duty_reason") or req.get("duty_reason") or "")
+        try:
+            from app.duty_recipes import is_nothing_duty as _is_n, nothing_kind as _nk
+        except Exception:
+            _is_n, _nk = lambda d: False, lambda d: ""
+        if _is_n(ack):
+            nkind = _nk(ack) or "other"
+            if len(reason.strip()) < 5:
+                return {
+                    "status": "REJECTED",
+                    "id": nkind,
+                    "kind": nkind,
+                    "missing": [{"field": "duty_reason", "hint": "nothing_exit needs duty_reason of at least 5 characters"}],
+                }
+            if not_saved or is_context:
+                return None
+            return {"status": "ACCEPTED", "id": nkind, "kind": nkind if nkind in _PRIORITY else "other"}
         norm_kind = "cube" if kind in _HARVEST_ACKS else kind
         if norm_kind in ("cube", "vote") and len(reason.strip()) < 5:
             return {
@@ -632,6 +674,27 @@ def _close_result(resp, ctx):
         if not_saved or is_context:
             return None
         return {"status": "ACCEPTED", "id": ack, "kind": norm_kind if norm_kind in _PRIORITY else "other"}
+    duty_raw = str(req.get("duty") or ctx.get("duty") or "").strip()
+    if duty_raw:
+        try:
+            from app.duty_recipes import is_nothing_duty, nothing_kind, NOTHING_MIN
+        except Exception:
+            is_nothing_duty = lambda d: False  # noqa: E731
+            nothing_kind = lambda d: ""  # noqa: E731
+            NOTHING_MIN = 5
+        if is_nothing_duty(duty_raw):
+            reason = str(ctx.get("duty_reason") or req.get("duty_reason") or "")
+            nkind = nothing_kind(duty_raw) or "other"
+            if len(reason.strip()) < NOTHING_MIN:
+                return {
+                    "status": "REJECTED",
+                    "id": nkind,
+                    "kind": nkind,
+                    "missing": [{"field": "duty_reason", "hint": "nothing_exit needs duty_reason of at least %d characters" % NOTHING_MIN}],
+                }
+            if not_saved or is_context:
+                return None
+            return {"status": "ACCEPTED", "id": nkind, "kind": nkind if nkind in _PRIORITY else "other"}
     return None
 
 
@@ -716,7 +779,7 @@ def _key(user, session):
     return (str(user or "env") + "|" + str(session or "s"))[:160]
 
 
-_GATE_KINDS = ("l1", "l2", "profile", "unsealed", "cube", "vote")
+_GATE_KINDS = ("l1", "l2", "profile", "unsealed", "cube", "vote", "sync")
 
 
 def _gateable(item, author=""):
@@ -755,7 +818,7 @@ def apply(resp, ctx=None):
     if rate_just is None:
         rate_just = take_rate_nudged()
     req = request()
-    for name in ("l2_edit", "l1_edit", "l1_summary", "l2_summary", "l1_ok", "l2_ok", "l1_action", "l2_action", "duty_ack", "unsealed_ack", "urgent_context", "profile_sent", "duty_reason"):
+    for name in ("l2_edit", "l1_edit", "l1_summary", "l2_summary", "l1_ok", "l2_ok", "l1_action", "l2_action", "duty_ack", "unsealed_ack", "urgent_context", "profile_sent", "duty_reason", "duty"):
         if name not in ctx and name in req:
             ctx[name] = req[name]
     own_state = "state" not in ctx

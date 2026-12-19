@@ -3258,6 +3258,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
             urgent_context=urgent_context or "",
             profile_sent=profile not in (None, "", [], {}),
             duty_reason=duty_reason or "",
+            duty=duty or "",
             message=user_message or "",
         )
         _dn.store_stitched("", "")

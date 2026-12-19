@@ -4391,6 +4391,7 @@ def _step_zero_pages() -> list:
     if src not in sys.path:
         sys.path.insert(0, src)
     from app.memory_pack888 import STEP_ZERO_PAGE_TEXT, assemble_step_zero
+    from app.step_zero_sync import MEMORY_SYNC
     last = _last_seal_fresh()
     pblock = ""
     try:
@@ -4426,14 +4427,15 @@ def _step_zero_pages() -> list:
     except Exception:
         offer = ""
     offer_bit = ("\n\n" + offer + "\n") if offer else ""
-    fixed = len(USE_TURN) + len(offer_bit) + len(note) + 300 + len(links) + len(pblock)
+    sync_bit = "\n" + MEMORY_SYNC if MEMORY_SYNC else ""
+    fixed = len(USE_TURN) + len(offer_bit) + len(sync_bit) + len(note) + 300 + len(links) + len(pblock)
     if fixed + len(btext) > BUDGET:
         btext = _board_step_zero_text(max(600, BUDGET - fixed - 150), bpart)
     over = fixed + len(btext) - BUDGET
     if over > 0 and pblock:
         pblock = _trim_words(pblock, max(400, len(pblock) - over)) + "\n(full profile: memory_search(query=prof:list))"
     t = _tr(); t["sz"] = [{"event_id": e, "summary": ""} for e in raw_ids]; t["sz_t"] = _time.time()
-    p1 = (USE_TURN + offer_bit + note +
+    p1 = (USE_TURN + offer_bit + sync_bit + note +
           "\n\nCONSTITUTION (" + _const_version() + "): full CUBE 00-04 and CUBE 05 are inside the PACK888 pages, once. turn is allowed while those pages remain." +
           ("\n\n" + pblock if pblock else "") +
           btext +

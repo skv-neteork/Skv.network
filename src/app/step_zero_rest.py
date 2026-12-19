@@ -100,6 +100,7 @@ def build_pages(user_id, user_db="", shared_db=""):
             offer = (OFFER or "").strip()
         except Exception:
             offer = ""
+        from app.step_zero_sync import MEMORY_SYNC
         intro = ((offer + "\n\n") if offer else "") + (
             "HOW TO WORK: one start order: constitution_install(user_confirmed=true) if not installed, "
             "then identify(name), then read every step_zero page until done=true, then turn on every user message. "
@@ -108,7 +109,8 @@ def build_pages(user_id, user_db="", shared_db=""):
             "Order: constitution, profile, L2, L1, raw records, open_items, access counter. "
             "Critical marks are CRITICAL: heading lines inside L2/L1; open_items lists open board items only. "
             "Concatenate the text under each PACK888 line, in order. "
-            "A page break does not end a record.\n"
+            "A page break does not end a record.\n\n"
+            + MEMORY_SYNC
         )
         # Constitution is the first block of the pack. A second copy at the end
         # would move whenever the tail grows, so it is not appended again.

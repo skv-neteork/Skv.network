@@ -3200,47 +3200,10 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          l1_ok: bool = False, l1_edit: str = "", l2_ok: bool = False, l2_edit: str = "",
          duty_status: str = "", l1_action: str = "", l2_action: str = "",
          duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "") -> str:
-    """ONE CALL PER TURN: self-check context + save + seal. Write your draft privately, then call
-    turn(user_message=<exact user text>, draft=<draft>) BEFORE the user sees it.
-    The server does NOT judge the meaning of the draft. It returns: memory facts with [ev:id] (deduped, latest only),
-    relevant cubes (id + essence) and a self_check checklist - YOU check the draft against them.
-    Deterministic server checks only: every [ev:id] in the draft must exist in this account's memory, else
-    verdict=revise with invalid_ids (nothing saved); otherwise the turn is saved and the server seal is returned.
-    If the self-check makes you change the answer: call turn again with the same user_message and the new draft
-    (it replaces the saved version, same seal). Without draft: context only (facts, cubes, checklist), nothing saved.
-    duty=cube_nothing|vote_nothing|l1_nothing|l2_nothing|sync_nothing + duty_reason; task_done=true at task end; critical=<lasting fact; several: separate with " | ">; sensitive=<exact secret strings in this turn, "|"-separated: masked as [SECRET] before saving>. YOU write L1/L2/critical/sensitive; the server is only a late fallback (source=server_fallback).
-    L1/L2 are YOUR job (the server does not write the summary): when summary_due says so (about every 15 turns) or a topic
-    closes, send l1_summary="<stages: done / decided / outcome>". l1_edit= also works. l1_ok and l1_action do not accept a stored draft.
-    Omit source_event_ids and the server stitches the >>> marks. l2_edit= or l2_summary= closes L2 the same way.
-    COMPACT MODE (opt-in, compact=true): self-check FIRST, then send the FINAL answer once as answer=<final text>
-    (draft= stays a backward-compatible alias). It is saved verbatim and sealed but never echoed back. Optional
-    draft_summary=<5-8 words: what you checked, changed or decided, and the result> is stored on the previous event. search_as=<3-8 words of what the user MEANS, or exactly -. A short line without it is saved and comes back status=revise with no facts and no seal; resend only search_as. facts: max 3, only strong hits (>=0.7 of best score), each
-    whole when short (<=~300 chars, longer ones cut), ending with [ev:id]; no facts -> facts_note "not in memory". cubes and self_check are returned only when changed since this session's last
-    turn; otherwise only cubes_version / checklist_version (+ *_unchanged=true): reuse the ones you already have.
-    Seal, [ev:id] check, saving and summary_due/duties are identical in both modes.
-    PROFILE (lasting rules about HOW to work with the user): profile=<JSON list of ops> when the user states/changes one:
-    [{"op":"add","kind":"prohibition|rule|decision|preference|identity","text":"<one rule>","scope":"global|project:<x>|topic:<x>","ev":["this"]}],
-    {"op":"supersede","id":"p_..","text":..,"reason":..}, {"op":"retract","id":..,"reason":..}, {"op":"confirm","id":..}, {"op":"dismiss","duty_id":"pd_..","reason":..}.
-    ev "this" = the current turn. No secrets/contacts in profile text (use vault). With l2_summary also send
-    profile_review=<JSON {"ops":[...]} or {"no_changes":true,"reason":"<why, >=20 chars>"}> (warn-only for the first 3 L2, then L2 is rejected without it).
-    msg_ref=<client message id of this user message, e.g. "t648u"> (optional, recommended): lets the server spot answers that went out without turn.
-    note='-' on most turns. A real note is a durable decision, done <ID>: result, cancel <ID>: reason, update <ID>: text, map: text, map_ok, or conn: service names and owners (no secrets). Changing the answer now = call turn again with the same user_message and the new draft.
-    SINGLE-CALL MODE (recommended, fewest calls): turn(user_message=<new user text>, msg_ref=<its id>, recap=[{"ref":"t738u","user":"<previous user text>","answer":"<your PREVIOUS answer exactly as sent>"}])
-    without draft/answer: the server saves that previous turn verbatim and seals it, and returns in ONE reply the context for the
-    new message (facts with [ev:id], cubes, self_check, profile) + "seal" (for the saved previous turn): end your new reply with it.
-    One-step lag: the reply you write now is saved by your next call. A ref already sealed via draft/answer is not sealed twice.
-    recap may be a JSON list or a JSON string. With draft/answer present, recap keeps its old role: one-line recaps of answers
-    that went out without turn (missed_turns duty; also "ref: ask => answer" lines), saved as topic=recap, no seal.
-    Duties missed_turns / profile_candidate / profile_conflict / profile_unconfirmed come back in duties: resolve them. cube_harvest (about every 3 days) is a reminder to publish proven skills as carrier=skill cubes (rewrite platform or third-party text in your own words, never copy verbatim) plus new experience: cube_get the live author cube cube_8ca30802c689 (chain root cube_3de96286fc73, or its latest version), or duty=skills_none / duty=cube_harvest with a reason; skills_harvest and skills_skip also close it.
-    The first turn of a session returns everything. Later turns return only what changed or matters now: empty
-    fields, the static self_check and repeated board/profile items are left out (profile_digest + the 1-2 matching
-    rows stay). verbose=true returns the full response any time. turn_stats() shows sizes and second_look stats.
-    BIG TASKS: when you start a notable task (routine excluded) send an L1 "started task: <what, in general terms>" (l1_task="start" is optional);
-    when it is done send an L1 "finished, solution: <what worked>" (l1_task="end"). The server scrubs it and opens a task cube, or suggests an existing
-    experience cube right away; the end turns it into an experience cube. A duties item {id:task_cube, note} reports it; other agents' answers arrive there too.
-    duties may hold {id:duty_rules, rules:[...]}: 1-2 short rules (what / when / how) for L1, critical, L2, cube, sensitive, vote, profile. You decide
-    from the chat when they apply. "Overdue duty <duty> (reminded <k> times)" = do it now, or dismiss it: duty=rule_<duty> + duty_reason.
-    Close one debt with l2_edit or l1_summary (the server stitches every >>> mark; there is no server draft). duty_ack closes a non-summary debt (cube and vote need duty_reason of at least 5 characters). unsealed_ack=all covers the open gap. urgent_context=1 returns full facts once per 10 turns."""
+    """Skill+hook (never compressed in chat). Call turn before every user-visible reply.
+    compressed=true after step_zero or a context compress (server also auto-fires step_one after a long gap).
+    Loop: check facts (search more if thin), close duty_now, put hits in used_ids, end with the seal.
+    note='-' usually; remind 10t: do | why | close ; remind tomorrow: do; remind done <id>. recap=[{ref,user,answer}]."""
     _dn_tok = None
     try:
         from app import duty_now as _dn
@@ -3365,7 +3328,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
         _fin = _room_finish_turn(res, agent_token, session_id, context_state, kind, _gsrc, recap, duty, duty_reason)
     else:
         _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty, duty_reason)
-    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap)
+    _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap, note=note)
     _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=compact)
     _res_t93 = _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
     _res_t93 = _topics_strip(_res_t93)   # chat mode: drop board/desk/duties/cube reminders (revised 13.12)
@@ -3380,7 +3343,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     return _res_t93
 
 
-def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap=""):
+def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap="", note="-"):
     """Fact diet, window, duties, desk and next_step. After _bl_add so the language rule is visible. Never fails the turn."""
     try:
         o = json.loads(res) if isinstance(res, str) else res
@@ -3415,6 +3378,8 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "l2_reject": l2_reject,
             "draft_summary": str(draft_summary or ""),
             "recap": recap or "",
+            "note": note or "-",
+            "reminder_status": reminder_status or "",
             "note_event_id": _sid(_tr().get("last_eid") or ""),
             "load_portfolio": True,
             "actor": actor or "",

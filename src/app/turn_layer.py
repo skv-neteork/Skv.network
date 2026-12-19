@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import time
 from datetime import date
+
+STEP_ONE_GAP_SEC = max(60, int(os.environ.get("SKV_STEP_ONE_GAP_SEC", "3600") or "3600"))
 
 LAYER_EVERY = 10
 FACT_N = 10
@@ -20,7 +24,7 @@ PROTECTED = (
     "used_ids", "used_fact_ids", "event_id", "next_step",
     "ctx", "memory", "profile_errors", "board_error",
     "board_version", "active_project", "project_folder", "project_profile", "pinned", "agents_alert",
-    "layer_tokens", "layer_mode", "step_one",
+    "layer_tokens", "layer_mode", "step_one", "reminders",
 )
 
 _BDAY = re.compile(r"рожден|birthday|годовщин|anniversar|юбиле", re.I)
@@ -31,6 +35,32 @@ _TRIM_KEYS = (
     "profile_digest", "search_language_rule", "constitution_full",
     "constitution_manifest", "self_check", "window_hint",
 )
+
+
+def _recap_empty(recap):
+    if recap is None:
+        return False
+    if recap in ("", [], {}, ()):
+        return True
+    if isinstance(recap, str) and recap.strip() in ("", "[]", "{}", "null"):
+        return True
+    return False
+
+
+def auto_step_one(st, recap=None, first=False, existed=False, now=None, gap_sec=None):
+    """Soft step_one: idle >= gap, or one empty-recap after history. Updates last_at."""
+    st = st if isinstance(st, dict) else {}
+    now_ts = time.time() if now is None else float(now)
+    gap = STEP_ONE_GAP_SEC if gap_sec is None else int(gap_sec)
+    fire = bool(first)
+    last = float(st.get("last_at") or 0)
+    if last and (now_ts - last) >= gap:
+        fire = True
+    if existed and (not first) and _recap_empty(recap) and not st.get("empty_recap_step"):
+        fire = True
+        st["empty_recap_step"] = 1
+    st["last_at"] = now_ts
+    return fire
 
 
 def layers_due(turn_n, last_shown, step_one=False):

@@ -586,7 +586,7 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
     return result
 
 
-def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None):
+def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status=""):
     """T84 pack after the watch. Pops the stashed account id so it never leaves the server."""
     if not isinstance(res, dict):
         return res
@@ -626,6 +626,9 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
             "harvest": bool(agent_token),
             "recall_exclude": _session_window(user) if user else [],
             "when": when,
+            "recap": recap,
+            "note": note or "-",
+            "reminder_status": reminder_status or "",
         }
         try:
             from app import turn_diet17 as _d17
@@ -887,7 +890,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                 except Exception:
                     pass
             was_blocked = isinstance(res, dict) and bool(res.get("board_note_blocked"))
-            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when)
+            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status)
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
             res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer)

@@ -1547,7 +1547,7 @@ def _db(path):
 
 
 def _load_sess(db, user, session):
-    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None}
+    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None, "last_at": 0, "empty_recap_step": 0}
     if not db:
         return empty, False
     try:
@@ -1594,6 +1594,8 @@ def _load_sess(db, user, session):
         "turn": int(turn_no or 0),
         "duty": duty if isinstance(duty, dict) else {},
         "layer_shown": layer_shown,
+        "last_at": float((raw_seen or {}).get("last_at") or 0) if isinstance(raw_seen, dict) else 0,
+        "empty_recap_step": int((raw_seen or {}).get("empty_recap_step") or 0) if isinstance(raw_seen, dict) else 0,
     }, True
 
 
@@ -1648,6 +1650,10 @@ def _seen_blob(st):
                 "ids": [[ev, n] for ev, n in (st.get("seen_seq") or [])][-_SEEN_KEEP:]}
         if st.get("layer_shown") is not None:
             blob["layer_shown"] = int(st.get("layer_shown") or 0)
+        if st.get("last_at"):
+            blob["last_at"] = float(st.get("last_at") or 0)
+        if st.get("empty_recap_step"):
+            blob["empty_recap_step"] = 1
         return blob
     return list(st.get("seen") or [])[-_SEEN_CAP:]
 
@@ -2469,8 +2475,12 @@ def _finish(resp, ctx):
     except Exception:
         pass
     try:
-        from app.turn_layer import layers_due
-        step_one = first or compressed or bool(compressed_at)
+        from app.turn_layer import layers_due, auto_step_one
+        auto = auto_step_one(
+            st, recap=ctx.get("recap"), first=first, existed=existed,
+            now=ctx.get("now"),
+        )
+        step_one = first or compressed or bool(compressed_at) or auto
         layer_due = layers_due(turn_no, st.get("layer_shown"), step_one=step_one)
     except Exception:
         step_one = first or compressed or bool(compressed_at)
@@ -2714,6 +2724,17 @@ def _finish(resp, ctx):
             "birthday_facts": ctx.get("birthday_facts") or [],
         }
         _layer_apply(resp, apply_payload_ctx)
+    except Exception:
+        pass
+    try:
+        from app import turn_reminders as _tr
+        _tr.apply(
+            resp, user, session,
+            note=ctx.get("note") or "-",
+            reminder_status=ctx.get("reminder_status") or "",
+            turn_n=turn_no,
+            now=ctx.get("now"),
+        )
     except Exception:
         pass
     _save_sess(db, user, session, st)

@@ -2,7 +2,7 @@
 """SKV config editor used by install.sh / install.ps1. Merges or removes SKV entries in agent configs.
 Never touches other entries. Backs up every file it changes (<file>.skv-bak.<timestamp>).
 usage: skv_config.py install|uninstall <client> <skv_home> <base>
-clients: claude-code, cursor, claude-desktop, grok-build (hooks only)
+clients: claude-code, cursor, claude-desktop, grok-build (hooks only), gemini-cli
 """
 import json, os, shutil, sys, time, platform
 
@@ -144,6 +144,28 @@ def main():
         elif os.path.exists(p):
             os.remove(p)
             print("  removed:", p)
+
+    elif client == "gemini-cli":
+        p = os.path.expanduser("~/.gemini/settings.json")
+        d = load(p)
+        d.setdefault("mcpServers", {})
+        if act == "install":
+            d["mcpServers"][NAME] = {"httpUrl": mcp_url, "headers": auth}
+        else:
+            d["mcpServers"].pop(NAME, None)
+        if not d["mcpServers"]:
+            d.pop("mcpServers", None)
+        hk = d.setdefault("hooks", {})
+        # Gemini CLI hook timeouts are in milliseconds (30000 = 30s).
+        for ev, mode in (("BeforeAgent", "gemini-prompt"), ("AfterAgent", "gemini-stop")):
+            hk[ev] = strip_hooks(hk.get(ev))
+            if act == "install" and HOOKS_ON:
+                hk[ev].append({"hooks": [{"type": "command", "command": hook_cmd(home, mode), "timeout": 30000}]})
+            if not hk[ev]:
+                hk.pop(ev)
+        if not hk:
+            d.pop("hooks", None)
+        save(p, d, private=True)
 
     elif client == "claude-desktop":
         # Claude Desktop config only launches local (stdio) servers: bridge to the remote MCP with mcp-remote (needs Node.js).

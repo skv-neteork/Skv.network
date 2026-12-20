@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# SKV installer for local agents (Claude Code, Cursor, Claude Desktop).
+# SKV installer for local agents (Claude Code, Cursor, Claude Desktop, Grok Build, Gemini CLI).
 #   curl -fsSL https://skv.network/install.sh | bash
 #   curl -fsSL https://skv.network/install.sh | bash -s -- --uninstall
-# Options: --clients claude-code,cursor,claude-desktop,grok-build   (skip the questions)
+# Options: --clients claude-code,cursor,claude-desktop,grok-build,gemini-cli   (skip the questions)
 #          --no-hooks   MCP only        --uninstall   remove everything SKV added
 #          Stop guard is ON by default with hooks: the Stop hook blocks a reply that has no SKV turn (Claude Code, Grok Build,
 #          Cursor), at most 2 times per message. --no-stop-guard opts out (--stop-guard is accepted and is the default).
@@ -44,11 +44,12 @@ detect() {
     cursor) command -v cursor >/dev/null 2>&1 || [ -d "$HOME/.cursor" ] ;;
     claude-desktop) [ -d "$HOME/Library/Application Support/Claude" ] || [ -d "$HOME/.config/Claude" ] ;;
     grok-build) command -v grok >/dev/null 2>&1 || [ -d "$HOME/.grok" ] ;;
+    gemini-cli) command -v gemini >/dev/null 2>&1 || [ -d "$HOME/.gemini" ] ;;
   esac; }
-label() { case "$1" in claude-code) echo "Claude Code (MCP + hooks)";; cursor) echo "Cursor (MCP + hooks)";; claude-desktop) echo "Claude Desktop (MCP only, needs Node.js; no hooks there)";; grok-build) echo "Grok Build (hooks only; its MCP connection is set in Grok Build)";; esac; }
+label() { case "$1" in claude-code) echo "Claude Code (MCP + hooks)";; cursor) echo "Cursor (MCP + hooks)";; claude-desktop) echo "Claude Desktop (MCP only, needs Node.js; no hooks there)";; grok-build) echo "Grok Build (hooks only; its MCP connection is set in Grok Build)";; gemini-cli) echo "Gemini CLI (MCP + hooks)";; esac; }
 
 if [ -z "$CLIENTS" ]; then
-  for c in claude-code cursor claude-desktop grok-build; do
+  for c in claude-code cursor claude-desktop grok-build gemini-cli; do
     if detect "$c"; then
       if [ "$ACTION" = install ]; then ask "Connect SKV to $(label $c)?" && CLIENTS="$CLIENTS,$c"
       else ask "Remove SKV from $(label $c)?" && CLIENTS="$CLIENTS,$c"; fi

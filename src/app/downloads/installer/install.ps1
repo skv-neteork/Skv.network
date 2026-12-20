@@ -1,7 +1,7 @@
-# SKV installer for local agents on Windows (Claude Code, Cursor, Claude Desktop).
+﻿# SKV installer for local agents on Windows (Claude Code, Cursor, Claude Desktop, Grok Build, Gemini CLI).
 #   irm https://skv.network/install.ps1 | iex
 #   & ([scriptblock]::Create((irm https://skv.network/install.ps1))) -Uninstall
-# Options: -Clients "claude-code,cursor,claude-desktop,grok-build"  -NoHooks  -Uninstall  -NoStopGuard  (-StopGuard is accepted; the guard is on by default)
+# Options: -Clients "claude-code,cursor,claude-desktop,grok-build,gemini-cli"  -NoHooks  -Uninstall  -NoStopGuard  (-StopGuard is accepted; the guard is on by default)
 # Nothing is installed without your yes. Key is read hidden, stored in %USERPROFILE%\.skv\key (only your user can read it).
 param([switch]$Uninstall, [string]$Clients = "", [switch]$NoHooks, [switch]$StopGuard, [switch]$NoStopGuard)
 $ErrorActionPreference = "Stop"
@@ -31,12 +31,13 @@ $det = @{
   "cursor"         = (Test-Path "$HOME\.cursor")
   "claude-desktop" = (Test-Path "$env:APPDATA\Claude")
   "grok-build"     = (Get-Command grok -ErrorAction SilentlyContinue) -or (Test-Path "$HOME\.grok")
+  "gemini-cli"     = (Get-Command gemini -ErrorAction SilentlyContinue) -or (Test-Path "$HOME\.gemini")
 }
-$label = @{ "claude-code" = "Claude Code (MCP + hooks)"; "cursor" = "Cursor (MCP + hooks)"; "claude-desktop" = "Claude Desktop (MCP only, needs Node.js; no hooks there)"; "grok-build" = "Grok Build (hooks only; its MCP connection is set in Grok Build)" }
+$label = @{ "claude-code" = "Claude Code (MCP + hooks)"; "cursor" = "Cursor (MCP + hooks)"; "claude-desktop" = "Claude Desktop (MCP only, needs Node.js; no hooks there)"; "grok-build" = "Grok Build (hooks only; its MCP connection is set in Grok Build)"; "gemini-cli" = "Gemini CLI (MCP + hooks)" }
 $sel = @()
 if ($Clients) { $sel = $Clients.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ } }
 else {
-  foreach ($c in @("claude-code", "cursor", "claude-desktop", "grok-build")) {
+  foreach ($c in @("claude-code", "cursor", "claude-desktop", "grok-build", "gemini-cli")) {
     if ($det[$c]) {
       $verb = if ($Action -eq "install") { "Connect SKV to" } else { "Remove SKV from" }
       if (Ask "$verb $($label[$c])?") { $sel += $c }

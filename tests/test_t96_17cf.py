@@ -338,7 +338,7 @@ class PrevAnswer(unittest.TestCase):
 
     def test_both_entry_points_use_the_picker(self):
         root = os.path.join(os.path.dirname(__file__), "..")
-        for rel in ("src/app/rest_turn.py", "mcp/mcp_skv.py"):
+        for rel in ("src/app/rest_turn.py", "mcp/tools_turn.py"):
             with open(os.path.join(root, rel), encoding="utf-8") as fh:
                 self.assertIn("pick_prev_answer(answer", fh.read(), rel)
 

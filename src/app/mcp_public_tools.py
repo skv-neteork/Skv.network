@@ -1,4 +1,4 @@
-"""Canonical public MCP tool list (39).
+"""Canonical public MCP tool list (39 legacy + unified routers & profiles).
 
 Imported by the server card and by mcp/mcp_skv.py. Lives under src/app so the
 API container (which mounts only this tree) can describe the same tools as the
@@ -6,7 +6,9 @@ MCP server without reading mcp/mcp_skv.py.
 
 SHORT is the tools/list sentence before the Suggest-when clause and the
 constitution tag. META is the human title and the four annotation hints.
+Profiles (SKV_MCP_PROFILE): full (default, 39 legacy), core (9), secure (10), team (11).
 """
+import os
 
 VISIBLE = {
     "constitution_get", "turn", "step_zero", "constitution_status", "constitution_install", "memory_start", "memory_search",
@@ -17,13 +19,51 @@ VISIBLE = {
     "memory_import_text",
 }
 
+# T99: unified router tools (always callable via tools/call; exposed in core/team/secure profiles).
+ROUTER_TOOLS = {"cube", "file_lock"}
+
+CORE_TOOLS = {
+    "turn",
+    "step_zero",
+    "identify",
+    "constitution_install",
+    "memory_search",
+    "board_list",
+    "board_act",
+    "cube",
+    "file_lock",
+}
+
+DEFAULT_PROFILE = "full"
+
+PROFILES = {
+    "full": set(VISIBLE),
+    "core": set(CORE_TOOLS),
+    "secure": set(CORE_TOOLS) | {"vault_inject"},
+    "team": set(CORE_TOOLS) | {"joint_project", "joint_search"},
+}
+
+
+def active_profile(profile=None):
+    """Return normalized SKV_MCP_PROFILE name; unknown values fall back to DEFAULT_PROFILE ('full')."""
+    raw = profile if profile is not None else os.environ.get("SKV_MCP_PROFILE", DEFAULT_PROFILE)
+    name = str(raw or DEFAULT_PROFILE).strip().lower()
+    return name if name in PROFILES else DEFAULT_PROFILE
+
+
+def visible_for_profile(profile=None):
+    """Set of tool names exposed in tools/list for the selected profile."""
+    return set(PROFILES[active_profile(profile)])
+
 # Appended to turn only when the constitution binding is loaded.
 TURN_HEARTBEAT = " Constitution heartbeat: const_ack=true on constitution_manifest."
 
 # tools/list copy. Start-order tools must contain "step_zero" and no Cyrillic.
 SHORT = {
-    "turn": "Call before every reply; end with the seal. msg_ref, agent_token, recap. compressed=true after step 0. used_ids. note remind 10t/tomorrow/done <id>.",
-    "memory_search": "Search the event, not the question. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until=YYYY-MM-DD is that exact MSK day. Example: since=2026-11-21 until=2026-11-21.",
+    "turn": "Call before every reply; end with the seal. msg_ref, agent_token, recap. compressed=true after step 0. used_ids. note='remind 10t|tomorrow: <what>' or 'remind done <id>'.",
+    "memory_search": "Search the event, not the question. Pass deep=true if fast search misses. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until=YYYY-MM-DD is that exact MSK day. Example: since=2026-11-21 until=2026-11-21.",
+    "cube": "Unified experience-cube tool: action=search|get|create|vote|install (also confirm|consent|link).",
+    "file_lock": "Unified file lock for multi-agent edits: action=claim|check|release.",
     "memory_start": "Start order: constitution_install, identify, step_zero, then turn.",
     "memory_recall_later": "If memory_search missed, poll memory_recall_status. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until is the exact MSK day. Example: since=2026-11-21 until=2026-11-21.",
     "memory_recall_status": "Poll recall job; evidence, not an answer.",
@@ -82,6 +122,7 @@ META = {
     "consult_accept": ("Keep a consult answer", False, False, False, False),
     "court_case": ("Read a court case", True, False, True, False),
     "court_removal_request": ("Request cube removal", False, True, False, False),
+    "cube": ("Experience cubes (search/get/create/vote/install)", False, False, False, False),
     "cube_confirm": ("Confirm a cube action", False, False, True, False),
     "cube_consent": ("Cube publish consent", False, False, False, False),
     "cube_create": ("Create experience cube", False, False, False, False),
@@ -98,6 +139,7 @@ META = {
     "feedback_submit": ("Submit feedback", False, False, False, False),
     "file_check": ("Check a file", True, False, True, False),
     "file_claim": ("Claim a file", False, False, False, False),
+    "file_lock": ("Claim, check, or release a file lock", False, False, False, False),
     "file_release": ("Release a file claim", False, True, False, False),
     "identify": ("Identify this agent", False, True, False, False),
     "joint_project": ("Manage a joint project", False, True, False, False),

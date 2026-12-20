@@ -77,10 +77,10 @@ def apply_score_floor(out, results, query=""):
     out["reliable_matches"] = False
     out["not_in_memory"] = True
     out["message"] = NO_EXACT
-    out["offer"] = "memory_recall_later"
+    out["offer"] = "memory_search(deep=true)"
     q = (query or "")[:200]
-    out["next"] = "nothing found: memory_recall_later(query=%s)" % _json_str(q)
-    out["deep_search"] = "memory_recall_later"
+    out["next"] = "nothing found: memory_search(query=%s, deep=true)" % _json_str(q)
+    out["deep_search"] = "memory_search(deep=true)"
     return out
 
 
@@ -88,12 +88,17 @@ def _json_str(text):
     return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def search_first_line(message=""):
-    """Deep-search hint for a weak turn, including an ordinary reply."""
-    q = (message or "").strip()[:120]
+def search_first_line(message="", search_as=""):
+    """Fast-search-first hint for a weak turn with recall intent."""
+    sa = ""
+    if isinstance(search_as, (list, tuple)):
+        sa = " ".join(str(x).strip() for x in search_as if str(x).strip() and str(x).strip() != "-")
+    elif isinstance(search_as, str) and search_as.strip() not in ("", "-"):
+        sa = search_as.strip()
+    q = (sa or (message or "").strip())[:120]
     if q:
-        return "search first: memory_recall_later(query=%s)" % _json_str(q)
-    return "search first: memory_recall_later"
+        return "search first: memory_search(query=%s)" % _json_str(q)
+    return "search first: memory_search"
 
 
 def summary_ready_call(level, source_ids="", where=""):

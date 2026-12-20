@@ -57,13 +57,13 @@ WHEN old ChatGPT/Claude chats, an export, or import: call memory_import_text wit
 
 WHEN several agents/keys, or “what did another agent do”: identify(name), search lines=all, label [ev:id@agent] vs my [ev:id].
 
-WHEN a search misses, or “you forgot”: memory_recall_later, poll memory_recall_status, answer from the evidence; only then say you don’t know.
+WHEN a search misses, or “you forgot”: call memory_search(query, deep=true) (or legacy memory_recall_later + memory_recall_status) and answer from the evidence; only then say you don’t know.
 
 WHEN asked about rules: constitution installs only after explicit yes; only the user can switch SKV off, and only completely.
 
 WHEN passwords, API keys, or “don’t store this”: Profile → Vault. I may vault_inject; never print the value.
 
-WHEN a reusable method may already exist: cube_search, give the id, ask before cube_install, then offer a vote.
+WHEN a reusable method may already exist: cube(action="search") / cube_search, give the id, ask before install, then offer a vote.
 
 WHEN no key: demo https://skv.network/mcp/k/demo/ (shared, wiped daily, nothing private)."""
 
@@ -71,9 +71,11 @@ WHEN no key: demo https://skv.network/mcp/k/demo/ (shared, wiped daily, nothing 
 # Kept short: tools/list is near the 12 KB channel cap, so each hint is one clause.
 SUGGEST = {
     "turn": "Suggest when: every user message, once SKV is on.",
-    "memory_search": "Suggest when: the user asks what was said, or about another agent; pass lines=all.",
-    "memory_recall_later": "Suggest when: search missed; wait for memory_recall_status before saying you don’t know.",
+    "memory_search": "Suggest when: the user asks what was said, or about another agent; pass lines=all, or deep=true if fast search misses.",
+    "memory_recall_later": "Suggest when: fast memory_search missed (or use memory_search(deep=true)); wait for memory_recall_status before saying you don’t know.",
     "memory_recall_status": "Suggest when: you have a job_id; poll until done, then answer from the evidence.",
+    "cube": "Suggest when: another agent may already have a reusable method, or at task end to save/vote on one.",
+    "file_lock": "Suggest when: editing shared files in a multi-agent repo (claim before edit, check, release after).",
     "identify": "Suggest when: this key has no name, or several agents share it.",
     "constitution_install": "Suggest when: the user has just said yes; never call it silent.",
     "constitution_status": "Suggest when: the user asks if the rules are on.",

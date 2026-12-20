@@ -5,7 +5,7 @@ Pipeline: retrieve wide (vector ~80, FTS ~80, name-exact ~40) -> wrrf -> top 50 
 Each hit: centre verbatim (cap ~400 tokens) + neighbours +-1 (widen to +-2 when short)
 + covering L1 + L2 + ev ids + absolute date + match_reason.
 Budget default 3000 tokens; N = floor(budget/600) clamped 3..10.
-Never silent-cut: truncated flag + hint to memory_get(event_id=...).
+Never silent-cut: truncated flag + hint to widen with memory_search(since, until) or deep=true.
 """
 import json, os, re, sqlite3, time
 from datetime import datetime, timedelta
@@ -38,22 +38,25 @@ def n_hits(budget):
 
 
 def follow_next(query, hits, offset=0, total=None, reliable=True, focus_event_id=""):
-    """Ready-to-call next step. Follow-ups stay on memory_search; recall_later only if that fails."""
+    """Ready-to-call next step. Follow-ups stay on memory_search; deep=true only if fast search fails."""
     q = json.dumps(query or "", ensure_ascii=False)
     if not hits:
-        return "nothing found: memory_recall_later(query=%s)" % q
+        return "nothing found: memory_search(query=%s, deep=true)" % q
     pick = 0
     for i, h in enumerate(hits):
         if h.get("truncated") or ((h.get("centre") or {}).get("truncated")):
             pick = i
             break
-    ev = (hits[pick].get("ev") or _ev(hits[pick].get("event_id")))
-    num = int(offset or 0) + pick + 1
-    parts = ["more around #%d: memory_get(event_id=%s)" % (num, ev)]
+    day = str(hits[pick].get("date") or "")[:10]
+    parts = []
+    if day:
+        parts.append('narrow window: memory_search(query=%s, since="%s", until="%s")' % (q, day, day))
     if query and total is not None and int(offset or 0) + len(hits) < int(total):
         parts.append("more results: memory_search(query=%s, offset=%d)" % (q, int(offset or 0) + len(hits)))
     if not reliable:
-        parts.append("nothing found: memory_recall_later(query=%s)" % q)
+        parts.append("deeper search: memory_search(query=%s, deep=true)" % q)
+    if not parts:
+        parts.append("more results: memory_search(query=%s, offset=%d)" % (q, int(offset or 0) + len(hits)))
     return "; ".join(parts)
 
 
@@ -355,7 +358,7 @@ def package(uid, hits, query, budget=None, window=None, centres=None):
     if centres is None and not (window or {}).get("window_set"):
         n = max(n, CENTRES_DEFAULT)
     used, items, truncated = 0, [], False
-    hint = "memory_get(event_id=<ev>) for a wider episode; memory_recall_later for a deep search"
+    hint = "memory_search(query, since, until) for a time window; memory_search(..., deep=true) for a deep search"
     if not hits:
         nxt = follow_next(query, [], 0, 0, True, "")
         return {"hits": [], "n": 0, "budget_tokens": budget, "window": window,
@@ -428,7 +431,7 @@ def package(uid, hits, query, budget=None, window=None, centres=None):
     finally:
         conn.close()
     if truncated:
-        hint = "truncated:true — open one hit with memory_get(event_id=<ev>); deeper: memory_recall_later"
+        hint = "truncated:true — narrow with memory_search(query, since, until); deeper: memory_search(..., deep=true)"
     return {"hits": items, "n": len(items), "budget_tokens": budget, "tokens_used": used,
             "window": window, "truncated": truncated, "hint": hint}
 
@@ -443,7 +446,7 @@ def expand(uid, focus_event_id, radius=4, budget=None):
             "SELECT rowid, event_id, time_str, raw_dialogue FROM event_metadata WHERE event_id=? OR event_id LIKE ?",
             (eid, "%::" + (focus_event_id or "").split("::")[-1])).fetchone()
         if not row:
-            nxt = "nothing found: memory_recall_later(query=%s)" % json.dumps(focus_event_id or "", ensure_ascii=False)
+            nxt = "nothing found: memory_search(query=%s, deep=true)" % json.dumps(focus_event_id or "", ensure_ascii=False)
             return {"hits": [], "n": 0, "focus_event_id": focus_event_id, "truncated": False,
                     "hint": "unknown event_id", "next": nxt}
         rid, eid, ts, raw = row
@@ -473,7 +476,7 @@ def expand(uid, focus_event_id, radius=4, budget=None):
     nxt = follow_next("", [item], 0, 1, True, eid)
     return {"hits": [item], "n": 1, "focus_event_id": eid, "budget_tokens": budget,
             "truncated": item["truncated"], "archived": archived,
-            "hint": "memory_search(query, since, until) for a time window; memory_recall_later for a deep search",
+            "hint": "memory_search(query, since, until) for a time window; memory_search(..., deep=true) for a deep search",
             "next": nxt}
 
 

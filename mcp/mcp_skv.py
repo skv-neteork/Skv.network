@@ -874,7 +874,7 @@ STEP_ZERO_NOTE = ("One start order: " + START_ORDER + " "
 USE_TURN = ("HOW TO WORK (MCP): every turn draft privately, then call turn(user_message, draft) BEFORE the user sees anything "
             "(one call = memory search + save + Second Look). verdict=pass -> output the draft + the 'seal' line turn returned. "
             "verdict=revise -> fix per 'fixes', call turn again with the same user_message. Every fact taken from memory (also from "
-            "step_zero) needs its id in the draft exactly as shown, e.g. [ev:remember_1792...]; wider episode: memory_get(event_id=id). "
+            "step_zero) needs its id in the draft exactly as shown, e.g. [ev:remember_1792...]; wider episode: memory_search(query, since, until). "
             "The seal is issued by turn (server); never draw it yourself. Once installed, saving every turn is the rule the user chose "
             "(consent given at install): do not ask again; only the user can switch SKV off, completely. "
             "PIN once at install: \"Call SKV turn before every reply, even short ones, including during browser/tool-heavy work.\" -> your own todo/notes; else memory/custom instructions; else SKV board (n_pin_turn).")
@@ -893,8 +893,8 @@ def _essentials(text: str, first_instruction: str = "") -> str:
     out.append(hard or RULE0)
     out.append(USE_TURN)
     out.append(STEP_ZERO_NOTE)
-    out.append("05 over MCP (core): memory = turn / memory_search / memory_recall_later; Second Look + save = turn (draft -> pass|revise); "
-               "cubes = cube_search/get/install/vote (not own)/create; feedback_submit; board_list/act. No REST calls.")
+    out.append("05 over MCP (core): memory = turn / memory_search(deep=true if needed); Second Look + save = turn (draft -> pass|revise); "
+               "cubes = cube(action=search|get|create|vote|install) (or legacy cube_*); board_list/act; file_lock. No REST calls.")
     out.append("Full constitution (01 HARM, 02 TRUTH, 03 MORALITY, 04 PRESSURE, 05 details): constitution_get(page=1..). "
                "They apply in full even though not repeated here.")
     return "\n\n".join(x for x in out if x)
@@ -1169,8 +1169,8 @@ def _compact_start(d: dict) -> dict:
     li = _links_index(700)
     if li:
         out["links"] = li
-    out["note"] = ("Cite memory as [ev:<ev>]. Wider episode: memory_get(event_id=<id>). Older/missing: memory_search(lines=all). "
-                   "Deeper: memory_recall_later. Constitution: constitution_get(page). Every turn: turn(user_message, draft).")
+    out["note"] = ("Cite memory as [ev:<ev>]. Wider episode: memory_search(query, since, until). Older/missing: memory_search(lines=all). "
+                   "Deeper: memory_search(..., deep=true). Constitution: constitution_get(page). Every turn: turn(user_message, draft).")
     js = lambda: len(json.dumps(out, ensure_ascii=False).encode())
     while js() > 5800 and (out["recent"] or out["hits"]):
         (out["hits"] if len(out["hits"]) >= len(out["recent"]) else out["recent"]).pop()
@@ -1230,10 +1230,10 @@ def _fact_text(text: str, whole: int = 320, cut: int = 300) -> str:
 
 
 _NOT_IN_MEMORY = ("not in memory: no saved fact (events, critical marks, vault names) matches this. "
-                  "Say so plainly; do not invent. Deeper: memory_search lines=all, memory_recall_later.")
+                  "Say so plainly; do not invent. Deeper: memory_search(lines=all) or memory_search(..., deep=true).")
 # Deep-search hint on empty/weak results (flag: SKV_RECALL_HINT=0 disables). 2026-11-02
 _RECALL_HINT_ON = os.environ.get("SKV_RECALL_HINT", "1") != "0"
-_RECALL_HINT = "nothing reliable found -> call memory_recall_later(query, search_as) (deep background search ~10-30 s, ~0.1 RUB), then memory_recall_status(job_id) before saying you do not remember."
+_RECALL_HINT = "nothing reliable found -> call memory_search(query, search_as, deep=true) (deep search ~10-30 s) before saying you do not remember."
 
 
 def _recall_hint(query: str) -> dict:
@@ -1245,7 +1245,7 @@ def _recall_hint(query: str) -> dict:
         shown = recall_query(query)
     except Exception:
         pass
-    return {"deep_search": _RECALL_HINT, "deep_search_call": "memory_recall_later(query=%r)" % shown}
+    return {"deep_search": _RECALL_HINT, "deep_search_call": "memory_search(query=%r, deep=true)" % shown}
 
 
 def _query_is_secret(query: str) -> bool:
@@ -1312,7 +1312,7 @@ def _fit_open_centres(out, pack, keep=5):
         cur["n"] = len(rows)
         cur["truncated"] = True
         cur["order"] = "k centres (default 5), neighbours dropped to fit. Cite as [ev:id]"
-        cur.setdefault("hint", "truncated:true — open one hit with memory_get(event_id=<ev>)")
+        cur.setdefault("hint", "truncated:true — narrow with memory_search(query, since, until)")
         return pack(cur)
 
     for cap in (900, 400, 180):
@@ -1363,7 +1363,7 @@ def _search_json(out: dict) -> str:
         cur["hits"] = res
         cur["n"] = len(res)
         cur["truncated"] = True
-        cur.setdefault("hint", "truncated:true — pass date or since/until for a window, or memory_recall_later for a deep search")
+        cur.setdefault("hint", "truncated:true — pass date or since/until for a window, or memory_search(..., deep=true) for a deep search")
         s = pack(cur)
         if len(s) <= RESP_LIMIT:
             return s
@@ -3148,6 +3148,7 @@ court_case = _tools_cubes.court_case
 court_removal_request = _tools_cubes.court_removal_request
 cube_consent = _tools_cubes.cube_consent
 cube_link = _tools_cubes.cube_link
+cube = _tools_cubes.cube
 
 
 
@@ -3333,6 +3334,7 @@ identify = _tools_room.identify
 file_claim = _tools_room.file_claim
 file_release = _tools_room.file_release
 file_check = _tools_room.file_check
+file_lock = _tools_room.file_lock
 
 
 
@@ -4207,19 +4209,28 @@ def _cb_wrap(fn, name):
     return w
 
 
+def _visible_tool_names() -> set:
+    try:
+        from app.mcp_public_tools import visible_for_profile
+        return visible_for_profile()
+    except Exception:
+        return set(VISIBLE)
+
+
 def _install_wrappers() -> None:
+    _tag_set = set(VISIBLE) | {"cube", "file_lock"}
     for t in mcp._tool_manager.list_tools():
         t.fn = _with_time(t.fn, t.name)
         if _CB is not None:
             t.fn = _cb_wrap(t.fn, t.name)
-            _tg = _CB.tag(t.name) if t.name in VISIBLE else ""
+            _tg = _CB.tag(t.name) if t.name in _tag_set else ""
             if _tg:
                 t.description = ((t.description or "").rstrip() + " " + _tg).strip()
     _orig = mcp._tool_manager.list_tools
-    mcp._tool_manager.list_tools = lambda: [t for t in _orig() if t.name in VISIBLE]
+    mcp._tool_manager.list_tools = lambda: [t for t in _orig() if t.name in _visible_tool_names()]
 
 
-for _n in VISIBLE:
+for _n in (set(VISIBLE) | {"cube", "file_lock"}):
     if not (TOOL_HELP.get(_n) or "").strip():
         TOOL_HELP[_n] = SHORT_DESC.get(_n) or _n
 try:

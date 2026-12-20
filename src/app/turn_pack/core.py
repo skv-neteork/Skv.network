@@ -66,12 +66,13 @@ _BOILER = re.compile(r"(?i)^(ok|test|n/?a|none|todo|tbd|see above|as discussed|n
 
 # One line each: when to use + a minimal example. Keep this aligned with B/C/I.
 DESK_LINES = (
-    "memory_search: search the event, not the question. Yesterday (MSK) is since=until=that day. memory_search(query=\"gift\", since=\"YYYY-MM-DD\", until=\"YYYY-MM-DD\").",
-    "memory_recall_later: when facts are weak, deep search in the same window, then memory_recall_status(job_id). memory_recall_later(query=\"...\", since=\"A\", until=\"B\").",
+    "memory_search: search the event, not the question. Yesterday (MSK) is since=until=that day. memory_search(query=\"gift\", since=\"YYYY-MM-DD\", until=\"YYYY-MM-DD\"). If weak, pass deep=true (legacy: memory_recall_later).",
     "board: board_act(action=\"start\"|\"done\"|\"park\", item_id=\"...\"). A \"looks done, close?\" line is a choice, not a close.",
+    "reminders: turn(note=\"remind tomorrow: <what>\") or turn(note=\"remind done <id>\").",
     "critical: turn(critical=\"lasting fact\"). A critical that belongs to an L1/L2 is a line inside that record: CRITICAL: title [ev:id].",
     "L1/L2: turn(l1_summary=\"stages\", source_event_ids=\"ev,ev\") and l2_summary with those source ids. Critical lines sit inside the record.",
-    "cubes: cube_search(query) / cube_get(id) / cube_install only after a yes / cube_vote. Nothing new: duty=cube_nothing + reason.",
+    "cubes: cube(action=\"search\"|\"get\"|\"create\"|\"vote\"|\"install\") (legacy cube_* aliases work). Install only after a yes. Nothing new: duty=cube_nothing + reason.",
+    "file_lock: file_lock(action=\"claim\"|\"check\"|\"release\", path=\"...\") for shared multi-agent file edits.",
     "profile: lasting rules via turn(profile=[{\"op\":\"add\",\"kind\":\"rule\",\"text\":\"...\"}]).",
     "vault: secrets only. turn(sensitive=\"exact\") or vault_inject. Never paste a secret into chat, cubes, or profile.",
     "drive: drive_list / drive_read / drive_put / drive_sync on this memory line.",
@@ -655,6 +656,7 @@ _STEP_URGENCY = {
     "sensitive": 110,
     "l1": 100,
     "l2": 90,
+    "reminder": 85,
     "profile": 80,
     "unsealed": 75,
     "profile_fact": 72,
@@ -743,6 +745,10 @@ def _collect_step_duties(resp, closed_duty=None):
         bk = "l2" if lvl == 2 else "l1"
         if not closed.get(bk):
             candidates.append((bk, bk, built))
+    for rem in resp.get("reminders") or []:
+        if rem and not closed.get("reminder"):
+            candidates.append(("reminder", "reminder", rem))
+            break
     return candidates
 
 
@@ -1767,7 +1773,13 @@ def _finish(resp, ctx):
             from app import turn_diet17 as _d17h
         except ImportError:
             import turn_diet17 as _d17h
-        _d17h.attach_facts_hint(resp, message, skipped=bool(ctx.get("search_skipped") or ctx.get("auto_skip")))
+        _d17h.attach_facts_hint(
+            resp,
+            message,
+            skipped=bool(ctx.get("search_skipped") or ctx.get("auto_skip")),
+            search_as=ctx.get("search_as") or "",
+            skip_trivial=True,
+        )
     except Exception:
         pass
     try:
@@ -1835,8 +1847,9 @@ def _finish(resp, ctx):
         open_counts=next_duty_counts,
         nag_counts=nag,
         sensitive=ctx.get("sensitive"),
+        search_as=ctx.get("search_as") or "",
     )
-    has_duty_step = str(resp.get("next_step") or "").startswith("close duty ")
+    has_duty_step = str(resp.get("next_step") or "").startswith(("close duty ", "reminder "))
     try:   # GB-33: short / pointer message without search_as -> ask the agent to resend with its reading
         from app.context_assembler import sa_nudge
         _nudge = sa_nudge(message, ctx.get("search_as"))
@@ -1859,6 +1872,20 @@ def _finish(resp, ctx):
         resp["next_step"] = _clean_step_line(danger_call, ctx.get("sensitive"))
     elif not has_duty_step and "step_zero(light=true)" in str(resp.get("next") or ""):
         resp["next_step"] = _clean_step_line(str(resp.get("next") or ""), ctx.get("sensitive"))
+    try:
+        from app.turn_pack.steps import classify_guidance
+        resp["guidance"] = classify_guidance(
+            resp,
+            message=message,
+            search_as=ctx.get("search_as") or "",
+            closed_duty=closed_now,
+            open_counts=next_duty_counts,
+            nag_counts=nag,
+            sensitive=ctx.get("sensitive"),
+            danger_call=danger_call,
+        )
+    except Exception:
+        pass
     try:
         from app.t89_rules import pin_last as _pin
         _pin(resp, "next_step")

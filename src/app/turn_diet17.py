@@ -49,7 +49,7 @@ GUARD_LINE = (
 )
 HINT_LINE = (
     "%s; A) memory_search(%s) now: fast, free; "
-    "B) memory_recall_later(%s): deep, ~10-30 s, cheap model, result on a later turn"
+    "B) memory_search(%s, deep=true) (or legacy memory_recall_later): deep, ~10-30 s"
 )
 ASK_MARKS = ("подтверди", "выкатываем", "какой вариант", "ок?", "делать?")
 REASK = (
@@ -772,20 +772,40 @@ def facts_are_strong(facts, query=""):
     return False
 
 
-def attach_facts_hint(resp, message="", skipped=False):
+_TRIVIAL_MSG_RE = re.compile(
+    r"^\s*(ok|okay|yes|yeah|yep|no|nope|thx|thanks|thank you|got it|sure|done|cool|great|nice|hi|hello|"
+    r"ок|окей|да|нет|ага|угу|спасибо|понял|понятно|ладно|хорошо|привет|готово)[.!?\s]*$",
+    re.I,
+)
+
+
+def _pick_search_query(message="", search_as=""):
+    sa = ""
+    if isinstance(search_as, (list, tuple)):
+        sa = " ".join(str(x).strip() for x in search_as if str(x).strip() and str(x).strip() != "-")
+    elif isinstance(search_as, str) and search_as.strip() not in ("", "-"):
+        sa = search_as.strip()
+    raw = sa or (message or "")
+    q = re.sub(r"\s+", " ", raw.strip())
+    return q[:80] if len(q) > 80 else q
+
+
+def attach_facts_hint(resp, message="", skipped=False, search_as="", skip_trivial=False):
     """One English line whenever facts are empty or weak, including after a skip."""
     if not isinstance(resp, dict):
         return resp
     weak = facts_are_weak(resp.get("facts"))
     if not weak and not skipped:
         return resp
-    q = re.sub(r"\s+", " ", (message or "").strip())
-    if len(q) > 80:
-        q = q[:80]
+    if skip_trivial and not search_as:
+        m = (message or "").strip()
+        if len(m) < 6 or _TRIVIAL_MSG_RE.match(m):
+            return resp
+    q = _pick_search_query(message, search_as)
     shown = json.dumps(q, ensure_ascii=False)
     label = "nothing found" if skipped or not resp.get("facts") else "weak found"
     resp["facts_note"] = HINT_LINE % (label, shown, shown)
-    resp["deep_search_call"] = "memory_recall_later(query=%s)" % shown
+    resp["deep_search_call"] = "memory_search(query=%s, deep=true)" % shown
     return resp
 
 

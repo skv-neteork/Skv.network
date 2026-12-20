@@ -376,7 +376,86 @@ def cube_link(src: str, dst: str, kind: str = "progress") -> str:
     return _dumps(_req("POST", "/cube/link", body))
 
 
-_PHASES = [['constitution_get', 'constitution_install', 'constitution_status', 'skills_list', 'skills_get', 'cube_get', 'sandbox_run', 'cube_search', 'cube_create', 'cube_confirm', 'cube_vote', 'cube_install', 'cube_uninstall', 'court_case', 'court_removal_request', 'cube_consent', 'cube_link']]
+def cube(
+    action: str = "search",
+    query: str = "",
+    cube_id: str = "",
+    page: int = 1,
+    topic: str = "",
+    essence: str = "",
+    rules: str = "",
+    evidence: str = "",
+    kind: str = "moment",
+    vote: int = 0,
+    reason: str = "",
+    user_confirmed: bool = False,
+    author_cube: str = "",
+    outcome: str = "",
+    src: str = "",
+    dst: str = "",
+    msg_ref: str = "",
+    ack: str = "",
+    extra: dict | None = None,
+) -> str:
+    """Unified experience-cube router. action=search|get|create|vote|install|confirm|consent|link."""
+    act = (action or "").strip().lower()
+    ex = extra if isinstance(extra, dict) else {}
+    fn = lambda name: _RAW.get(name) or globals()[name]
+    if act == "search":
+        return fn("cube_search")(
+            query=query,
+            exclude_own=bool(ex.get("exclude_own", False)),
+            community_only=bool(ex.get("community_only", False)),
+        )
+    if act == "get":
+        return fn("cube_get")(cube_id=cube_id, page=page)
+    if act == "create":
+        kw = {
+            k: ex[k] for k in (
+                "cube_publish", "supersedes", "carrier", "skill_md",
+                "hooks", "agent_token", "session_id",
+            ) if k in ex
+        }
+        return fn("cube_create")(
+            topic=topic, essence=essence, rules=rules, evidence=evidence,
+            kind=kind or "moment", cube_id=cube_id, author_cube=author_cube,
+            msg_ref=msg_ref, ack=ack, **kw,
+        )
+    if act == "vote":
+        kw = {
+            k: ex[k] for k in ("fix_essence", "fix_rules", "fix_skill_md", "fix_hooks")
+            if k in ex
+        }
+        return fn("cube_vote")(
+            cube_id=cube_id, vote=vote, reason=reason, topic=topic, **kw,
+        )
+    if act == "install":
+        kw = {
+            k: ex[k] for k in ("user_said_install", "user_quote")
+            if k in ex
+        }
+        return fn("cube_install")(
+            cube_id=cube_id, user_confirmed=user_confirmed, ack=ack, **kw,
+        )
+    if act == "confirm":
+        kw = {k: ex[k] for k in ("env", "version", "agent_id") if k in ex}
+        return fn("cube_confirm")(
+            cube_id=cube_id, outcome=outcome, evidence=evidence, **kw,
+        )
+    if act == "consent":
+        return fn("cube_consent")(
+            action=str(ex.get("consent_action") or "status"),
+            msg_ref=msg_ref,
+        )
+    if act == "link":
+        return fn("cube_link")(src=src or cube_id, dst=dst, kind=kind or "progress")
+    return _dumps({
+        "ok": False,
+        "error": "unknown cube action: %r; use search|get|create|vote|install|confirm|consent|link" % act,
+    })
+
+
+_PHASES = [['constitution_get', 'constitution_install', 'constitution_status', 'skills_list', 'skills_get', 'cube_get', 'sandbox_run', 'cube_search', 'cube_create', 'cube_confirm', 'cube_vote', 'cube_install', 'cube_uninstall', 'court_case', 'court_removal_request', 'cube_consent', 'cube_link', 'cube']]
 _cursor = {}
 _RAW = {}
 

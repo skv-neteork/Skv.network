@@ -22,6 +22,8 @@ def _step_duty_kind(duty):
             return "other"
         if did == "unsealed_gap" or dkind == "unsealed_gap":
             return "unsealed"
+        if did == "rule_sensitive" or dkind == "sensitive":
+            return "sensitive"
         if did in ("l1_overdue", "summary_due"):
             return "l1"
         if did == "l2_overdue":
@@ -247,6 +249,10 @@ def _step_close_action(kind, raw_kind, item, hang, resp):
         return 'close duty vote: call cube_vote(cube_id="%s", vote=1) or turn(duty="vote_nothing", duty_reason="<why>") %s' % (
             cid, tag
         )
+    if kind == "reminder":
+        rid = str((item or {}).get("id") or "<id>") if isinstance(item, dict) else "<id>"
+        do_txt = str((item or {}).get("do") or (item or {}).get("text") or item or "").strip()[:140]
+        return 'reminder %s due: %s -> handle it, then turn(note="remind done %s")' % (rid, do_txt, rid)
     if kind == "search_as":
         return 'close duty search_as: call turn(search_as="<3-8 word meaning>") or turn(search_as="-") %s' % tag
     if kind == "draft_summary":
@@ -254,11 +260,43 @@ def _step_close_action(kind, raw_kind, item, hang, resp):
     return "close duty %s: %s %s" % (kind, _close_line(item, hang), tag)
 
 
-def next_step_for(resp, message="", closed_duty=None, open_counts=None, nag_counts=None, sensitive=None):
+RECALL_INTENT_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:remember|recall|forgot|forgotten|discussed|we\s+talked|last\s+time|did\s+we|earlier|"
+    r"yesterday|last\s+week|week\s+ago|what\s+did\s+we|where\s+is|where\s+did|who\s+said|when\s+did)\b"
+    r"|(?:помнишь|вспомни|забыл|обсуждали|говорили|решили|вчера|позавчера|"
+    r"на\s+прошлой\s+неделе|неделю\s+назад|когда\s+мы|что\s+мы|где\s+(?:лежит|находится|архив))"
+    r")"
+)
+
+_MANDATORY_KINDS = frozenset({"sensitive", "l1", "l2", "reminder", "profile", "profile_fact", "unsealed", "missed", "critical"})
+_OPTIONAL_DUTY_KINDS = frozenset({"cube", "vote"})
+
+
+def has_recall_intent(message=""):
+    """True when the user message asks about past events/decisions or a specific date."""
+    text = str(message or "").strip()
+    if not text:
+        return False
+    if RECALL_INTENT_RE.search(text):
+        return True
+    return bool(re.search(r"\b20\d{2}-\d{2}-\d{2}\b|\b\d{1,2}\.\d{1,2}\.20\d{2}\b", text))
+
+
+def _sa_text(search_as=""):
+    if isinstance(search_as, (list, tuple)):
+        return " ".join(str(x).strip() for x in search_as if str(x).strip() and str(x).strip() != "-")
+    s = str(search_as or "").strip()
+    return "" if s in ("", "-") else s
+
+
+def next_step_for(resp, message="", closed_duty=None, open_counts=None, nag_counts=None, sensitive=None, search_as=""):
     """Name the single most urgent open duty's concrete close action and hang count.
 
     kind=other and soft textbook rules never drive the line. Closed duties on
-    this turn are skipped. Always one compact line, scrubbed of secrets.
+    this turn are skipped. Only suggests searching when facts are empty AND
+    there is an explicit time window or recall intent (or search_as).
+    Always one compact line, scrubbed of secrets.
     """
     from app.t89_rules import search_first_line
     candidates = _collect_step_duties(resp, closed_duty=closed_duty)
@@ -278,9 +316,67 @@ def next_step_for(resp, message="", closed_duty=None, open_counts=None, nag_coun
     window = (resp.get("window") if isinstance(resp, dict) else None) or {}
     weak = not (resp.get("facts") if isinstance(resp, dict) else None)
     if window and weak:
-        return _clean_step_line("search first with since=%s until=%s" % (window.get("since"), window.get("until")), sensitive=sensitive)
-    if weak:
-        return _clean_step_line(search_first_line(message), sensitive=sensitive)
+        return _clean_step_line(
+            "search first: memory_search(since=%s, until=%s)" % (window.get("since"), window.get("until")),
+            sensitive=sensitive,
+        )
+    if weak and (has_recall_intent(message) or _sa_text(search_as)):
+        return _clean_step_line(search_first_line(message, search_as=search_as), sensitive=sensitive)
     return "answer"
+
+
+def classify_guidance(
+    resp,
+    message="",
+    search_as="",
+    closed_duty=None,
+    open_counts=None,
+    nag_counts=None,
+    sensitive=None,
+    danger_call="",
+):
+    """Separate linear mandatory steps (save turn, close open duty, guard secrets)
+    from optional choices (dig deeper, board, cubes)."""
+    from app.t89_rules import search_first_line
+    mandatory = []
+    optional = []
+    if danger_call:
+        mandatory.append(_clean_step_line("guard danger: " + str(danger_call), sensitive=sensitive))
+    if isinstance(resp, dict) and "step_zero(light=true)" in str(resp.get("next") or ""):
+        mandatory.append(_clean_step_line(str(resp.get("next") or ""), sensitive=sensitive))
+
+    candidates = _collect_step_duties(resp, closed_duty=closed_duty)
+    rule_counts = _rule_overdue_counts(resp) if candidates else {}
+    seen_m, seen_o = set(), set()
+    for ck, rk, item in candidates:
+        hang = _hang_turns(ck, item, open_counts=open_counts, nag_counts=nag_counts, rule_counts=rule_counts)
+        line = _clean_step_line(_step_close_action(ck, rk, item, hang, resp), sensitive=sensitive)
+        overdue = _is_overdue_item(ck, rk, item, hang, resp, rule_counts)
+        if ck in _MANDATORY_KINDS or rk in _MANDATORY_KINDS or overdue:
+            if ck not in seen_m:
+                seen_m.add(ck)
+                mandatory.append(line)
+        elif ck in _OPTIONAL_DUTY_KINDS:
+            if ck not in seen_o:
+                seen_o.add(ck)
+                optional.append("cubes: " + line)
+
+    if not mandatory:
+        mandatory.append("save turn: answer and end with the server seal")
+
+    # Optional choices: dig deeper, board, cubes
+    if isinstance(resp, dict):
+        weak = not resp.get("facts")
+        window = resp.get("window") or {}
+        if resp.get("window_hint"):
+            optional.append(_clean_step_line("dig deeper: " + str(resp.get("window_hint")), sensitive=sensitive))
+        elif weak and (window or has_recall_intent(message) or _sa_text(search_as)):
+            optional.append(_clean_step_line("dig deeper: " + search_first_line(message, search_as=search_as), sensitive=sensitive))
+        if resp.get("board_hint"):
+            optional.append(_clean_step_line("board: " + str(resp.get("board_hint")), sensitive=sensitive))
+        if resp.get("suggested_cubes") and "cube" not in seen_o:
+            optional.append("cubes: inspect suggested_cubes with cube(action=\"get\", cube_id=...)")
+
+    return {"mandatory": mandatory, "optional": optional}
 
 

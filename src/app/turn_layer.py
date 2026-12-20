@@ -21,7 +21,7 @@ PROTECTED = (
     "seal", "duty", "duties", "duty_now", "gate_info", "context_gate",
     "duty_result",
     "error", "ok", "status", "verdict", "mode", "turn_mode",
-    "used_ids", "used_fact_ids", "event_id", "next_step",
+    "used_ids", "used_fact_ids", "event_id", "next_step", "guidance",
     "ctx", "memory", "profile_errors", "board_error",
     "board_version", "active_project", "project_folder", "project_profile", "project_map", "project_map_skeleton", "pinned", "agents_alert",
     "layer_tokens", "layer_mode", "step_one", "reminders", "focus", "deep_search_call",

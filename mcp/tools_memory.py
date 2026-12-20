@@ -207,8 +207,65 @@ def memory_consult(
     return body_txt
 
 
-def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = "", offset: int = 0, since: str = "", until: str = "", exclude_imports: bool = False, source: str = "", search_as: Union[list, str] = "", agents: str = "", agent_token: str = "", session_id: str = "", focus_event_id: str = "", budget_tokens: int = 0, date: str = "", time: str = "", limit: int = 0) -> str:
-    """Search memory for the event, not the user's question. See the tool description for date/since/until/time=unknown."""
+def _run_deep_search(query: str, search_as: Union[list, str] = "", since: str = "", until: str = "", date: str = "") -> str:
+    """Trigger deep recall and poll briefly so callers do not need 2-tool boilerplate."""
+    import json as _json
+    import os as _os
+    import time as _t
+    fn_start = _RAW.get("memory_recall_later") or memory_recall_later
+    fn_poll = _RAW.get("memory_recall_status") or memory_recall_status
+    started_raw = fn_start(query=query, search_as=search_as, since=since, until=until, date=date)
+    try:
+        started = _json.loads(started_raw) if isinstance(started_raw, str) else dict(started_raw or {})
+    except Exception:
+        return started_raw
+    if not isinstance(started, dict) or started.get("ok") is False or not started.get("job_id"):
+        return started_raw
+    job_id = str(started["job_id"])
+    try:
+        wait_s = max(0.0, min(60.0, float(_os.environ.get("SKV_DEEP_SEARCH_WAIT_S", "25"))))
+    except Exception:
+        wait_s = 25.0
+    try:
+        poll_s = max(0.0, min(5.0, float(_os.environ.get("SKV_DEEP_SEARCH_POLL_S", "2.0"))))
+    except Exception:
+        poll_s = 2.0
+    deadline = _t.monotonic() + wait_s
+    last = started
+    while True:
+        polled_raw = fn_poll(job_id=job_id, page=1)
+        try:
+            polled = _json.loads(polled_raw) if isinstance(polled_raw, str) else dict(polled_raw or {})
+        except Exception:
+            return polled_raw
+        if not isinstance(polled, dict):
+            return polled_raw
+        last = polled
+        st = str(polled.get("status") or "").lower()
+        if st in ("done", "error", "failed") or polled.get("ok") is False:
+            polled["deep"] = True
+            polled.setdefault("job_id", job_id)
+            return _dumps(polled)
+        if _t.monotonic() >= deadline:
+            break
+        if poll_s > 0:
+            _t.sleep(min(poll_s, max(0.0, deadline - _t.monotonic())))
+    out = dict(last)
+    out["deep"] = True
+    out["job_id"] = job_id
+    out.setdefault("status", "running")
+    out["note"] = "deep recall still running; result will arrive in turn.recalled or poll memory_recall_status(job_id)"
+    return _dumps(out)
+
+
+def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = "", offset: int = 0, since: str = "", until: str = "", exclude_imports: bool = False, source: str = "", search_as: Union[list, str] = "", agents: str = "", agent_token: str = "", session_id: str = "", focus_event_id: str = "", budget_tokens: int = 0, date: str = "", time: str = "", limit: int = 0, deep: bool = False) -> str:
+    """Search memory for the event, not the user's question. Pass deep=true for deeper recall if fast search misses."""
+    if deep:
+        if _room_local():
+            _room_stopped = _room_block(agent_token, session_id)
+            if _room_stopped:
+                return _room_stopped
+        return _run_deep_search(query=query, search_as=search_as, since=since, until=until, date=date)
     _agent_choice("search")
     if _room_local():
         _room_stopped = _room_block(agent_token, session_id)
@@ -322,11 +379,11 @@ def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = 
     if (pkg or data).get("hint"):
         out["hint"] = (pkg or data).get("hint")
     elif (pkg or {}).get("truncated") or data.get("truncated"):
-        out["hint"] = "truncated:true — pass date or since/until for a window, or memory_recall_later for a deep search"
+        out["hint"] = "truncated:true — pass date or since/until for a window, or memory_search(..., deep=true) for a deep search"
     nxt = (pkg or {}).get("next") or data.get("next")
     if not nxt:
         if not results:
-            nxt = "nothing found: memory_recall_later(query=%s)" % json.dumps((query or "")[:200], ensure_ascii=False)
+            nxt = "nothing found: memory_search(query=%s, deep=true)" % json.dumps((query or "")[:200], ensure_ascii=False)
         else:
             nxt = "more: memory_search(query=%s, offset=%d)" % (
                 json.dumps((query or "")[:200], ensure_ascii=False), offset + 1)
@@ -355,12 +412,12 @@ def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = 
                               "and only then say you do not remember.")
             out["offer"] = "widen"
             if not out.get("next"):
-                out["next"] = "nothing found: memory_recall_later(query=%s)" % json.dumps((query or "")[:200], ensure_ascii=False)
+                out["next"] = "nothing found: memory_search(query=%s, deep=true)" % json.dumps((query or "")[:200], ensure_ascii=False)
         else:
             out["message"] = "Not in memory: nothing saved matches %r (searched events, critical marks, vault names; vault values are never searched). " \
                              "Say this plainly; do not invent." % (query or "")[:80]
-            out["offer"] = "memory_recall_later"
-            out["next"] = "nothing found: memory_recall_later(query=%s)" % json.dumps((query or "")[:200], ensure_ascii=False)
+            out["offer"] = "memory_search(deep=true)"
+            out["next"] = "nothing found: memory_search(query=%s, deep=true)" % json.dumps((query or "")[:200], ensure_ascii=False)
     elif windowed:
         out["reliable_matches"] = True
     elif not any(_rel(query, x.get("summary") or "") > 0 for x in results) and _qwords(query):
@@ -368,8 +425,8 @@ def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = 
         out["not_in_memory"] = True
         out["message"] = "Likely not in memory: no hit shares a word with %r (only loose semantic neighbours below). " \
                          "Say so plainly; do not invent." % (query or "")[:80]
-        out["offer"] = "memory_recall_later"
-        out["next"] = "nothing found: memory_recall_later(query=%s)" % json.dumps((query or "")[:200], ensure_ascii=False)
+        out["offer"] = "memory_search(deep=true)"
+        out["next"] = "nothing found: memory_search(query=%s, deep=true)" % json.dumps((query or "")[:200], ensure_ascii=False)
     else:
         out["reliable_matches"] = True
     try:
@@ -644,10 +701,10 @@ def memory_recall_later(query: str, search_as: Union[list, str] = "", since: str
 
 
 def memory_recall_status(job_id: str, page: int = 1) -> str:
-    """Result of a deep background search (memory_recall_later). status queued|running|done|error; when done:
+    """Result of a deep background search (memory_recall_later / memory_search(deep=true)). status queued|running|done|error; when done:
     report = evidence substrate, not an answer: evidence[{ev, date, text (snippet around the match), context (neighbour-turn
     snippets), why}], missing (what was not found), queries tried. Long results are paged: page=1..pages (next_page).
-    Full text of any event: memory_event(event_id). Answer yourself from the evidence, citing [ev:id]; no relevant evidence -> say you do not know."""
+    Wider episode around any date: memory_search(query, since, until). Answer yourself from the evidence, citing [ev:id]; no relevant evidence -> say you do not know."""
     params = {"user_id": USER} if USER else None
     d = _req("GET", f"/memory/recall_later/{job_id}", params=params)
     if not isinstance(d, dict) or d.get("ok") is False:
@@ -680,7 +737,7 @@ def memory_recall_status(job_id: str, page: int = 1) -> str:
     if p < len(pages):
         out["next_page"] = p + 1
     if "full_text" not in r:
-        r["full_text"] = "evidence text may be clipped; full text: memory_event(event_id)"
+        r["full_text"] = "evidence text may be clipped; widen with memory_search(query, since, until)"
     return _dumps(out)
 
 

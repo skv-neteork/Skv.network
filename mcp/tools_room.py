@@ -306,7 +306,41 @@ def file_check(path: str, current_hash: str = "", base_hash: str = "", agent_tok
         return _dumps({"ok": False, "error": type(exc).__name__})
 
 
-_PHASES = [['step_zero'], ['identify', 'file_claim', 'file_release', 'file_check']]
+def file_lock(
+    action: str = "check",
+    path: str = "",
+    base_hash: str = "",
+    current_hash: str = "",
+    new_hash: str = "",
+    old_hash: str = "",
+    task_id: str = "",
+    minus: int = 0,
+    plus: int = 0,
+    agent_token: str = "",
+    session_id: str = "",
+) -> str:
+    """Unified file lock router for multi-agent edits: action=claim|check|release."""
+    act = (action or "").strip().lower()
+    fn = lambda name: _RAW.get(name) or globals()[name]
+    if act == "claim":
+        return fn("file_claim")(
+            path=path, base_hash=base_hash, task_id=task_id,
+            agent_token=agent_token, session_id=session_id,
+        )
+    if act == "check":
+        return fn("file_check")(
+            path=path, current_hash=current_hash, base_hash=base_hash,
+            agent_token=agent_token, session_id=session_id,
+        )
+    if act == "release":
+        return fn("file_release")(
+            path=path, new_hash=new_hash, old_hash=old_hash,
+            minus=minus, plus=plus, agent_token=agent_token, session_id=session_id,
+        )
+    return _dumps({"ok": False, "error": "unknown file_lock action: %r; use claim|check|release" % act})
+
+
+_PHASES = [['step_zero'], ['identify', 'file_claim', 'file_release', 'file_check', 'file_lock']]
 _cursor = {}
 _RAW = {}
 

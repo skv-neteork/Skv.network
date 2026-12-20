@@ -393,20 +393,32 @@ def collect(resp, state):
     ideas = list(built.get("key_ideas") or [])
     ids = _ids_of(due.get("l1_source_event_ids") or built.get("source_event_ids") or "")
     l1_sig = ",".join(ids)
-    if (due.get("l1") or due.get("l1_pending")) and not _window_suppressed(state, "l1", l1_sig):
-        items.append({
-            "kind": "l1", "id": "l1", "marks": marks, "key_ideas": ideas, "source_event_ids": ids,
+    l1_pkg = due.get("l1_package") if isinstance(due.get("l1_package"), dict) else None
+    if (due.get("l1") or due.get("l1_pending") or l1_pkg) and not _window_suppressed(state, "l1", l1_sig):
+        l1_item = {
+            "kind": "l1", "id": "l1", "marks": marks, "key_ideas": ideas,
+            "source_event_ids": list(l1_pkg.get("source_event_ids") or []) if l1_pkg else ids,
             "how": _how(1),
-            "do": "turn(l1_summary=\"<your stages>\") — the server stitches every >>> mark",
-        })
-    l2_ids = _ids_of(due.get("l2_source_event_ids") or due.get("l1_source_event_ids") or built.get("source_event_ids") or "")
+            "do": (l1_pkg.get("instruction") if l1_pkg and l1_pkg.get("instruction")
+                   else "turn(l1_summary=\"<your stages>\") — the server stitches every >>> mark"),
+        }
+        if l1_pkg:
+            l1_item["l1_package"] = l1_pkg
+        items.append(l1_item)
+    l2_pkg = due.get("l2_package") if isinstance(due.get("l2_package"), dict) else None
+    l2_ids = _ids_of(due.get("l2_source_l1_ids") or due.get("l2_source_event_ids") or due.get("l1_source_event_ids") or built.get("source_event_ids") or "")
     l2_sig = ",".join(l2_ids)
-    if (due.get("l2") or (built.get("level") == 2 and not built.get("ok"))) and not _window_suppressed(state, "l2", l2_sig):
-        items.append({
-            "kind": "l2", "id": "l2", "marks": marks, "key_ideas": ideas, "source_event_ids": l2_ids or ids,
+    if (due.get("l2") or l2_pkg or (built.get("level") == 2 and not built.get("ok"))) and not _window_suppressed(state, "l2", l2_sig):
+        l2_item = {
+            "kind": "l2", "id": "l2", "marks": marks, "key_ideas": ideas,
+            "source_event_ids": list(l2_pkg.get("source_l1_ids") or []) if l2_pkg else (l2_ids or ids),
             "how": _how(2),
-            "do": "turn(l2_edit=\"<your text>\") — the server stitches every >>> mark",
-        })
+            "do": (l2_pkg.get("instruction") if l2_pkg and l2_pkg.get("instruction")
+                   else "turn(l2_edit=\"<your text>\") — the server stitches every >>> mark"),
+        }
+        if l2_pkg:
+            l2_item["l2_package"] = l2_pkg
+        items.append(l2_item)
     for row in resp.get("profile_duties") or []:
         if not isinstance(row, dict):
             continue
@@ -554,6 +566,18 @@ def _render(item, state, queued, author=""):
         }
         if item.get("key_ideas"):
             draft["key_ideas"] = list(item.get("key_ideas") or [])
+        if kind == "l1" and isinstance(item.get("l1_package"), dict):
+            pkg = item["l1_package"]
+            draft["mandatory"] = True
+            draft["turns"] = list(pkg.get("turns") or [])
+            draft["prev_l1"] = pkg.get("prev_l1")
+            draft["instruction"] = pkg.get("instruction") or ""
+        if kind == "l2" and isinstance(item.get("l2_package"), dict):
+            pkg = item["l2_package"]
+            draft["mandatory"] = True
+            draft["l1_summaries"] = list(pkg.get("l1_summaries") or [])
+            draft["source_l1_ids"] = list(pkg.get("source_l1_ids") or [])
+            draft["instruction"] = pkg.get("instruction") or ""
     elif kind == "cube":
         cube_id = author_cube(author or item.get("author_cube") or "")
         draft = {"author_cube": cube_id, "how": item.get("how") or ["Follow the author cube, then cube_create."]}
@@ -603,6 +627,10 @@ def _render(item, state, queued, author=""):
             out["do"] = str((out["recipe"] or {}).get("how") or "")
     except Exception:
         pass
+    if kind == "l1" and isinstance(item.get("l1_package"), dict) and item["l1_package"].get("instruction"):
+        out["do"] = str(item["l1_package"]["instruction"])
+    elif kind == "l2" and isinstance(item.get("l2_package"), dict) and item["l2_package"].get("instruction"):
+        out["do"] = str(item["l2_package"]["instruction"])
     if item.get("n") is not None:
         out["n"] = item["n"]
     if item.get("refs"):

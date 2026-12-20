@@ -693,9 +693,9 @@ def _collect_step_duties(resp, closed_duty=None):
     closed = dict(closed_duty or {})
     if not isinstance(resp, dict):
         return []
-    if resp.get("l1_closed") or resp.get("l1_auto") or resp.get("l1_snoozed"):
+    if resp.get("l1_closed") or resp.get("l1_snoozed"):
         closed["l1"] = True
-    if resp.get("l2_closed") or resp.get("l2_auto") or resp.get("l2_snoozed"):
+    if resp.get("l2_closed") or resp.get("l2_snoozed"):
         closed["l2"] = True
     flat = []
     for d in resp.get("duties") or []:
@@ -1784,9 +1784,9 @@ def _finish(resp, ctx):
         nag = _nag_counts(db, user, session)
     except Exception:
         pass
-    if resp.get("l1_closed") or resp.get("l1_auto") or resp.get("l1_snoozed"):
+    if resp.get("l1_closed") or resp.get("l1_snoozed"):
         closed_now["l1"] = True
-    if resp.get("l2_closed") or resp.get("l2_auto") or resp.get("l2_snoozed"):
+    if resp.get("l2_closed") or resp.get("l2_snoozed"):
         closed_now["l2"] = True
     if ctx.get("_profile_closed") or resp.get("profile_applied"):
         if not any(ck == "profile" for ck, _rk, _it in _collect_step_duties(resp, closed_duty=closed_now)):

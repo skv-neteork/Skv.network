@@ -699,7 +699,7 @@ def nag_counts(db, user, session):
     for kind in ("l1", "l2"):
         row = _load(db, user, session, kind)
         n = int(row.get("ignored") or 0)
-        if n > 0 and not row.get("auto"):
+        if n > 0:
             out[kind] = n
     return out
 
@@ -826,9 +826,9 @@ def _clear_l1(resp, auto=False):
     due.pop("l1", None)
     due.pop("l1_pending", None)
     due.pop("l1_source_event_ids", None)
-    if auto:
-        due["l1_auto"] = True
-    if any(due.get(k) for k in ("l2", "l1_auto")):
+    due.pop("l1_package", None)
+    due.pop("l1_auto", None)
+    if due.get("l2") or due.get("l2_package"):
         resp["summary_due"] = due
     else:
         resp.pop("summary_due", None)
@@ -940,9 +940,10 @@ def _clear_l2(resp, auto=False):
     due = dict(due)
     due.pop("l2", None)
     due.pop("l2_pending", None)
-    if auto:
-        due["l2_auto"] = True
-    if any(due.get(k) for k in ("l1", "l1_pending", "l1_auto", "l2_auto")):
+    due.pop("l2_source_l1_ids", None)
+    due.pop("l2_package", None)
+    due.pop("l2_auto", None)
+    if any(due.get(k) for k in ("l1", "l1_pending", "l1_package")):
         resp["summary_due"] = due
     else:
         resp.pop("summary_due", None)
@@ -973,7 +974,7 @@ def _quiet_l2(resp, ctx, db, user, session, rows):
     if not _l2_due(resp) or resp.get("l2_closed"):
         return
     row = _load(db, user, session, "l2")
-    if row.get("draft") or row.get("auto"):
+    if row.get("draft"):
         return
     draft = draft_text(_texts(resp, ctx), 2, rows=rows, raw_chars=ctx.get("raw_chars"))
     if not draft:
@@ -987,10 +988,10 @@ def _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, rows=None):
     """Shown only when L1 is not the pending line. The server does not write the draft."""
     row = _load(db, user, session, "l2")
     if row.get("auto"):
-        _clear_l2(resp, auto=True)
-        resp["l2_auto"] = True
-        _seal_mark(resp, False)
-        return _present(resp, ctx)
+        # T139: clear stale legacy l2_auto flag instead of suppressing L2 duties
+        row["auto"] = 0
+        _save(db, user, session, "l2", row)
+    resp.pop("l2_auto", None)
     if row.get("snooze_until") and turn_no < int(row["snooze_until"]):
         _clear_l2(resp, auto=False)
         return _present(resp, ctx)
@@ -1041,12 +1042,10 @@ def _settle(resp, ctx, db, user, session, turn_no):
     _take_profile(resp, ctx)
     row = _load(db, user, session, "l1")
     if row.get("auto"):
-        _clear_l1(resp, auto=True)
-        resp["l1_auto"] = True
-        _seal_mark(resp, False)
-        if _l2_due(resp) and not resp.get("l2_closed"):
-            return _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit)
-        return _present(resp, ctx)
+        # T139: clear stale legacy l1_auto flag instead of suppressing L1 duties
+        row["auto"] = 0
+        _save(db, user, session, "l1", row)
+    resp.pop("l1_auto", None)
     summary = str(ctx.get("l1_summary") or "").strip()
     edit = str(ctx.get("l1_edit") or "").strip()
     via_ok = _yes(ctx.get("l1_ok"))

@@ -455,18 +455,27 @@ async def remember(req: RememberRequest, request: Request = None):
             _l1to = _sc.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()[0] or 0
             _due = {}
             from app.duty_close import l1_due_line, l2_due_line
-            if _mx - _l1to >= 15:
-                _due["l1"] = l1_due_line(_mx - _l1to, overdue=False)
-                _ids = [r[0].split("::")[-1] for r in _sc.execute("SELECT event_id FROM event_metadata WHERE rowid>? ORDER BY rowid LIMIT 40", (_l1to,)).fetchall()]
-                _due["l1_source_event_ids"] = ",".join(_ids)   # ready to paste: the agent only writes the text
+            from app.summary_package import build_l1_package, build_l2_package, L1_MIN_TURNS, L2_MIN_L1
+            if _mx - _l1to >= L1_MIN_TURNS:
+                _due["l1"] = l1_due_line(_mx - _l1to, overdue=(_mx - _l1to >= 20))
+                _l1_pkg = build_l1_package(_sc)
+                if _l1_pkg:
+                    _due["l1_package"] = _l1_pkg
+                    _due["l1_source_event_ids"] = ",".join(_l1_pkg.get("source_event_ids") or [])
+                else:
+                    _ids = [r[0].split("::")[-1] for r in _sc.execute("SELECT event_id FROM event_metadata WHERE rowid>? ORDER BY rowid LIMIT 15", (_l1to,)).fetchall()]
+                    _due["l1_source_event_ids"] = ",".join(_ids)
                 _due["l1_pending"] = _mx - _l1to
-                if _mx - _l1to >= 20:   # escalation wording (reminder, never a block)
-                    _due["l1"] = l1_due_line(_mx - _l1to, overdue=True)
             _l2to = _sc.execute("SELECT MAX(to_rowid) FROM summary_l2_blocks WHERE source IN ('agent')").fetchone()[0] or 0
             _nl1 = _sc.execute("SELECT COUNT(*) FROM summary_l1 WHERE to_rowid > ?", (_l2to,)).fetchone()[0] or 0
             _dr_ctx.update(l1_pending=_mx - _l1to, nl1=_nl1)
-            if _nl1 >= 10:
+            if _nl1 >= L2_MIN_L1:
                 _due["l2"] = l2_due_line(_nl1)
+                _due["l2_pending"] = _nl1
+                _l2_pkg = build_l2_package(_sc)
+                if _l2_pkg:
+                    _due["l2_package"] = _l2_pkg
+                    _due["l2_source_l1_ids"] = ",".join(_l2_pkg.get("source_l1_ids") or [])
             _sc.close()
             if _due:
                 _out["summary_due"] = _due

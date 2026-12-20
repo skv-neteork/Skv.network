@@ -88,7 +88,7 @@ def search_conn(conn, query, limit=5):
         if not hit:
             continue
         pos = min([lo.find(t) for t in terms if t in lo] or [0])
-        snip = (raw or "")[max(0, pos - 80): pos + 220].replace("\n", " ")
+        snip = (raw or "")[max(0, pos - 80): pos + 300].replace("\n", " ")
         out.append({"event_id": eid, "time_str": ts, "score": round(hit / len(terms), 3), "snippet": snip, "archived": True})
     out.sort(key=lambda x: (-x["score"], -((_when(x["time_str"]) or datetime.min).timestamp() if _when(x["time_str"]) else 0)))
     return out[:limit]

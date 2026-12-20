@@ -137,7 +137,7 @@ class Diet(unittest.TestCase):
             "", message="what is the topic status now")
         piece = long[0]["fact"].split(" [ev:")[0]
         self.assertTrue(piece.endswith(" [cut]"))
-        self.assertEqual(len(piece.replace(" [cut]", "")), 160)
+        self.assertEqual(len(piece.replace(" [cut]", "")), 240)
 
     def test_wide_triggers_keep_2400(self):
         hits = [

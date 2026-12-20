@@ -48,6 +48,7 @@ async def _search_endpoint_impl(req: SearchRequest, buffer: ChronoBufferV77Ultim
                                       date=_date, time=_time, limit=getattr(req, "limit", None))
                 except _WindowError as _we:
                     raise HTTPException(status_code=_we.status, detail=_we.body())
+                from app.search_v2 import SEARCH_SNIPPET_CHARS as _snip
                 results = []
                 for h in pack.get("hits") or []:
                     content = h.get("content")
@@ -55,7 +56,7 @@ async def _search_endpoint_impl(req: SearchRequest, buffer: ChronoBufferV77Ultim
                         content = ((h.get("centre") or {}).get("text") or "")
                     results.append({"event_id": h.get("event_id") or h.get("id"), "score": h.get("score"),
                                     "source": "personal",
-                                    "summary": (content or "")[:400],
+                                    "summary": (content or "")[:_snip],
                                     "metadata": {"time_str": h.get("date")},
                                     "centre": h.get("centre"), "neighbours": h.get("neighbours"),
                                     "l1": h.get("l1"), "l2": h.get("l2"),

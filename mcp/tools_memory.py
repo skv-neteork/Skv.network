@@ -267,7 +267,7 @@ def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = 
                 "l1": h.get("l1"), "l2": h.get("l2"), "match_reason": h.get("match_reason"),
                 "truncated": h.get("truncated"), "archived": h.get("archived"),
                 "rank": h.get("rank"),
-                "summary": _fact_text(_norm_seal((content or "")[:400])),
+                "summary": _fact_text(_norm_seal(content or ""), whole=420, cut=380),
                 "source": h.get("match_reason") or "personal",
             })
     else:
@@ -286,7 +286,7 @@ def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = 
             results.append({
                 "event_id": r.get("event_id"),
                 "score": r.get("score"),
-                "summary": _fact_text(_norm_seal(r.get("summary") or "")),
+                "summary": _fact_text(_norm_seal(r.get("summary") or ""), whole=420, cut=380),
                 "source": r.get("source"),
             })
     try:
@@ -299,7 +299,7 @@ def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = 
             if _sid(e) not in have:
                 have.add(_sid(e))
                 results.append({"event_id": pre + e if pre and "::" not in e else e, "score": None,
-                                "summary": _fact_text(_norm_seal(txt)), "source": "entity-match (%d terms)" % nh})
+                                "summary": _fact_text(_norm_seal(txt), whole=420, cut=380), "source": "entity-match (%d terms)" % nh})
     except Exception:
         pass
     _mark_conflicts(results)

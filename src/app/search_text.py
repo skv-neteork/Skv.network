@@ -5,6 +5,11 @@ Text queries do not use that vector. They go through semantic.py. The live index
 (paraphrase-multilingual-MiniLM-L12-v2, 384-d). A caller-supplied query_vector is still
 rejected unless its length is 768. That check is the old guard, not the live embedding size.
 """
+def _summary_chars():
+    from app.search_v2 import SEARCH_SNIPPET_CHARS
+    return SEARCH_SNIPPET_CHARS
+
+
 def _text_search_core(uid, query, top_k=20, since=None, until=None, exclude_imports=False, source=None):
     if since or until or exclude_imports or (source and source.lower() != "events"):
         return filtered_search(uid, query, top_k, since, until, exclude_imports, source)
@@ -48,7 +53,7 @@ def _arch(uid, query, out):
                 if _ar.is_marker(o.get("summary")):
                     t = _ar.full_text(c, o["event_id"])
                     if t:
-                        o["summary"], o["source"] = "[archived] " + t[:290], "archive"
+                        o["summary"], o["source"] = "[archived] " + t[:_summary_chars()], "archive"
         finally:
             c.close()
         if not out or _ar.is_old(query) or _v2.missing_terms(uid, query):
@@ -72,7 +77,7 @@ def _out(uid, fused):
         if not r:
             continue
         out.append({"event_id": e, "score": float(round(sc, 5)), "source": "personal",
-                    "summary": clip(clean(r["raw"]), 300), "metadata": {"time_str": r.get("time_str")}})
+                    "summary": clip(clean(r["raw"]), _summary_chars()), "metadata": {"time_str": r.get("time_str")}})
     return out
 
 
@@ -207,7 +212,7 @@ def _board(uid, query, top_k):
         if hit:
             sc = hit / max(1, len(stems)) * (1 + 0.6 * _math.exp(-_age_h(up or "") / 72))
             out.append({"event_id": "board:%s" % iid, "score": round(sc, 5), "source": "board",
-                        "summary": ("[board %s/%s] " % (kind, st) + txt.strip())[:300], "metadata": {"time_str": up}})
+                        "summary": ("[board %s/%s] " % (kind, st) + txt.strip())[:_summary_chars()], "metadata": {"time_str": up}})
     out.sort(key=lambda x: -x["score"])
     return out[:top_k]
 
@@ -226,7 +231,7 @@ def filtered_search(uid, query, top_k=20, since=None, until=None, exclude_import
         out = []
         for h in pack.get("hits") or []:
             out.append({"event_id": h.get("id"), "score": float(h.get("score") or 0.0), "source": "personal",
-                        "summary": (h.get("content") or "")[:300], "metadata": {"time_str": h.get("date")}})
+                        "summary": (h.get("content") or "")[:_summary_chars()], "metadata": {"time_str": h.get("date")}})
         if src == "all":
             out = sorted(out + _board(uid, query, max(3, top_k // 3)), key=lambda x: -x["score"])[:top_k]
         return out[:top_k]
@@ -338,7 +343,7 @@ def _critical_hits(uid, query, stems, ctx, limit=3):
         f = _match(stems, query, "%s %s %s" % (kind or "", value or "", cx or ""))
         if f >= _need(stems):
             out.append(((f, ts or ""), {"event_id": eid or "critical:%s" % (value or "")[:40], "score": f, "source": "critical",
-                            "summary": ("[critical %s] %s — %s" % (kind, value, cx or ""))[:300], "metadata": {"time_str": ts}}))
+                            "summary": ("[critical %s] %s — %s" % (kind, value, cx or ""))[:_summary_chars()], "metadata": {"time_str": ts}}))
     out.sort(key=lambda x: x[0], reverse=True)
     return [o for _, o in out[:limit]]
 
@@ -372,7 +377,7 @@ def _vault_hits(uid, query, stems, limit=3):
             s = "[vault] %s stored as [vault:%s]%s%s — value hidden; use it via vault inject/reveal, never paste it" % (
                 i.get("kind") or "secret", i["name"], (" (domains: %s)" % doms) if doms else "", (" — context: " + cx) if cx else "")
             out.append(((f, 1 if cx else 0, i.get("updated_at") or ""), {"event_id": i.get("from_event") or "vault:%s" % i["name"], "score": f, "source": "vault",
-                            "summary": s[:300], "metadata": {"time_str": i.get("updated_at")}}))
+                            "summary": s[:_summary_chars()], "metadata": {"time_str": i.get("updated_at")}}))
     out.sort(key=lambda x: x[0], reverse=True)
     return [o for _, o in out[:limit]]
 
@@ -392,7 +397,7 @@ def _drive_hits(uid, query, limit=3):
     for hit in hits:
         out.append({"event_id": hit.get("event_id") or ("drive:" + str(hit.get("drive_file_id") or "")),
                     "score": hit.get("score") or 0, "source": "drive",
-                    "summary": (hit.get("memory_text") or "")[:300],
+                    "summary": (hit.get("memory_text") or "")[:_summary_chars()],
                     "metadata": {"time_str": hit.get("scanned_at") or ""}})
     return out
 

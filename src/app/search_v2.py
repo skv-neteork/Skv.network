@@ -579,7 +579,13 @@ def is_exact(q):
     return bool(terms) and all(x[2] for x in terms)
 
 
-def _snippet(raw, q, chars=220):
+# memory_search summary window around the matched term.
+SEARCH_SNIPPET_CHARS = 380
+
+
+def _snippet(raw, q, chars=None):
+    if chars is None:
+        chars = SEARCH_SNIPPET_CHARS
     from app.recall_polish import clean
     t = clean(raw or "")
     stems = {s for _, s, _ in query_terms(q)}

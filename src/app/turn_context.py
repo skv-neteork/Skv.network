@@ -1207,7 +1207,7 @@ _SEARCH_CFG = "/data/skv/search_config.json"
 PACK_BUDGET = 2400
 PACK_NORMAL = 1500
 PACK_NORMAL_N = 3
-PACK_NORMAL_CLIP = 160
+PACK_NORMAL_CLIP = 240
 PACK_RAW_SLOTS = 2
 # GB-29: extra rows after the normal 3, marked reserve. The novelty filter runs after packing; a reserve
 # replaces a fact the agent was shown on a recent turn, so a repeat topic does not come back empty.

@@ -53,8 +53,12 @@ def _qa_lead_answer(s, q_chars=40):
     return a
 
 
+# Text after the [mN ev:…] header. The old whole-line budget of 130 left about 80–100 characters.
+HIT_SNIPPET_CHARS = 240
+
+
 def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
-                 max_hits=10, line_chars=130, b_floor=0.45, star_cos=0.55,
+                 max_hits=10, line_chars=None, b_floor=0.45, star_cos=0.55,
                  star_rel=0.7, max_stars=3, rrf_k=60, topics=None, turn_mode="work",
                  links_user="", links_path=None, links_topic="general"):
     """Merge facts + ctx list_a + ctx list_b via RRF into one compact `memory` dict.
@@ -232,7 +236,10 @@ def build_memory(facts=None, list_a=None, list_b=None, query="", search_as="",
             rec["sev"],
             (" " + rec["date"]) if rec["date"] else "",
         )
-        avail = max(16, int(line_chars) - len(head))
+        if line_chars is None:
+            avail = HIT_SNIPPET_CHARS
+        else:
+            avail = max(16, int(line_chars) - len(head))
         body = rec["text"]
         if len(body) > avail:
             body = body[: max(1, avail - 1)].rstrip() + "…"

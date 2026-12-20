@@ -1,0 +1,901 @@
+"""Substrate recall job: plan, pool, evidence, and _run_substrate. Bodies moved unchanged."""
+import json, re, time
+from app.memory_v2 import clip, config, est_tokens, mask_text, norm_date
+from .store import (
+    _clip_obs, _collect_ids, _conn, _fmt_lens, _job_cost_cap, _json,
+    _lens_search, _llm, _set_progress,
+)
+
+def keep_agent_forms(agent_sa, translations):
+    """Agent forms stay. Translations are only added. Never drop an agent form to make room."""
+    kept = [f for f in (agent_sa or []) if f]
+    extra = [t for t in (translations or []) if t and t not in kept]
+    return kept, extra
+
+# Flag recall_later_format: "substrate" (default) | "answer" (legacy _run_answer).
+# Sub-flags: recall_later_plan (LLM query plan: statement forms + EN/native terms, default true),
+# recall_later_q2s_seed (q2s/search_v2 pipeline as a seed, default true),
+# recall_later_agent_steps (max agent LLM actions after seeds, default 6),
+# recall_later_min_agent_steps (default 1), recall_later_evidence_k (8), recall_later_context_radius (1).
+
+_SUB_SYSTEM = (
+    "You collect EVIDENCE from a person's memory for another agent who will answer the question. "
+    "You never answer the question yourself and never state conclusions.\n"
+    "Reply with exactly ONE JSON object, no markdown.\n"
+    "Actions:\n"
+    '{"action":"search","query":"short query (any language; try English and the question language, names, synonyms, '
+    'a declarative sentence that could appear in the conversation)"}\n'
+    '{"action":"focus","event_id":"<id from observations>","query":"why"}  (neighbouring turns of an event)\n'
+    '{"action":"more","query":"same query","cursor":N}\n'
+    '{"action":"done","evidence":[{"id":"<id from observations>","why":"what this event contains that relates to the question, <=100 chars; describe, do not compute or state the answer"}],'
+    '"missing":"which information the question needs that no observation shows, <=200 chars"}\n'
+    "Rules: ids only from observations; evidence ordered best first, up to 8, include indirect evidence "
+    "(dates, events around it, people involved); if nothing is relevant, evidence=[] and say what is missing. "
+    "Search with different wordings before done. NEVER write the answer or a conclusion anywhere (no resolved relative dates, "
+    "no 'so/therefore/indicating', no counts or totals): only point at events; the other agent reasons."
+)
+
+_PLAN_SYSTEM = (
+    "You turn a memory question into search material. Reply with ONE JSON object only: "
+    '{"forms":["2-4 short declarative sentences in ENGLISH that could literally appear in the past conversation '
+    'and contain the answer topic (no invented facts; names in their usual Latin/English spelling)"],'
+    '"native":["1-2 such sentences in the question\'s own language if it is not English"],'
+    '"terms":["4-8 keywords: names, nouns, verbs, both English and original language"]}'
+)
+
+# plan v2 (recall_later_plan_v2, default on): forms in the MEMORY's base language (where the answer was said),
+# no guessed answers (v1 forms hallucinated facts: "Caroline is a robot from Japan", "16 GB" ...).
+_PLAN_SYSTEM_V2 = (
+    "You turn a memory question into search material for a personal memory written mostly in {base}. "
+    "Reply with ONE JSON object only: "
+    '{{"forms":["2-4 short declarative sentences in {base} that someone could have literally said in the past '
+    'conversation when talking about this topic"],'
+    '"native":["1 such sentence in {qlang} (the question language); [] if that is {base}"],'
+    '"terms":["4-8 keywords/synonyms in {base} plus names as written in the question"]}}. '
+    "Do NOT guess the answer: never invent numbers, dates, places, names, objects or attributes that are not in the "
+    "question; where the answer would go, use a generic word (something, some place, some time, кое-что, где-то). "
+    "Vary the wording across forms (synonyms, first person, how people actually talk). In terms, expand abbreviations "
+    "and acronyms both ways and add the other-language spelling of names/products (HN <-> Hacker News, GH <-> GitHub, "
+    "ДР <-> день рождения, Гугл диск <-> Google Drive)."
+)
+
+_LANG_TXT = {
+    "ru": ("Материал для ответа по запросу «{q}»: {n} событий (дословный текст, даты, соседние реплики). "
+           "Это не ответ: ответ формулирует агент сам, со ссылками [ev:id].",
+           "Модель недоступна: события упорядочены только поиском, без отбора.",
+           "Ничего похожего не найдено."),
+    "es": ("Material para responder «{q}»: {n} eventos (texto literal, fechas, turnos vecinos). "
+           "No es una respuesta: el agente responde citando [ev:id].",
+           "Modelo no disponible: eventos ordenados solo por la búsqueda, sin selección.",
+           "No se encontró nada parecido."),
+    "de": ("Material zur Beantwortung von «{q}»: {n} Ereignisse (wörtlicher Text, Daten, Nachbarbeiträge). "
+           "Keine Antwort: der Agent antwortet selbst mit [ev:id].",
+           "Modell nicht verfügbar: Ereignisse nur nach Suche sortiert, ohne Auswahl.",
+           "Nichts Ähnliches gefunden."),
+    "en": ("Evidence for «{q}»: {n} events (verbatim text, dates, neighbouring turns). "
+           "Not an answer: answer it yourself from this, citing [ev:id].",
+           "Model unavailable: events ranked by search only, not selected.",
+           "Nothing similar found."),
+}
+
+
+def _lang(q):
+    q = q or ""
+    if re.search(r"[А-Яа-яЁё]", q):
+        return "ru"
+    ql = q.lower()
+    if re.search(r"[¿¡ñ]", ql) or re.match(r"\s*(qu[ée]|c[oó]mo|cu[aá]ndo|d[oó]nde|por qu[ée]|qui[eé]n|cu[aá]l)\b", ql):
+        return "es"
+    de_w = r"\b(der|die|das|den|dem|hat|haben|ist|sind|und|nicht|sie|er|ihr|ihre|sein|seine|gemacht|wann|welche\w*|warum|wie)\b"
+    if (re.search(r"[äöüß]", ql) or len(re.findall(de_w, ql)) >= 2
+            or re.match(r"\s*(was|wann|wo|wer|wie|warum|welche\w*)\s+(hat|ist|sind|haben|war|waren|wurde|macht|mag|kann|will)\b", ql)):
+        return "de"
+    return "en"
+
+
+def _cfg_bool(cfg, key, default=True):
+    v = cfg.get(key, default)
+    return str(v).lower() not in ("0", "false", "off", "no", "none") if v is not None else default
+
+
+def _plan(q, uid=None):
+    """One cheap LLM call -> statement forms (EN + native, or base language with plan_v2) and terms. ({} on failure)."""
+    try:
+        sysp = _PLAN_SYSTEM
+        if uid and _cfg_bool(config(), "recall_later_plan_v2"):
+            try:
+                from app import passage_rr as P
+                bl, ql = P.base_lang(uid) or "en", P.lang(q) or "en"
+            except Exception:
+                bl, ql = "en", "en"
+            ml = [l for l in _mem_langs(uid) if l in _LNAME]
+            base = " and ".join(_LNAME[l] for l in ml[:2]) if len(ml) > 1 else _LNAME.get(bl, "English")
+            if len(ml) > 1:
+                base += " (mixed memory: write the forms in BOTH languages)"
+            sysp = _PLAN_SYSTEM_V2.format(base=base, qlang=_LNAME.get(ql, "English"))
+        txt, k, _m = _llm([{"role": "system", "content": sysp}, {"role": "user", "content": q[:400]}], 400)
+        d = _json(txt)
+        out = {}
+        for key, n in (("forms", 4), ("native", 2), ("terms", 8)):
+            v = d.get(key) or []
+            out[key] = [mask_text(str(x))[:200] for x in v if isinstance(x, (str, int))][:n] if isinstance(v, list) else []
+        return out, k
+    except Exception as e:
+        print(f"[recall_later] plan skipped: {e}", flush=True)
+        return {}, 0.0
+
+
+def _q2s_list(uid, q, forms=None, k=20):
+    """[(eid, score)] from the q2s/search_v2 pipeline (agent forms when given), hybrid fallback."""
+    try:
+        from app import q2s
+        r = q2s.search(uid, q, top_k=k, search_as=forms or None)
+        if r:
+            return [(e, s) for e, s in r if str(e).startswith(f"{uid}::")]
+    except Exception as e:
+        print(f"[recall_later] q2s seed skipped: {type(e).__name__}", flush=True)
+    try:
+        from app import search_v2 as _v2
+        r, _ = _v2.hybrid(uid, q, top_k=k)
+        return [(e, s) for e, s in r if str(e).startswith(f"{uid}::")]
+    except Exception:
+        return []
+
+
+def _lens_ids(res):
+    out = []
+    for cl in (res or {}).get("clusters") or []:
+        center = cl.get("center") or cl.get("event") or {}
+        e = center.get("event_id") or cl.get("event_id")
+        if e:
+            out.append(e)
+    return out
+
+
+def _preview_rows(uid, ids, cap=160):
+    from app.memory_v2 import _event_rows
+    rows = _event_rows(uid, ids)
+    lines = []
+    for e in ids:
+        r = rows.get(e)
+        if r:
+            lines.append(f"id={e} {str(r['date'])[:10]} :: {mask_text(clip(r['text'] or '', cap // 4, headtail=True))}")
+    return lines
+
+
+
+# --- deferred v2 (2026-11-02): base-language seed, 15-20 evidence, verbatim scan ---------------
+# recall_later_base_lang (1): when the question language differs from the memory's base language,
+#   one cheap LLM call translates it and the translation is searched as an extra seed (step 0).
+# recall_later_verbatim (1): exact-token / quoted-phrase scan over the retrieved pool (top 80);
+#   best-matching events get an extra pool list (weight recall_later_verbatim_w, 1.0).
+# recall_later_evidence_k now defaults to 18 (max 20).
+_LNAME = {"ru": "Russian", "uk": "Ukrainian", "en": "English", "de": "German", "es": "Spanish", "fr": "French"}
+
+
+_ML = {}
+
+
+def _mem_langs(uid, share=0.2, ttl=86400):
+    """Languages of the memory (last 400 events) with >= share of events, most common first. A memory where
+    reports/agent answers are English and chat is Russian is 'mixed': ['ru', 'en']."""
+    h = _ML.get(uid)
+    if h and time.time() - h[1] < ttl:
+        return h[0]
+    out = []
+    try:
+        from app import passage_rr as P
+        c = P._db(uid)
+        try:
+            rows = c.execute("SELECT raw_dialogue FROM event_metadata WHERE raw_dialogue IS NOT NULL ORDER BY rowid DESC LIMIT 400").fetchall()
+        finally:
+            c.close()
+        votes = {}
+        for (t,) in rows:
+            for part in re.split(r"\nA:", (t or "")[:3000], maxsplit=1):   # question and answer can differ in language
+                if len(re.findall(r"[A-Za-zА-Яа-яЁё]", part)) >= 20:
+                    lg = P.lang(part); votes[lg] = votes.get(lg, 0) + 1
+        tot = sum(votes.values()) or 1
+        out = [l for l, v in sorted(votes.items(), key=lambda x: -x[1]) if v / tot >= share]
+    except Exception:
+        out = []
+    _ML[uid] = (out, time.time())
+    return out
+
+
+def _base_qs(uid, q, cfg):
+    """Translations of q into every main language of the memory other than q's own (mixed memory -> RU and EN)."""
+    try:
+        from app import passage_rr as P
+        ql = P.lang(q)
+        tg = [P.base_lang(uid)]
+        if _cfg_bool(cfg, "recall_later_mixed_lang"):
+            tg += _mem_langs(uid)
+    except Exception:
+        return [], 0.0
+    out, cost = [], 0.0
+    for t in [x for x in dict.fromkeys(tg) if x and x != ql and x in _LNAME][:2]:
+        qb, k = _base_q(uid, q, t)
+        cost += k
+        if qb:
+            out.append(qb)
+    return out, cost
+
+
+def _base_q(uid, q, target=None):
+    """(translation into the memory's base language (or target), cost) or ('', 0) when same language / failed."""
+    try:
+        from app import passage_rr as P
+        bl, ql = (target or P.base_lang(uid)), P.lang(q)
+        if not bl or not ql or bl == ql or bl not in _LNAME:
+            return "", 0.0
+        txt, k, _m = _llm([{"role": "system", "content": (
+            "Translate the user's question into %s. Keep names, numbers, code, ids and quoted text verbatim. "
+            "Reply with the translation only." % _LNAME[bl])}, {"role": "user", "content": q[:400]}], 300)
+        t = mask_text(str(txt or "").strip().strip('"«»').splitlines()[0] if str(txt or "").strip() else "")[:300]
+        return (t if t and t != q else ""), k
+    except Exception as e:
+        print(f"[recall_later] base_lang skipped: {type(e).__name__}", flush=True)
+        return "", 0.0
+
+
+_QUOTE_RX = re.compile(r"[\"«“'‘]([^\"»”'’]{3,80})[\"»”'’]")
+
+
+def _verbatim_scan(uid, queries, pool, n=80, keep=20):
+    """Rank pool candidates by verbatim overlap with any query wording: share of query stems in the best
+    ~60-token window, +1 per quoted phrase / exact term found as-is. Returns ranked ids (score > 0.5)."""
+    from app import passage_rr as P
+    ids = pool.ranked()[:n]
+    if not ids:
+        return []
+    tx = P._texts(uid, ids)
+    qs = [(set(P.toks(x)), [m.group(1).lower() for m in _QUOTE_RX.finditer(x)]) for x in queries if x]
+    try:
+        from app.eq12 import exact_terms
+        ex = list(dict.fromkeys(t.lower() for x in queries if x for t in exact_terms(x)))
+    except Exception:
+        ex = []
+    sc = []
+    for r, e in enumerate(ids):
+        low = (tx.get(e) or "").lower()
+        w = P.toks(low)
+        best = 0.0
+        for qt, quotes in qs:
+            if not qt:
+                continue
+            share = 0.0
+            for i in range(0, max(1, len(w) - 40 + 1), 20):
+                share = max(share, len(qt & set(w[i:i + 60])) / len(qt))
+            best = max(best, share + sum(1.0 for ph in quotes if ph in low))
+        best += 0.25 * sum(1 for t in ex if len(t) > 2 and t in low)
+        if best > 0.5:
+            sc.append((best, -r, e))
+    return [e for _b, _r, e in sorted(sc, reverse=True)][:keep]
+
+
+# v3 recency (recall_later_recency, default on): "last / latest / most recent" questions get an extra pool list =
+# the 20 most relevant candidates re-sorted newest first (its top-3 are reserved by the diversity slots)
+_RECENT_RX = re.compile(r"(последн|недавн|свеж|в прошлый раз|прошл\w* раз|latest|most recent|last time|\blast\b|recent|newest|"
+                        r"zuletzt|neueste|letzte|último|ultima|reciente)", re.I)
+
+
+def _by_recency(uid, ids):
+    from app.memory_v2 import _event_rows
+    rows = _event_rows(uid, ids)
+    return sorted([e for e in ids if e in rows], key=lambda e: norm_date(str(rows[e]["date"] or "")), reverse=True)
+
+
+def _recent_scan(uid, queries, window=600, keep=10):
+    """Latest events about the topic: last `window` events scored by idf-weighted share of query stems;
+    those within 60% of the best score, newest first (so 'the last backup' finds the newest backup note)."""
+    import math, sqlite3
+    from app import passage_rr as P
+    from app.memory_v2 import db_path
+    c = sqlite3.connect(f"file:{db_path(uid)}?mode=ro", uri=True, timeout=10)
+    try:
+        rows = c.execute("SELECT rowid, event_id, raw_dialogue FROM event_metadata ORDER BY rowid DESC LIMIT ?", (window,)).fetchall()
+    finally:
+        c.close()
+    docs = [(rid, e, set(P.toks(t or ""))) for rid, e, t in rows if t and not t.startswith("[archived]")]
+    if not docs:
+        return []
+    df = {}
+    for _r, _e, w in docs:
+        for t in w:
+            df[t] = df.get(t, 0) + 1
+    idf = lambda t: math.log(1 + len(docs) / (1 + df.get(t, 0)))
+    qs = [set(P.toks(x)) for x in queries if x]
+    qs = [(qt, sum(idf(t) for t in qt)) for qt in qs if qt]
+    sc = []
+    for rid, e, w in docs:
+        best = max((sum(idf(t) for t in qt & w) / tot for qt, tot in qs if tot), default=0.0)
+        if best >= 0.3:
+            sc.append((best, rid, e))
+    if not sc:
+        return []
+    top = max(b for b, _r, _e in sc)
+    return [e for _b, _r, e in sorted([x for x in sc if x[0] >= 0.6 * top], key=lambda x: -x[1])][:keep]
+
+
+def _recency_lists(uid, q, expanded, pool, cfg):
+    """v3 recency (recall_later_recency): for 'last / latest' questions add two pool lists, newest first:
+    the 20 best candidates by date, and the latest on-topic events from the recent-memory scan."""
+    if not (_cfg_bool(cfg, "recall_later_recency") and _RECENT_RX.search(q or "")):
+        return 0
+    rec = _by_recency(uid, pool.ranked()[:20])
+    pool.add(rec[:10], 1.0, "recent")
+    rs = _recent_scan(uid, expanded or [q])
+    pool.add(rs, 1.0, "recent")
+    return len(rec) + len(rs)
+
+
+class _Pool:
+    """Candidate events: weighted RRF over all search lists, provenance kept."""
+
+    def __init__(self):
+        self.score, self.src, self.lists, self.fast = {}, {}, [], []
+
+    def add(self, ids, w, tag, k=60):
+        allow = getattr(self, "allow", None)
+        if callable(allow):
+            ids = [e for e in ids if allow(e)]
+        if tag == "recent":   # recency lists answer 'the last X': their top slots go first
+            self.lists.insert(0, list(ids))
+        elif tag.endswith(":q2s") or tag == "verbatim":
+            self.lists.append(list(ids))
+        if tag == "fast":     # fast hits are reserved slots only; they do not reweight the fusion ranking
+            for e in ids:
+                self.src.setdefault(e, [])
+                if tag not in self.src[e]:
+                    self.src[e].append(tag)
+            return
+        for r, e in enumerate(ids):
+            self.score[e] = self.score.get(e, 0.0) + w / (k + r + 1)
+            self.src.setdefault(e, [])
+            if tag not in self.src[e]:
+                self.src[e].append(tag)
+
+    def ranked(self):
+        return [e for e, _ in sorted(self.score.items(), key=lambda x: -x[1])]
+
+
+_INFER_RX = re.compile(r"(?:,|;|\.|^)\s*(?:so|therefore|thus|hence|which means|meaning|this means|implying|indicating|=>)\b[^.;]*", re.I)
+
+
+def _no_infer(s: str) -> str:
+    """Drop conclusion clauses ("..., so the event was on X") from agent notes. Flag recall_later_strip_inference (default on)."""
+    s = s or ""
+    try:
+        if not config().get("recall_later_strip_inference", True):
+            return s
+    except Exception:
+        pass
+    out = _INFER_RX.sub("", s).strip(" ,;")
+    return out if out else s
+
+
+def _win(text, qt, words):
+    """~`words`-word window of text around the best overlap with query tokens qt ('…' marks cuts)."""
+    w = (text or "").split()
+    if len(w) <= words:
+        return " ".join(w)
+    best, bi = -1, 0
+    if qt:
+        from app import passage_rr as P
+        hit = [1 if (set(P.toks(x)) & qt) else 0 for x in w]
+        cur = sum(hit[:words])
+        best = cur
+        for i in range(1, len(w) - words + 1):
+            cur += hit[i + words - 1] - hit[i - 1]
+            if cur > best:
+                best, bi = cur, i
+    out = " ".join(w[bi:bi + words])
+    return ("… " if bi > 0 else "") + out + (" …" if bi + words < len(w) else "")
+
+
+def _cap_evidence(ev, max_bytes, short_words, qt):
+    """Shrink substrate to max_bytes, weakest first (unselected tail before agent picks):
+    neighbour snippets dropped, then text cut to short_words, then whole events dropped. Returns list of steps."""
+    size = lambda: len(json.dumps(ev, ensure_ascii=False).encode())
+    steps = []
+    uns = [x for x in reversed(ev) if not x["selected"]]
+    sel = [x for x in reversed(ev) if x["selected"]]
+
+    def ctx(xs):
+        for x in xs:
+            if size() <= max_bytes:
+                return True
+            if x.get("context"):
+                x["context"] = []; steps.append("ctx-" + x["ev"])
+        return size() <= max_bytes
+
+    def short(xs, n):
+        for x in xs:
+            if size() <= max_bytes:
+                return True
+            t = _win(x["text"].replace("… ", "").replace(" …", ""), qt, n)
+            if len(t) < len(x["text"]):
+                x["text"] = t; x["short"] = True; steps.append("short-" + x["ev"])
+        return size() <= max_bytes
+
+    # unselected search hits shrink first; agent-checked picks keep more text
+    if ctx(uns) or short(uns, short_words) or ctx(sel) or short(sel, max(short_words, 35)) or short(sel, short_words):
+        return steps
+    for x in uns + sel:
+        if size() <= max_bytes:
+            return steps
+        ev.remove(x); steps.append("drop-" + x["ev"])
+    return steps
+
+
+def judge_keep_direct(evidence, query, missing=""):
+    """Re-export. A direct overlap stays selected even when the model says there is no event."""
+    from app.turn_pack import judge_keep_direct as _keep
+    return _keep(evidence, query, missing)
+
+
+def _job_allow(uid, since, until, exclude_event, created_at):
+    """Ids inside since/until, minus the just-saved turn and events at or after the job.
+
+    An empty window allows nothing. A loader error returns None so the job still runs.
+    """
+    since = str(since or "").strip()[:10]
+    until = str(until or "").strip()[:10]
+    if since and not until:
+        until = since
+    if until and not since:
+        since = until
+    exclude = str(exclude_event or "").strip()
+    short = exclude.split("::")[-1] if exclude else ""
+    echo_cut = ""
+    try:
+        if created_at:
+            echo_cut = time.strftime("%Y-%m-%d %H:%M", time.gmtime(float(created_at) - 120))
+    except Exception:
+        echo_cut = ""
+    if not since and not exclude and not echo_cut:
+        return None
+    try:
+        import sqlite3
+        from app.memory_v2 import db_path
+        conn = sqlite3.connect("file:%s?mode=ro" % db_path(uid), uri=True, timeout=10)
+        try:
+            window = None
+            if since:
+                window = set()
+                try:
+                    from app.search_window import msk_bounds
+                    start, _ = msk_bounds(since)
+                    _, end = msk_bounds(until)
+                except Exception:
+                    start = end = None
+                if start and end:
+                    span_sql = "SELECT event_id FROM event_metadata WHERE coalesce(time_str,'') >= ? AND coalesce(time_str,'') < ?"
+                    span_args = (start, end)
+                else:
+                    span_sql = "SELECT event_id FROM event_metadata WHERE substr(coalesce(time_str,''),1,10) >= ? AND substr(coalesce(time_str,''),1,10) <= ?"
+                    span_args = (since, until)
+                for (eid,) in conn.execute(span_sql, span_args):
+                    if eid:
+                        window.add(eid)
+                        window.add(str(eid).split("::")[-1])
+            echo = set()
+            if exclude:
+                echo.add(exclude)
+                if short:
+                    echo.add(short)
+                for (eid,) in conn.execute(
+                    "SELECT event_id FROM event_metadata WHERE event_id=? OR event_id LIKE ?",
+                    (exclude, "%::" + short),
+                ):
+                    if eid:
+                        echo.add(eid)
+                        echo.add(str(eid).split("::")[-1])
+            if echo_cut:
+                for (eid,) in conn.execute(
+                    "SELECT event_id FROM event_metadata WHERE coalesce(time_str,'') >= ?",
+                    (echo_cut,),
+                ):
+                    if eid:
+                        echo.add(eid)
+                        echo.add(str(eid).split("::")[-1])
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+    def allow(e):
+        eid = str(e or "")
+        tail = eid.split("::")[-1]
+        if eid in echo or tail in echo:
+            return False
+        if window is not None and eid not in window and tail not in window:
+            return False
+        return True
+
+    return allow
+
+
+def _substrate(uid, q, picks, pool, missing, lang, model_ok, expanded, cfg):
+    """Assemble ranked evidence: agent picks first, then pool by score; verbatim text + neighbours from the DB."""
+    import sqlite3
+    from app.memory_v2 import db_path, strip_critical
+    allow = getattr(pool, "allow", None)
+    if callable(allow):
+        picks = [p for p in (picks or []) if allow(p.get("id"))]
+    K = max(1, min(20, int(cfg.get("recall_later_evidence_k", 18) or 18)))
+    rad = max(0, min(3, int(cfg.get("recall_later_context_radius", 1) or 0)))
+    order, why = [], {}
+    for p in picks[:K]:
+        if p["id"] not in order:
+            order.append(p["id"]); why[p["id"]] = p.get("why") or ""
+    # v3 diversity (recall_later_div, default 3): each sub-query list keeps its top-d events, so a hit found by
+    # only one wording is not buried by RRF across the other lists
+    fast = list(getattr(pool, "fast", []))
+    if callable(allow):
+        fast = [e for e in fast if allow(e)]
+    div = max(0, min(5, int(cfg.get("recall_later_div", 3) or 0)))
+    for d in range(div):
+        for lst in getattr(pool, "lists", []):
+            if len(lst) > d and lst[d] not in order and len(order) < K:
+                order.append(lst[d])
+    for e in pool.ranked():
+        if len(order) >= K:
+            break
+        if e not in order:
+            order.append(e)
+    order = order[:K]
+    # v3 fast merge: the fast-search top-N always present (extra slots right after the agent picks, not displacing)
+    np_ = sum(1 for e in order if e in why)
+    for e in fast:
+        if e not in order:
+            order.insert(np_, e); np_ += 1
+    ev = []
+    # v3 compact substrate (recall_later_max_bytes > 0, default 8000): event text = ~tw words around the best query
+    # match (not head/tail), neighbours = ~cw-word snippets of prev/next turn, total capped at max_bytes
+    # (weakest unselected events shrink/drop first). Full text by id: MCP memory_event(event_id) / GET /api/v7/event/{id}.
+    max_bytes = int(cfg.get("recall_later_max_bytes", 8000) or 0)
+    compact = max_bytes > 0
+    tw = max(20, int(cfg.get("recall_later_text_words", 60) or 60))
+    cw = max(10, int(cfg.get("recall_later_ctx_words", 30) or 30))
+    qt = set()
+    if compact:
+        try:
+            from app import passage_rr as P
+            qt = {t for x in (expanded or [q]) for t in P.toks(x or "")}
+        except Exception:
+            qt = set()
+    conn = sqlite3.connect(f"file:{db_path(uid)}?mode=ro", uri=True, timeout=10)
+    try:
+        for i, e in enumerate(order):
+            r = conn.execute("SELECT rowid, time_str, raw_dialogue, essence FROM event_metadata WHERE event_id=?", (e,)).fetchone()
+            if not r:
+                continue
+            raw = r[2] or r[3] or ""
+            if raw.startswith("[archived]"):
+                try:
+                    from app.archive_store import text_of
+                    ar = conn.execute("SELECT raw_dialogue, body_z FROM event_archive WHERE event_id=?", (e,)).fetchone()
+                    raw = (text_of(ar[0], ar[1]) if ar else "") or raw
+                except Exception:
+                    pass
+            ctx = []
+            if compact:
+                if rad:
+                    b = conn.execute("SELECT event_id, time_str, raw_dialogue FROM event_metadata WHERE rowid < ? ORDER BY rowid DESC LIMIT 1", (r[0],)).fetchone()
+                    a = conn.execute("SELECT event_id, time_str, raw_dialogue FROM event_metadata WHERE rowid > ? ORDER BY rowid ASC LIMIT 1", (r[0],)).fetchone()
+                    for side, x in (("before", b), ("after", a)):
+                        if x and (x[2] or "").strip() and not (x[2] or "").startswith("[archived]"):
+                            ctx.append({"side": side, "ev": x[0], "text": mask_text(_win(strip_critical(x[2] or "") or (x[2] or ""), qt, cw))})
+            elif rad:
+                b = conn.execute("SELECT event_id, time_str, raw_dialogue FROM event_metadata WHERE rowid < ? ORDER BY rowid DESC LIMIT ?", (r[0], rad)).fetchall()
+                a = conn.execute("SELECT event_id, time_str, raw_dialogue FROM event_metadata WHERE rowid > ? ORDER BY rowid ASC LIMIT ?", (r[0], rad)).fetchall()
+                for side, rows in (("before", list(reversed(b))), ("after", a)):
+                    for x in rows:
+                        ctx.append({"side": side, "ev": x[0], "date": norm_date(x[1] or "")[:16],
+                                    "text": mask_text(clip(strip_critical(x[2] or "") or (x[2] or ""), 60, headtail=True))})
+            picked = e in why
+            ev.append({
+                "rank": len(ev) + 1, "ev": e, "date": norm_date(r[1] or "")[:16],
+                "text": mask_text(_win(strip_critical(raw) or raw, qt, tw) if compact else clip(strip_critical(raw) or raw, 180, headtail=True)),
+                "context": ctx,
+                "why": mask_text(_no_infer(why.get(e) or ""))[:160] if picked else "search rank (%s), not checked by the agent" % "+".join(pool.src.get(e, ["search"])[:3]),
+                "selected": picked,
+            })
+    finally:
+        conn.close()
+    capped = []
+    if compact:
+        for x in ev:
+            if not x["selected"]:
+                x["why"] = "search:" + "+".join(t.split(":")[0] for t in pool.src.get(x["ev"], ["search"])[:3])
+        capped = _cap_evidence(ev, max_bytes, 20, qt)
+        for i, x in enumerate(ev):
+            x["rank"] = i + 1
+    T = _LANG_TXT.get(lang, _LANG_TXT["en"])
+    miss = mask_text(_no_infer(str(missing or "")))[:300]
+    if not model_ok:
+        miss = (T[1] + (" " + miss if miss else "")).strip()
+    if not ev:
+        miss = (T[2] + (" " + miss if miss else "")).strip()
+    ev, miss = judge_keep_direct(ev, q, miss)
+    try:
+        from app.search_pack import derank_quotes
+        ev = derank_quotes(ev, id_key="ev")
+        for i, x in enumerate(ev):
+            if isinstance(x, dict):
+                x["rank"] = i + 1
+    except Exception:
+        pass
+    return {
+        "format": "substrate",
+        "found": any(x["selected"] for x in ev),
+        "evidence_n": len(ev),
+        "summary": T[0].format(q=clip(q, 60), n=len(ev)),
+        "evidence": ev,
+        "missing": miss,
+        "queries": expanded[:12],
+        **({"full_text": "event text is a snippet; full text: memory_event(event_id) or GET /api/v7/event/{id}",
+            "capped": len(capped)} if compact else {}),
+        # compat for old readers: sources = evidence ids; no answer lines
+        "sources": [{"id": x["ev"], "date": x["date"][:10], "note": x["why"][:80]} for x in ev],
+        "lines": [],
+    }
+
+
+def _run_substrate(uid, jid):
+    from app import inflight
+    cfg = config()
+    cap = float(cfg.get("recall_later_max_cost_rub", 3.0))
+    max_agent = max(0, min(20, int(cfg.get("recall_later_agent_steps", 6) or 0)))
+    min_agent = max(0, min(max_agent, int(cfg.get("recall_later_min_agent_steps", 1) or 0)))
+    cost, steps_log, observations, known_ids = 0.0, [], [], set()
+    pool, picks, missing, err, model_ok = _Pool(), [], "", None, True
+    c = _conn(uid)
+    q, sa_raw, job_cap, since, until, exclude_event, created_at = c.execute(
+        "SELECT query, search_as_json, cost_cap, since, until, exclude_event, created_at FROM recall_later WHERE job_id=?", (jid,)
+    ).fetchone()
+    cap = _job_cost_cap(job_cap, cap)
+    pool.allow = _job_allow(uid, since, until, exclude_event, created_at)
+    try:
+        agent_sa = json.loads(sa_raw or "[]") if _cfg_bool(cfg, "recall_later_search_as") else []
+    except Exception:
+        agent_sa = []
+    c.execute("UPDATE recall_later SET status='running', progress=? WHERE job_id=?", ("running", jid))
+    c.commit(); c.close()
+    expanded = [q]
+    lang = _lang(q)
+    agent_n = 0
+    report = {}
+
+    def _search(sq, tag, w, forms=None, cursor=0):
+        """q2s list + lens around it (neighbours). Returns observation text."""
+        nonlocal known_ids
+        ql = _q2s_list(uid, sq, forms) if _cfg_bool(cfg, "recall_later_q2s_seed") else []
+        pool.add([e for e, _ in ql[:20]], w, tag + ":q2s")
+        try:
+            raw = [{"event_id": e} for e, _ in ql] if ql else None
+            res = lens_mod.lens(uid, sq, raw_results=raw, budget=int(config().get("budgets", {}).get("lens", 1500) or 1500),
+                                radius=2, offset=int(cursor or 0))
+        except Exception as e:
+            res = {"error": str(e)[:100]}
+        pool.add(_lens_ids(res), w * 0.8, tag + ":lens")
+        obs = f"search({sq!r}):\n" + "\n".join(_preview_rows(uid, [e for e, _ in ql[:6]])) + "\n" + _fmt_lens(res)
+        known_ids |= _collect_ids(obs) | {e for e, _ in ql[:20]}
+        return obs
+
+    from app import memory_v2_lens as lens_mod
+    with inflight.track("recall_later"):
+        try:
+            # seeds (do not count against agent steps)
+            plan = {}
+            if _cfg_bool(cfg, "recall_later_plan"):
+                plan, k = _plan(q, uid)
+                cost += k
+                steps_log.append({"action": "plan", "seed": True, "ok": bool(plan)})
+            forms = (plan.get("forms") or []) + (plan.get("native") or [])
+            _set_progress(uid, jid, "seed search", steps_n=0)
+            observations.append(_search(q, "q", 1.0))
+            steps_log.append({"action": "search", "query": q, "seed": True})
+            if _cfg_bool(cfg, "recall_later_base_lang"):
+                qbs, k = _base_qs(uid, q, cfg)
+                cost += k
+                for qb in qbs:
+                    observations.append(_search(qb, "base", 1.0))
+                    steps_log.append({"action": "search", "query": qb, "seed": True, "base_lang": True})
+                    expanded.append(qb)
+            # v3 fast merge (recall_later_fast_merge, default 5): the fast /memory text search top-N for the question
+            # (and its translations) is always in the evidence, so deep search never loses what fast search found
+            fastn = max(0, min(10, int(cfg.get("recall_later_fast_merge", 5) or 0)))
+            if fastn:
+                try:
+                    from app import search_text as _st
+                    fl = []
+                    for fq in expanded[:2]:
+                        ids = [o.get("event_id") for o in _st.text_search(uid, fq, fastn) if str(o.get("event_id") or "").startswith(f"{uid}::")]
+                        if callable(getattr(pool, "allow", None)):
+                            ids = [e for e in ids if pool.allow(e)]
+                        pool.add(ids, 1.0, "fast"); fl.append(ids)
+                        known_ids |= set(ids)
+                    for i in range(fastn):   # interleave question / translation hits, keep fastn in total
+                        for ids in fl:
+                            if len(ids) > i and ids[i] not in pool.fast and len(pool.fast) < fastn:
+                                pool.fast.append(ids[i])
+                    steps_log.append({"action": "fast_merge", "seed": True, "n": len(pool.fast)})
+                except Exception as e:
+                    print(f"[recall_later] fast merge skipped: {type(e).__name__}", flush=True)
+            # agent search_as (recall_later_search_as, default on): the calling agent's own statement forms are a
+            # seed list of their own (q2s forms search, same as fast turn/memory_search search_as); forms not in a
+            # memory language get a base-language translation (one cheap call each, only on mismatch)
+            if agent_sa:
+                translations = []
+                try:
+                    from app import passage_rr as P
+                    ml = set(_mem_langs(uid) or []) | {P.base_lang(uid)}
+                    for f in list(agent_sa):
+                        if P.lang(f) not in ml and _cfg_bool(cfg, "recall_later_base_lang"):
+                            fb, k = _base_q(uid, f)
+                            cost += k
+                            if fb:
+                                translations.append(fb)
+                except Exception:
+                    pass
+                kept, extra = keep_agent_forms(agent_sa, translations)
+                for f in kept:
+                    observations.append(_search(f, "agent", 1.0))
+                    steps_log.append({"action": "search_as", "query": f, "seed": True, "as_is": True})
+                    if f not in expanded:
+                        expanded.append(f)
+                for f in extra:
+                    observations.append(_search(f, "agent_add", 0.9))
+                    steps_log.append({"action": "search_as_add", "query": f, "seed": True})
+                    if f not in expanded:
+                        expanded.append(f)
+            if forms:
+                observations.append(_search(q, "forms", 1.0, forms=forms) .replace(f"search({q!r})", f"search(forms={forms[:2]!r})", 1))
+                steps_log.append({"action": "search_forms", "forms": forms, "seed": True})
+                expanded += forms
+            terms = " ".join(plan.get("terms") or [])
+            if terms:
+                observations.append(_search(terms, "terms", 0.7))
+                steps_log.append({"action": "search", "query": terms, "seed": True})
+                expanded.append(terms)
+            try:   # archive: old period or nothing at all
+                from app import archive_recall as _ar
+                if not pool.score or _ar.is_old(q):
+                    ah = _ar.search(uid, q, limit=6)
+                    if ah:
+                        pool.add([a["event_id"] for a in ah], 0.6, "archive")
+                        observations.append("archive:\n" + "\n".join("id=%s [%s] (archived) %s" % (a["event_id"], a["time_str"], a["snippet"]) for a in ah))
+                        known_ids |= {a["event_id"] for a in ah}
+            except Exception:
+                pass
+
+            # agent loop: only LLM actions count (steps_n = agent steps)
+            while agent_n < max_agent and cost < cap:
+                obs_block = "\n---\n".join(_clip_obs(observations))
+                user = (f"Question: {q}\nAgent step {agent_n+1}/{max_agent}.\n"
+                        f"Observations:\n{obs_block}\n\nNext action JSON.")
+                if agent_n < min_agent:
+                    user += " Do at least one more search/focus before done."
+                try:
+                    txt, k, _m = _llm([{"role": "system", "content": _SUB_SYSTEM}, {"role": "user", "content": user}], 900)
+                    cost += k
+                except Exception as e:
+                    err, model_ok = f"llm:{e}"[:200], False
+                    break
+                agent_n += 1
+                act = _json(txt)
+                action = (act.get("action") or "").lower().strip()
+                if action not in ("search", "focus", "more", "done") and "evidence" in act:
+                    action = "done"
+                if action == "search":
+                    sq = mask_text(str(act.get("query") or q))[:200] or q
+                    if sq not in expanded:
+                        expanded.append(sq)
+                    observations.append(_search(sq, "agent", 0.8))
+                    steps_log.append({"action": "search", "query": sq})
+                elif action == "more":
+                    sq = mask_text(str(act.get("query") or q))[:200] or q
+                    cur = int(act.get("cursor") or 0)
+                    observations.append(_search(sq, "agent", 0.5, cursor=cur))
+                    steps_log.append({"action": "more", "query": sq, "cursor": cur})
+                elif action == "focus":
+                    fe = str(act.get("event_id") or "").strip()
+                    if "::" not in fe:
+                        observations.append("focus ERROR: need an event id from observations")
+                        steps_log.append({"action": "focus", "error": "missing id"})
+                    else:
+                        try:
+                            res = _lens_search(uid, str(act.get("query") or q)[:200], focus_event_id=fe)
+                            obs = f"focus({fe}):\n{_fmt_lens(res)}"
+                            known_ids |= _collect_ids(obs)
+                            pool.add([fe], 0.5, "focus")
+                            steps_log.append({"action": "focus", "event_id": fe})
+                        except Exception as e:
+                            obs = f"focus ERROR: {e}"
+                            steps_log.append({"action": "focus", "event_id": fe, "error": str(e)[:100]})
+                        observations.append(obs)
+                elif action == "done":
+                    if agent_n <= min_agent and agent_n < max_agent:
+                        observations.append("SYSTEM: too early for done; search with another wording or focus first.")
+                        steps_log.append({"action": "done_rejected_early"})
+                        continue
+                    for p in (act.get("evidence") or [])[:15]:
+                        if isinstance(p, dict) and str(p.get("id") or "") in known_ids:
+                            picks.append({"id": str(p["id"]), "why": str(p.get("why") or "")})
+                    missing = str(act.get("missing") or "")
+                    steps_log.append({"action": "done", "picked": len(picks)})
+                    break
+                else:
+                    steps_log.append({"action": "parse_fail", "raw": mask_text(str(txt)[:200])})
+                    observations.append("PARSE_FAIL: reply with exactly one JSON action.")
+                _set_progress(uid, jid, f"{action or 'parse_fail'}:{agent_n}", steps_n=agent_n)
+            else:
+                # out of agent steps/budget without done: one short selection call
+                if model_ok and cost < cap and not picks:
+                    try:
+                        obs_block = "\n---\n".join(_clip_obs(observations, 2800))
+                        txt, k, _m = _llm([{"role": "system", "content": _SUB_SYSTEM}, {"role": "user", "content": (
+                            f"Question: {q}\nStep limit reached: reply action=done now.\nObservations:\n{obs_block}")}], 700)
+                        cost += k
+                        act = _json(txt)
+                        for p in (act.get("evidence") or [])[:15]:
+                            if isinstance(p, dict) and str(p.get("id") or "") in known_ids:
+                                picks.append({"id": str(p["id"]), "why": str(p.get("why") or "")})
+                        missing = str(act.get("missing") or "")
+                        steps_log.append({"action": "done_forced", "picked": len(picks)})
+                    except Exception as e:
+                        err, model_ok = (err or "") + f"|final:{e}"[:180], False
+            if not picks and not missing and not any(s.get("action") in ("done", "done_forced") for s in steps_log):
+                model_ok = False   # no agent selection at all -> search-ranked fallback, said so in 'missing'
+            if _cfg_bool(cfg, "recall_later_verbatim"):
+                try:
+                    vb = _verbatim_scan(uid, expanded, pool)
+                    pool.add(vb, float(cfg.get("recall_later_verbatim_w", 1.0) or 1.0), "verbatim")
+                    steps_log.append({"action": "verbatim_scan", "seed": True, "hits": len(vb)})
+                except Exception as e:
+                    print(f"[recall_later] verbatim scan skipped: {type(e).__name__}", flush=True)
+            if _cfg_bool(cfg, "recall_later_recency") and _RECENT_RX.search(q):
+                try:
+                    n_rec = _recency_lists(uid, q, expanded, pool, cfg)
+                    steps_log.append({"action": "recency", "seed": True, "n": n_rec})
+                except Exception as e:
+                    print(f"[recall_later] recency skipped: {type(e).__name__}", flush=True)
+            report = _substrate(uid, q, picks, pool, missing, lang, model_ok, expanded, cfg)
+            report["seed_steps"] = sum(1 for s in steps_log if s.get("seed"))
+            report["agent_steps"] = agent_n
+            report["cost_rub"] = round(cost, 4)
+            report["expanded"] = expanded
+        except Exception as e:
+            err = str(e)[:200]
+            print(f"[recall_later] {jid} failed: {e}", flush=True)
+            try:
+                report = _substrate(uid, q, picks, pool, missing, lang, False, expanded, cfg)
+            except Exception:
+                report = {"format": "substrate", "found": False, "evidence": [], "summary": _LANG_TXT.get(lang, _LANG_TXT["en"])[2],
+                          "missing": f"error: {err}", "sources": [], "lines": []}
+
+    c = _conn(uid)
+    c.execute(
+        "UPDATE recall_later SET status=?, ready_at=?, lines_json=?, expanded_json=?, cost_rub=?, "
+        "error=?, report_json=?, steps_json=?, progress=?, steps_n=? WHERE job_id=?",
+        ("done" if report.get("summary") else "error", time.time(), "[]", json.dumps(expanded, ensure_ascii=False),
+         round(cost, 4), err, json.dumps(report, ensure_ascii=False), json.dumps(steps_log, ensure_ascii=False),
+         "done" if not err else f"done (soft error: {err[:60]})", agent_n, jid))
+    c.commit()
+    c.close()
+
+def _substrate_block(q, rep, budget_left):
+    """Compact 'remembered' block for /memory delivery: evidence, not an answer."""
+    T = _LANG_TXT.get(_lang(q), _LANG_TXT["en"])
+    block = [f"Deferred search «{clip(q, 30)}» - evidence, not an answer:"]
+    for x in (rep.get("evidence") or [])[:4]:
+        block.append(f"- [ev:{x.get('ev')}] {x.get('date','')[:10]}: {clip(x.get('text') or '', 30)}")
+    if not rep.get("evidence"):
+        block.append("- " + T[2])
+    if rep.get("missing"):
+        block.append("missing: " + clip(rep["missing"], 30))
+    return block
+

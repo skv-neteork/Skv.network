@@ -241,8 +241,20 @@ def resolve_uid(conn, acct=""):
 def main_chain(uid):
     c = _mm()
     try:
-        r = c.execute("SELECT chain_id FROM user_api_keys WHERE user_id=? AND kind='agent' AND name='main' AND is_active=1 LIMIT 1", (uid,)).fetchone()
-        return r[0] if r else None
+        r = c.execute(
+            "SELECT chain_id FROM user_api_keys "
+            "WHERE LOWER(user_id)=LOWER(?) AND kind='agent' AND name IN ('main', 'основная') AND is_active=1 LIMIT 1",
+            (uid,),
+        ).fetchone()
+        if r and r[0]:
+            return r[0]
+        r = c.execute(
+            "SELECT chain_id FROM user_api_keys "
+            "WHERE LOWER(user_id)=LOWER(?) AND kind='agent' AND chain_id IS NOT NULL AND chain_id != '' "
+            "GROUP BY chain_id HAVING MAX(is_active)=1 ORDER BY MIN(created_at) ASC LIMIT 1",
+            (uid,),
+        ).fetchone()
+        return r[0] if r and r[0] else None
     except Exception:
         return None
     finally:

@@ -5559,93 +5559,33 @@ def memory_import_text(text: str, source: str = "text_import") -> str:
 
 
 
-@mcp.tool()
-def drive_connect(code: str = "") -> str:
-    """Start Google Drive connect for this user.
-    With no code, returns auth_url (state, access_type=offline, prompt=consent). Open that URL.
-    Google redirects to /drive/callback and the refresh token is stored as [vault:drive_oauth].
-    Pass a code only when you already have one. This tool never returns the token or the client secret."""
-    if code:
-        return _dumps(_req("POST", "/drive/connect", _uid_body({"code": code})))
-    return _dumps(_req("GET", "/drive/connect"))
+import tools_drive as _tools_drive
+_tools_drive.register(mcp)
+drive_connect = _tools_drive.drive_connect
+drive_sync = _tools_drive.drive_sync
+drive_read = _tools_drive.drive_read
+drive_put = _tools_drive.drive_put
+drive_list = _tools_drive.drive_list
+drive_queue_list = _tools_drive.drive_queue_list
+drive_queue_payload = _tools_drive.drive_queue_payload
+drive_queue_complete = _tools_drive.drive_queue_complete
+drive_queue_process = _tools_drive.drive_queue_process
 
 
-@mcp.tool()
-def drive_sync() -> str:
-    """Scan this memory line's SKV folder. New files get a description, changed files update, removed files are marked dead."""
-    return _dumps(_req("POST", "/drive/sync", _uid_body({})))
 
 
-@mcp.tool()
-def drive_read(file_id: str, start: int = 0, limit: int = 262144) -> str:
-    """Read a file from this line's Drive folder. Text and PDF come back as text. Large files return one part and next."""
-    return _dumps(_req("POST", "/drive/read", _uid_body({
-        "file_id": file_id, "start": int(start or 0), "limit": int(limit or 262144),
-    })))
 
 
-@mcp.tool()
-def drive_put(name: str, description: str, text: str = "", path: str = "", mime: str = "text/plain") -> str:
-    """Store a file. Over 1 MB goes to this line's Drive folder and memory keeps the link. At or under 1 MB stays in memory.
-    With no Drive connection a heavy file is refused: connect Drive."""
-    import base64
-    body = {"name": name or "file", "description": description or "", "mime": mime or "text/plain", "path": path or ""}
-    if text:
-        body["content_b64"] = base64.b64encode(text.encode("utf-8")).decode("ascii")
-    return _dumps(_req("POST", "/drive/put", _uid_body(body)))
 
 
-@mcp.tool()
-def drive_list() -> str:
-    """Мой Drive: name, size, description, status and scan time for this memory line only."""
-    return _dumps(_req("GET", "/drive/list"))
 
 
-@mcp.tool()
-def drive_queue_list(status: str = "pending", limit: int = 50) -> str:
-    """List import→Drive queue — GET /import/drive/queue.
-    Agent drain: drive_queue_payload → upload to Drive folder "SKV Import" → drive_queue_complete.
-    Replaces [drive:pending:…] stubs with [drive:url] on complete."""
-    params = {"status": status or "pending", "limit": int(limit)}
-    if USER:
-        params["user_id"] = USER
-    elif ENV_KEY:
-        params["key"] = ENV_KEY
-    return _dumps(_req("GET", "/import/drive/queue", params=params))
 
 
-@mcp.tool()
-def drive_queue_payload(queue_id: int, max_bytes: int = 4000000) -> str:
-    """Staged/URL payload as base64 — GET /import/drive/payload. Then MCP Drive create_file into SKV Import."""
-    params = {"id": int(queue_id), "max_bytes": int(max_bytes)}
-    if USER:
-        params["user_id"] = USER
-    elif ENV_KEY:
-        params["key"] = ENV_KEY
-    return _dumps(_req("GET", "/import/drive/payload", params=params))
 
 
-@mcp.tool()
-def drive_queue_complete(queue_id: int, drive_url: str, drive_file_id: str = "") -> str:
-    """Mark queue row done; replace [drive:pending:…] with [drive:url] — POST /import/drive/complete."""
-    body = _uid_body({
-        "id": int(queue_id),
-        "drive_url": drive_url,
-        "drive_file_id": drive_file_id or "",
-    })
-    if ENV_KEY and "key" not in body:
-        body["key"] = ENV_KEY
-    return _dumps(_req("POST", "/import/drive/complete", body))
 
 
-@mcp.tool()
-def drive_queue_process(limit: int = 5, folder: str = "SKV Import") -> str:
-    """Drain queue server-side if OAuth at /root/skv_drive; else needs_agent + use payload/complete.
-    POST /import/drive/process."""
-    body = _uid_body({"limit": int(limit), "folder": folder or "SKV Import"})
-    if ENV_KEY and "key" not in body:
-        body["key"] = ENV_KEY
-    return _dumps(_req("POST", "/import/drive/process", body))
 
 
 @mcp.tool()
@@ -6287,6 +6227,7 @@ for _hn, _hh in (_B19_SUGGEST or {}).items():
     if _hh not in (TOOL_HELP.get(_hn) or ""):
         _prev = TOOL_HELP.get(_hn) or ""
         TOOL_HELP[_hn] = (_prev.rstrip() + "\n" + _hh).strip() if _prev else _hh
+_tools_drive.bind(globals())
 _slim_tools()
 _apply_public_meta()
 _install_wrappers()
@@ -6388,7 +6329,7 @@ class _McpSkvModule(_types_mod.ModuleType):
 
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
-        for mod in (_transport, _common, _auth):
+        for mod in (_transport, _common, _auth, _tools_drive):
             if name in mod.__dict__:
                 mod.__dict__[name] = value
 

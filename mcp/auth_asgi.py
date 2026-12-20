@@ -19,9 +19,17 @@ PUBLIC_PATHS_NO_AUTH = {"/health"}
 # 2026-10-24: key in URL path (/k/<sk_key>/...) for clients without custom headers (free Claude.ai).
 import re as _re_k, time as _time_k, logging as _logging_k, urllib.request as _ureq_k
 import key_ok_cache as _key_ok_cache
-_PATH_KEY_RE = _re_k.compile(r"^/k/((?:sk|skint)_[A-Za-z0-9_\-]{8,128})(/.*)?$")
+_PATH_KEY_RE = _re_k.compile(r"^/k/((?:sk|skint|skurl)_[A-Za-z0-9_\-]{8,128})(/.*)?$")
 _KEY_OK_CACHE = _key_ok_cache.KEY_OK_CACHE  # positive hits only; a 401 is never stored
-_MASK_RE = _re_k.compile(r"((?:sk|skint)_[A-Za-z0-9]{4})[A-Za-z0-9_\-]+")
+_MASK_RE = _re_k.compile(r"((?:sk|skint|skurl)_[A-Za-z0-9]{4})[A-Za-z0-9_\-]+")
+
+
+def path_key(path):
+    """(token, rest) from /k/<token>/.... sk_, skint_, and skurl_ are accepted. demo is not."""
+    m = _PATH_KEY_RE.match(path or "")
+    if not m:
+        return None
+    return m.group(1), m.group(2) or "/"
 
 
 def mask_key(text):
@@ -196,10 +204,9 @@ class BearerKeyASGI:
                 _key_var.reset(reset)
             return
 
-        m = _PATH_KEY_RE.match(path)
-        if m:
-            pkey = m.group(1)
-            rest = m.group(2) or "/"
+        found = path_key(path)
+        if found:
+            pkey, rest = found
             if not _path_key_valid(pkey):
                 await JSONResponse({"error": "invalid or revoked key in URL (/mcp/k/<sk_key>/)"},
                                    status_code=401)(scope, receive, send)

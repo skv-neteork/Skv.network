@@ -125,6 +125,161 @@ def _stale_or_raise(token, exc):
     raise exc
 
 
+URL_PREFIX = "skurl_"
+MAX_URL_TOKENS = 20
+
+
+def ensure_url_tokens(conn):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS url_tokens ("
+        "id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, chain_id TEXT NOT NULL, "
+        "label TEXT, created_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT, last_seen_at TEXT)"
+    )
+
+
+def _url_auth(conn, token):
+    """Active url token -> (user_id, chain_id, key_name). None when missing, revoked, or expired."""
+    if not token or not str(token).startswith(URL_PREFIX):
+        return None
+    try:
+        row = conn.execute(
+            "SELECT chain_id FROM url_tokens WHERE token_hash=? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at > datetime('now'))",
+            (hash_key(token),),
+        ).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return None
+        raise
+    if not row:
+        return None
+    owner = conn.execute(
+        "SELECT user_id, name FROM user_api_keys WHERE chain_id=? AND is_active=1 "
+        "AND COALESCE(kind,'') != 'session' "
+        "AND (expires_at IS NULL OR expires_at > datetime('now')) "
+        "ORDER BY created_at DESC LIMIT 1",
+        (row[0],),
+    ).fetchone()
+    if not owner:
+        return None
+    conn.execute(
+        "UPDATE url_tokens SET last_seen_at=datetime('now') WHERE token_hash=?",
+        (hash_key(token),),
+    )
+    conn.commit()
+    return owner[0], row[0], owner[1]
+
+
+def issue_url_token(user_id, chain_id, label="", ttl_hours=None, conn=None):
+    """Plaintext skurl_ token, shown once. Bound to chain_id, not to one key_id."""
+    own = conn is None
+    conn = conn or sqlite3.connect(MASTER_DB, timeout=30)
+    try:
+        ensure_schema(conn)
+        chain_id = (chain_id or "").strip()
+        if not chain_id or chain_id == "session":
+            raise ValueError("chain_id required")
+        owned = conn.execute(
+            "SELECT 1 FROM user_api_keys WHERE user_id=? AND chain_id=? AND is_active=1 "
+            "AND COALESCE(kind,'') != 'session' LIMIT 1",
+            (user_id, chain_id),
+        ).fetchone()
+        if not owned:
+            raise ValueError("chain not found")
+        live = conn.execute(
+            "SELECT COUNT(*) FROM url_tokens WHERE chain_id=? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at > datetime('now'))",
+            (chain_id,),
+        ).fetchone()[0]
+        if live >= MAX_URL_TOKENS:
+            raise ValueError("too many url tokens")
+        label = (label or "").strip()[:80]
+        hours = None
+        if ttl_hours not in (None, "", 0, "0"):
+            try:
+                hours = int(ttl_hours)
+            except (TypeError, ValueError):
+                raise ValueError("ttl_hours")
+            if hours < 1 or hours > 24 * 90:
+                raise ValueError("ttl_hours")
+        token = URL_PREFIX + secrets.token_hex(16)
+        prefix = token[:12]
+        for _ in range(3):
+            if not conn.execute("SELECT 1 FROM url_tokens WHERE id=?", (prefix,)).fetchone():
+                break
+            token = URL_PREFIX + secrets.token_hex(16)
+            prefix = token[:12]
+        expires = None
+        if hours:
+            expires = conn.execute("SELECT datetime('now', ?)", ("+%d hours" % hours,)).fetchone()[0]
+        conn.execute(
+            "INSERT INTO url_tokens (id, token_hash, chain_id, label, created_at, expires_at) "
+            "VALUES (?,?,?,?,datetime('now'),?)",
+            (prefix, hash_key(token), chain_id, label, expires),
+        )
+        if own:
+            conn.commit()
+        return {
+            "id": prefix,
+            "token": token,
+            "chain_id": chain_id,
+            "label": label,
+            "expires_at": expires,
+            "url": "https://skv.network/mcp/k/%s/" % token,
+        }
+    finally:
+        if own:
+            conn.close()
+
+
+def list_url_tokens(user_id, conn=None):
+    own = conn is None
+    conn = conn or sqlite3.connect(MASTER_DB, timeout=5)
+    try:
+        ensure_schema(conn)
+        rows = conn.execute(
+            "SELECT id, label, chain_id, created_at, expires_at, revoked_at, last_seen_at "
+            "FROM url_tokens WHERE chain_id IN "
+            "(SELECT chain_id FROM user_api_keys WHERE user_id=? AND chain_id IS NOT NULL) "
+            "ORDER BY created_at DESC",
+            (user_id,),
+        ).fetchall()
+        return [
+            {
+                "id": r[0],
+                "label": r[1] or "",
+                "chain_id": r[2],
+                "created_at": r[3] or "",
+                "expires_at": r[4] or "",
+                "revoked_at": r[5] or "",
+                "last_seen_at": r[6] or "",
+            }
+            for r in rows
+        ]
+    finally:
+        if own:
+            conn.close()
+
+
+def revoke_url_token(user_id, token_id, conn=None):
+    own = conn is None
+    conn = conn or sqlite3.connect(MASTER_DB, timeout=30)
+    try:
+        ensure_schema(conn)
+        cur = conn.execute(
+            "UPDATE url_tokens SET revoked_at=datetime('now') "
+            "WHERE id=? AND revoked_at IS NULL AND chain_id IN "
+            "(SELECT chain_id FROM user_api_keys WHERE user_id=?)",
+            ((token_id or "").strip(), user_id),
+        )
+        if own:
+            conn.commit()
+        return cur.rowcount
+    finally:
+        if own:
+            conn.close()
+
+
 def user_for(token, conn=None):
     if not token:
         return None
@@ -138,6 +293,20 @@ def user_for(token, conn=None):
             configure_key_conn(conn)
         except sqlite3.OperationalError as exc:
             return _stale_or_raise(token, exc)
+        if str(token).startswith(URL_PREFIX):
+            try:
+                found = _url_auth(conn, token)
+            except sqlite3.OperationalError as exc:
+                return _stale_or_raise(token, exc)
+            user = found[0] if found else None
+            if user:
+                try:
+                    from app.account_memory import ensure_user_db
+                    ensure_user_db(user)
+                except Exception as exc:
+                    print(f"[api_keys] ensure_user_db skipped: {exc}", flush=True)
+            _remember_user(token, user)
+            return user
         last_exc = None
         row = None
         for attempt in (0, 1):
@@ -179,6 +348,7 @@ def ensure_schema(conn):
     ):
         if col not in cols:
             conn.execute(f"ALTER TABLE user_api_keys ADD COLUMN {col} {decl}")
+    ensure_url_tokens(conn)
 
 
 def migrate(conn=None):
@@ -631,6 +801,14 @@ def chain_for_token(token, conn=None):
     conn = conn or sqlite3.connect(MASTER_DB, timeout=5)
     try:
         ensure_schema(conn)
+        if str(token).startswith(URL_PREFIX):
+            try:
+                found = _url_auth(conn, token)
+            except sqlite3.OperationalError:
+                return None
+            if not found:
+                return None
+            return (found[0], found[1], found[2], "url")
         row = conn.execute(
             "SELECT user_id, chain_id, name, kind FROM user_api_keys WHERE api_key IN (?, ?) AND is_active=1 "
             "AND (expires_at IS NULL OR expires_at > datetime('now')) LIMIT 1",

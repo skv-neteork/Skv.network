@@ -42,6 +42,7 @@ test_notebook_fixes
 test_offsite_drive
 test_profile_json_rev
 test_rebind_agents
+test_url_tokens
 test_key_rotation_reliability
 test_room_rest
 test_search_pack

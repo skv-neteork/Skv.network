@@ -54,10 +54,27 @@ def explicit_count(conn, key_id, chain_id=""):
     return conn.execute("SELECT COUNT(*) FROM agents WHERE key_id=?", (key_id,)).fetchone()[0]
 
 
+def _as_row(r):
+    if not r:
+        return None
+    return {"id": r[0], "token_hash": r[1], "session_id": r[2] or "", "last_seen_at": r[3], "role": r[4]}
+
+
+def _row_by_chain(conn, chain_id, name):
+    if not chain_id:
+        return None
+    r = conn.execute(
+        "SELECT id, token_hash, session_id, last_seen_at, role FROM agents WHERE chain_id=? AND name=?",
+        (chain_id, name),
+    ).fetchone()
+    return _as_row(r)
+
+
 def identify(conn, key_id, chain_id, name, role="assistant", client_hint="", session_id="", now=None, display_name=""):
     """Return a fresh token. The same name is one actor across sessions.
     A second session reuses the row and rotates the token.
-    A Build window (role build, or the name grok-build) is always the actor grok-build."""
+    A Build window (role build, or the name grok-build) is always the actor grok-build.
+    When chain_id already names the row, key_id is not rewritten."""
     ensure(conn)
     name = check_name(name)
     # role and client_hint are optional. An unknown role is kept in client_hint and the agent is an assistant.
@@ -72,26 +89,16 @@ def identify(conn, key_id, chain_id, name, role="assistant", client_hint="", ses
         name = "grok-build"
     session_id = (session_id or "").strip() or secrets.token_hex(8)
     now_dt = as_dt(now)
-    cur = _row(conn, key_id, name)
-    if not cur and chain_id:
-        found = conn.execute(
-            "SELECT id, key_id FROM agents WHERE chain_id=? AND name=?",
-            (chain_id, name),
-        ).fetchone()
-        if found and found[1] != key_id:
-            conn.execute(
-                "UPDATE agents SET key_id=? WHERE key_id=? AND id=?",
-                (key_id, found[1], found[0]),
-            )
-            cur = _row(conn, key_id, name)
+    chain_id = (chain_id or "").strip()
+    cur = _row_by_chain(conn, chain_id, name) or _row(conn, key_id, name)
     token = secrets.token_urlsafe(32)
     th = token_hash(token)
     stamp = iso(now_dt)
     if cur:
         conn.execute(
             "UPDATE agents SET token_hash=?, session_id=?, last_seen_at=?, client_hint=?, role=?, display_name=?, chain_id=? "
-            "WHERE key_id=? AND id=?",
-            (th, session_id, stamp, (client_hint or "")[:200], role, (display_name or name)[:80], chain_id, key_id, cur["id"]),
+            "WHERE id=?",
+            (th, session_id, stamp, (client_hint or "")[:200], role, (display_name or name)[:80], chain_id, cur["id"]),
         )
         agent_id = cur["id"]
     else:
@@ -112,9 +119,10 @@ def identify(conn, key_id, chain_id, name, role="assistant", client_hint="", ses
 
 
 def _touch_seen(conn, key_id, agent_id, session_id, now):
+    """key_id is unused. The row is the actor; chain_id already binds it across keys."""
     conn.execute(
-        "UPDATE agents SET last_seen_at=?, session_id=? WHERE key_id=? AND id=?",
-        (iso(now), session_id or "", key_id, agent_id),
+        "UPDATE agents SET last_seen_at=?, session_id=? WHERE id=?",
+        (iso(now), session_id or "", agent_id),
     )
 
 
@@ -170,10 +178,16 @@ def resolve_call(conn, key_id, chain_id, key_name, agent_token="", session_id=""
             "key_id": key_id,
             "chain_id": chain_id,
         }
-    bound = conn.execute(
-        "SELECT id, role, name, last_seen_at FROM agents WHERE key_id=? AND session_id=?",
-        (key_id, session_id),
-    ).fetchall()
+    if chain_id:
+        bound = conn.execute(
+            "SELECT id, role, name, last_seen_at FROM agents WHERE chain_id=? AND session_id=?",
+            (chain_id, session_id),
+        ).fetchall()
+    else:
+        bound = conn.execute(
+            "SELECT id, role, name, last_seen_at FROM agents WHERE key_id=? AND session_id=?",
+            (key_id, session_id),
+        ).fetchall()
     live = []
     for r in bound:
         seen = parse_iso(r[3])

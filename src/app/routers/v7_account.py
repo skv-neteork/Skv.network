@@ -500,6 +500,58 @@ async def revoke_api_key(key: str, authorization: str = Header(None)):
     finally:
         conn.close()
 
+
+class UrlTokenRequest(BaseModel):
+    chain_id: str = ""
+    label: str = ""
+    ttl_hours: int = 0
+
+
+@router.get("/profile/url-tokens")
+async def list_profile_url_tokens(authorization: str = Header(None)):
+    """URL tokens for /mcp/k/. No plaintext."""
+    user_id, conn = _user_from_bearer(authorization)
+    try:
+        return {"status": "ok", "url_tokens": _ak.list_url_tokens(user_id, conn=conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/profile/url-tokens")
+async def create_profile_url_token(req: UrlTokenRequest, authorization: str = Header(None)):
+    """Issue skurl_ for clients that cannot send Authorization. Shown once."""
+    user_id, conn = _user_from_bearer(authorization)
+    try:
+        try:
+            issued = _ak.issue_url_token(
+                user_id, req.chain_id, label=req.label, ttl_hours=req.ttl_hours, conn=conn,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        conn.commit()
+        return {
+            "status": "ok",
+            **issued,
+            "note": "Save token now — it is shown only once. Put it only in /mcp/k/, not in the profile key.",
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/profile/url-tokens/{token_id}/revoke")
+async def revoke_profile_url_token(token_id: str, authorization: str = Header(None)):
+    """Revoke one URL token. The main API key keeps working."""
+    user_id, conn = _user_from_bearer(authorization)
+    try:
+        n = _ak.revoke_url_token(user_id, token_id, conn=conn)
+        if n == 0:
+            raise HTTPException(status_code=404, detail="URL token not found")
+        conn.commit()
+        return {"status": "ok", "revoked": token_id}
+    finally:
+        conn.close()
+
+
 @router.post("/profile/delete")
 async def delete_account(req: DeleteAccountRequest):
     """Delete the account, its key, and its memory. Needs the profile password and the word DELETE."""

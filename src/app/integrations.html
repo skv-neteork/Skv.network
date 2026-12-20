@@ -33,7 +33,7 @@ ul.toc{padding-left:20px}
 </nav>
 <h1>Framework integrations</h1>
 <p>SKV is a hosted MCP server at <code>https://skv.network/mcp</code>. LangChain, CrewAI, n8n, Flowise, LibreChat, and Open WebUI already speak remote Streamable HTTP, so you do not need a local install.</p>
-<p>Get a free key on <a href="/profile">Profile</a>. In the snippets, replace <code>YOUR_SKV_KEY</code> with that key, or use the host’s secret store. Do not commit the key. <code>initialize</code> and <code>tools/list</code> work without a key; tool calls that touch private memory need one. If the client has no header field, use <code>https://skv.network/mcp/k/YOUR_SKV_KEY/</code>.</p>
+<p>Get a free key on <a href="/profile">Profile</a>. Prefer <code>https://skv.network/mcp</code> with <code>Authorization: Bearer YOUR_SKV_KEY</code>, and keep that key in the host’s secret store. Do not commit the key. <code>initialize</code> and <code>tools/list</code> work without a key; tool calls that touch private memory need one. If the client has no header field, create an <code>skurl_</code> URL token on Profile and use <code>https://skv.network/mcp/k/skurl_…/</code>. Do not put the API key in the URL.</p>
 <p>After the connection works, paste the consent phrase from <a href="/connect">Connect</a>. The agent may install the constitution only after you say yes, then call <code>identify</code>, read <code>step_zero</code> until it is done, and call <code>turn</code> on every message. Never invent an SKV seal.</p>
 <p>SKV currently exposes 39 tools. If the host has a tool cap, keep at least <code>turn</code>, <code>memory_search</code>, and <code>step_zero</code>.</p>
 <p class="note">Public demo (shared, wiped daily, nothing private): <a href="https://skv.network/mcp/k/demo/">https://skv.network/mcp/k/demo/</a>. The same files live in the repo under <code>docs/integrations/</code>.</p>
@@ -169,7 +169,7 @@ Use the **MCP Client Tool** node attached to an **AI Agent**. This is n8n as an 
 - Authentication: Bearer. Put `YOUR_SKV_KEY` (from https://skv.network/profile) in an n8n credential, not in the workflow JSON.
 - Tools to Include: start with Selected: `turn`, `memory_search`, `step_zero` (SKV currently lists 39 tools).
 
-If the client has no header field, use `https://skv.network/mcp/k/YOUR_SKV_KEY/` and Authentication: None. Do not commit the key-in-URL form to a shared workflow.
+If the client has no header field, create an skurl_ token on Profile and use `https://skv.network/mcp/k/skurl_…/` with Authentication: None. Do not put the API key in the URL, and do not commit that URL to a shared workflow.
 
 ## Docs caveat
 

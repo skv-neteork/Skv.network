@@ -162,11 +162,16 @@ class RebindAgentsTests(unittest.TestCase):
         self.assertEqual(who.get("error"), "IDENTIFY_REQUIRED")
         self.assertTrue(who.get("multi"))
         named = identify(ac, "k%d" % new_id, "ch_this", "grok-chat")
-        ac.close()
         self.assertEqual(named["name"], "grok-chat")
         self.assertTrue(named["agent_token"])
-        self.assertEqual(self._names("k%d" % new_id), ["grok-chat"])
-        self.assertEqual(self._names("k%d" % old), ["grok-build"])
+        kept = ac.execute("SELECT key_id FROM agents WHERE name='grok-chat'").fetchone()[0]
+        self.assertEqual(kept, "k%d" % old)
+        who = resolve_call(ac, "k%d" % new_id, "ch_this", "Грок", agent_token=named["agent_token"])
+        ac.close()
+        self.assertTrue(who["ok"])
+        self.assertEqual(who["actor_id"], "grok-chat")
+        self.assertEqual(self._names("k%d" % new_id), [])
+        self.assertEqual(self._names("k%d" % old), ["grok-build", "grok-chat"])
 
     def test_session_key_is_not_rotated(self):
         sid, _token = self._insert_key("__session__", "session", kind="session")

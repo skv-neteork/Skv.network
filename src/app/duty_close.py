@@ -748,6 +748,10 @@ def _one_line(duty):
     if "unsealed" in b:
         return "Unsealed: send recap, or duty=unsealed_gap_nothing."
     if "profile" in b:
+        if isinstance(duty, dict):
+            existing = " ".join(str(duty.get("do") or "").split())
+            if existing and ("prof:p_" in existing or "duty_id" in existing or '"op"' in existing or "op:" in existing):
+                return existing[:420]
         return "Profile: confirm, dismiss, or retract this duty. " + STATUS_FORM + "."
     if "cube" in b:
         return "Cube: publish or duty=cube_nothing. " + STATUS_FORM + "."

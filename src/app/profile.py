@@ -1197,23 +1197,78 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
 def duties(c, tn=None):
     tn = int(_st(c, "turn_n", 0) or 0) if tn is None else tn
     out = []
+    orphaned = []
     for did, kind, ev, sig, ref, opened in c.execute("SELECT id, kind, event_id, signal, ref_ids, opened_turn FROM profile_duties WHERE status='open' ORDER BY opened_turn").fetchall():
-        d = {"id": did, "kind": kind, "event_id": (ev or "").split("::")[-1] or None, "signal": sig}
-        if ref:
-            d["ids"] = ["prof:" + _norm_pid(x) for x in json.loads(ref) if _norm_pid(x)]
+        ev_short = (ev or "").split("::")[-1] or None
+        d = {"id": did, "kind": kind, "event_id": ev_short, "signal": sig}
         age = tn - int(opened or 0)
         if kind == "profile_candidate":
+            if not ev_short and not (sig or "").strip():
+                orphaned.append((did, "orphaned: empty candidate"))
+                continue
+            utext = _event_user_text(c, ev) if ev else ""
+            if utext:
+                d["text"] = utext[:220]
             left = cfg("candidate_resolve_turns") - age
-            d["do"] = ("lasting user rule? next turn: turn(..., profile=[{op:add|supersede, kind, text, ev:['%s']}]) or profile=[{op:dismiss, duty_id:'%s', reason}] (JSON array)" % (d["event_id"], did))
+            preview = (' "%s"' % utext[:120].replace('"', "'")) if utext else ""
+            d["do"] = (
+                'Profile candidate (duty_id=%s, ev=%s, signal=%s):%s lasting user rule? '
+                'turn(..., profile=[{"op":"add","kind":"rule","text":"<rule>","ev":["%s"]}]) '
+                'or turn(..., profile=[{"op":"dismiss","duty_id":"%s","reason":"<reason >=10 chars>"}])'
+                % (did, ev_short or "?", (sig or "").strip() or "?", preview, ev_short or "", did)
+            )
             if left <= 0:
                 d["overdue"] = "OVERDUE: seal gets [PROFILE ✗] until resolved; server fallback after %d turns" % cfg("profile_fallback_grace_turns")
             elif left == 1:
                 d["escalation"] = "last turn to resolve before [PROFILE ✗]"
-        elif kind == "profile_conflict":
-            d["do"] = "supersede one row or narrow the scopes"
         else:
-            d["do"] = "server_fallback row: confirm (op:confirm, id) or retract (op:retract, id, reason>=5)"
+            raw_ids = []
+            if ref:
+                try:
+                    raw_ids = json.loads(ref) or []
+                except Exception:
+                    raw_ids = []
+            rules = []
+            ids = []
+            for x in raw_ids:
+                pid = _norm_pid(x)
+                if not pid:
+                    continue
+                row = _row(c, pid)
+                if not row or row.get("status") != "active":
+                    continue
+                fid = "prof:" + pid
+                ids.append(fid)
+                rules.append({"id": fid, "kind": row.get("kind") or "rule", "text": str(row.get("text") or "")[:220]})
+            if not ids:
+                orphaned.append((did, "orphaned: no active profile rows"))
+                continue
+            d["ids"] = ids
+            d["rules"] = rules
+            summary = "; ".join('%s: "%s"' % (r["id"], r["text"][:100].replace('"', "'")) for r in rules[:3])
+            first_id = ids[0]
+            if kind == "profile_conflict":
+                d["do"] = (
+                    'Profile conflict (duty_id=%s): %s — close with '
+                    'turn(..., profile=[{"op":"supersede","id":"%s","text":"<resolved rule>"}]) '
+                    'or turn(..., profile=[{"op":"retract","id":"%s","reason":"<reason >=5 chars>"}])'
+                    % (did, summary, first_id, first_id)
+                )
+            else:
+                d["do"] = (
+                    'Profile unconfirmed (duty_id=%s): %s — close with '
+                    'turn(..., profile=[{"op":"confirm","id":"%s","duty_id":"%s"}]) '
+                    'or turn(..., profile=[{"op":"retract","id":"%s","duty_id":"%s","reason":"<reason >=5 chars>"}])'
+                    % (did, summary, first_id, did, first_id, did)
+                )
         out.append(d)
+    if orphaned:
+        try:
+            now = _now()
+            for did, why in orphaned:
+                c.execute("UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? WHERE id=?", (why, now, did))
+        except Exception:
+            pass
     return out[:6]
 
 

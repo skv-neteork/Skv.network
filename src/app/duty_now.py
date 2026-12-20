@@ -410,13 +410,25 @@ def collect(resp, state):
     for row in resp.get("profile_duties") or []:
         if not isinstance(row, dict):
             continue
-        items.append({
+        pitem = {
             "kind": "profile",
             "id": row.get("id") or "profile",
-            "do": row.get("do") or "profile op confirm, retract (reason>=5) or dismiss",
-            "row_ids": row.get("ids") or [],
-            "how": ["One profile op per row. id is prof:p_... . retract needs reason of at least 5 characters."],
-        })
+            "duty_kind": row.get("kind") or "",
+            "do": row.get("do") or "",
+            "row_ids": list(row.get("ids") or []),
+            "rules": list(row.get("rules") or []),
+            "event_id": row.get("event_id") or "",
+            "signal": row.get("signal") or "",
+            "text": row.get("text") or "",
+            "how": list(row.get("how") or []) or [
+                'One profile op per row: {"op":"confirm","id":"prof:p_...","duty_id":"pd_..."}, '
+                '{"op":"retract","id":"prof:p_...","duty_id":"pd_...","reason":">=5 chars"}, '
+                'or {"op":"dismiss","duty_id":"pd_...","reason":">=10 chars"}.'
+            ],
+        }
+        if not _profile_actionable(pitem):
+            continue
+        items.append(pitem)
     cube = resp.get("cube") if isinstance(resp.get("cube"), dict) else {}
     if cube.get("cube_id"):
         cid = str(cube["cube_id"])
@@ -439,9 +451,23 @@ def collect(resp, state):
             if duty.get("refs"):
                 item["refs"] = duty["refs"]
             if duty.get("ids"):
-                item["row_ids"] = duty["ids"]
+                item["row_ids"] = list(duty["ids"])
+            if duty.get("rules"):
+                item["rules"] = list(duty["rules"])
+            if duty.get("event_id"):
+                item["event_id"] = duty["event_id"]
+            if duty.get("signal"):
+                item["signal"] = duty["signal"]
+            if duty.get("text"):
+                item["text"] = duty["text"]
+            if duty.get("how"):
+                item["how"] = list(duty["how"]) if isinstance(duty["how"], list) else [str(duty["how"])]
+            if duty.get("kind"):
+                item["duty_kind"] = duty["kind"]
         else:
             item["do"] = " ".join(str(duty).split())[:240]
+        if kind == "profile" and not _profile_actionable(item):
+            continue
         if kind == "vote" and not item.get("cube_id"):
             found = _CUBE_ID.search(_blob(duty))
             if found:
@@ -540,7 +566,22 @@ def _render(item, state, queued, author=""):
     elif kind == "vote":
         draft = {"cube_id": item.get("cube_id") or "", "how": item.get("how") or ["Vote on the cube you used."]}
     elif kind == "profile":
-        draft = {"ids": list(item.get("row_ids") or []), "how": item.get("how") or []}
+        draft = {
+            "ids": list(item.get("row_ids") or []),
+            "how": list(item.get("how") or []) or [
+                'Send profile=[{"op":"confirm","id":"prof:p_...","duty_id":"pd_..."}] or '
+                'profile=[{"op":"retract","id":"prof:p_...","duty_id":"pd_...","reason":">=5 chars"}] or '
+                'profile=[{"op":"dismiss","duty_id":"pd_...","reason":">=10 chars"}].'
+            ],
+        }
+        if item.get("rules"):
+            draft["rules"] = list(item.get("rules") or [])
+        if item.get("event_id"):
+            draft["event_id"] = item["event_id"]
+        if item.get("signal"):
+            draft["signal"] = item["signal"]
+        if item.get("text"):
+            draft["text"] = item["text"]
     elif kind == "sync":
         draft = {"how": item.get("how") or ["Cite peer [ev:id@agent] or skip with sync_nothing."]}
         item = dict(item)
@@ -818,6 +859,27 @@ def _clear_miss(state, kind):
 _GATE_KINDS = ("l1", "l2", "profile", "unsealed", "cube", "vote")
 
 
+def _profile_actionable(item):
+    """True only if a profile duty names concrete rule id(s)/text(s) or a concrete candidate event/signal."""
+    if not isinstance(item, dict):
+        return False
+    row_ids = [x for x in (item.get("row_ids") or item.get("ids") or []) if str(x or "").strip()]
+    if row_ids:
+        return True
+    rules = [r for r in (item.get("rules") or []) if isinstance(r, dict) and (r.get("id") or r.get("text"))]
+    if rules:
+        return True
+    dkind = str(item.get("duty_kind") or "").strip().lower()
+    if dkind == "profile_candidate" and (str(item.get("event_id") or "").strip() or str(item.get("signal") or "").strip()):
+        return True
+    do = str(item.get("do") or "")
+    if "prof:p_" in do:
+        return True
+    if "duty_id" in do and ("dismiss" in do or "add" in do or "confirm" in do or "retract" in do):
+        return True
+    return False
+
+
 def _gateable(item, author=""):
     """Miss and GATED only for a debt the agent can actually close."""
     if not isinstance(item, dict):
@@ -826,6 +888,8 @@ def _gateable(item, author=""):
         return False
     kind = str(item.get("kind") or "")
     if kind not in _GATE_KINDS:
+        return False
+    if kind == "profile" and not _profile_actionable(item):
         return False
     do = str(item.get("do") or "").strip()
     if do:

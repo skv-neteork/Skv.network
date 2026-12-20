@@ -1,6 +1,6 @@
-# SKV for Web Chats 0.2.0: manual browser check (about 10 min)
+# SKV for Web Chats 0.3.0: manual browser check (about 10 min)
 
-Install: chrome://extensions → Developer mode → remove the previous build → "Load unpacked" on the unzipped folder (or drag the zip in). Version must show 0.2.0.
+Install: chrome://extensions → Developer mode → remove the previous build → "Load unpacked" on the unzipped folder (or drag the zip in). Version must show 0.3.0.
 
 1. Toolbar icon → a popup opens (not the settings page). It shows "SKV on", State, Key = "not set".
 2. Popup "Settings" → Options. Paste your sk_ key, Save → "Saved". Reopen popup: Key = "set". The key text is shown nowhere.

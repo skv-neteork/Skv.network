@@ -70,11 +70,13 @@
     const q = A.composerText(document);
     if (!q) return status("Type your message first, then click Insert SKV memory.");
     status("Searching SKV memory…");
-    const r = await send({ type: "context", user_message: q });
+    const r = await send({ type: "context", user_message: q, prev_user: prevUserText(), session_id: P.sessionIdFromUrl(location.href), step_one: isNewChat() });
     if (r.error) return status("SKV: " + (r.message || r.error));
-    if (!r.facts.length) return status("SKV memory: no matching facts.");
-    A.setComposerText(document, memBlock(r.facts) + q);
-    status("Inserted " + r.facts.length + " facts. Review before sending.");
+    const blk = (S2 && S2.buildTurnContext ? S2.buildTurnContext(r) : "") || (r.facts && r.facts.length ? memBlock(r.facts) : "");
+    if (!blk) return status("SKV memory: no matching facts.");
+    A.setComposerText(document, blk + q);
+    const nf = (r.facts || []).length;
+    status("Inserted SKV context" + (nf ? " (" + nf + " facts)" : "") + ". Review before sending.");
   };
 
   // Auto-insert SKV memory before sending (Options; on by default since 0.1.7, the owner can switch it off).
@@ -179,19 +181,31 @@
     stop(e);
     if (busy) return hookLog(how + ": swallowed (memory loading)");
     const q = needsMemory(); busy = true;
-    let r = null, note, starter = "";
-    if (S2.isNoise(q)) { note = "trivial message, no memory"; status("Trivial message: nothing added."); }
-    else {
-      status("Adding SKV memory…");
-      const timeout = (ms) => new Promise((res) => setTimeout(() => res({ error: "timeout" }), ms));
-      if (isNewChat()) { try { const s = await Promise.race([send({ type: "starter" }), timeout(6000)]); if (s && !s.error && s.text) starter = s.text; } catch (x) { /* starter is optional */ } }
-      try { r = await Promise.race([send({ type: "context", user_message: q, prev_user: prevUserText() }), timeout(6000)]); } catch (x) { r = { error: String(x) }; }
+    let r = null, note = "", starter = "";
+    const firstTurn = isNewChat();
+    const sessionId = P.sessionIdFromUrl(location.href);
+    status(firstTurn ? "Loading SKV orientation…" : "Adding SKV memory…");
+    const timeout = (ms) => new Promise((res) => setTimeout(() => res({ error: "timeout" }), ms));
+    if (firstTurn) {
+      try {
+        const s = await Promise.race([send({ type: "starter", session_id: sessionId }), timeout(6000)]);
+        if (s && !s.error && s.text) starter = s.text;
+      } catch (x) { /* starter is optional */ }
     }
-    if (note) { /* noise: send as is */ }
-    else if ((r && !r.error && r.facts && r.facts.length) || starter) {
+    try {
+      r = await Promise.race([send({ type: "context", user_message: q, prev_user: prevUserText(), session_id: sessionId, step_one: firstTurn }), timeout(6000)]);
+    } catch (x) { r = { error: String(x) }; }
+    const ctxBlock = (r && !r.error && S2 && S2.buildTurnContext) ? S2.buildTurnContext(r) : ((r && !r.error && r.facts && r.facts.length) ? memBlock(r.facts) : "");
+    const useStepOne = !!(r && !r.error && r.step_one && ctxBlock);
+    const prefix = useStepOne ? ctxBlock : (starter + ctxBlock);
+    if (prefix) {
       const nf = (r && r.facts) ? r.facts.length : 0;
-      A.setComposerText(document, starter + (nf ? memBlock(r.facts) : "") + q);
-      note = (starter ? "starter pack " : "") + "+" + nf + " facts"; status((starter ? "Added the SKV starter pack" : "Added " + nf + " SKV facts") + (starter && nf ? " and " + nf + " facts" : "") + " to the message.");
+      const info = (r && !r.error && S2 && S2.describeTurnLayers) ? S2.describeTurnLayers(r) : { mode: "normal", layers: [], pushes: [] };
+      A.setComposerText(document, prefix + q);
+      const tag = useStepOne ? "step_one " : (starter ? "starter pack " : "");
+      const extra = info.pushes && info.pushes.length ? " push:" + info.pushes.join(",") : (info.layers && info.layers.length ? " layers:" + info.layers.join(",") : "");
+      note = tag + "+" + nf + " facts" + extra;
+      status((useStepOne || starter ? "Added SKV orientation" : "Added " + nf + " SKV facts") + ((useStepOne || starter) && nf ? " and " + nf + " facts" : "") + (extra ? " (" + extra.trim() + ")" : "") + " to the message.");
     }
     else { note = r && r.error ? "no memory (" + (r.message || r.error) + ")" : "no matching facts"; status("SKV memory not added: " + note + "; sent as is."); }
     await new Promise((res) => setTimeout(res, 300));      // let the editor (Quill) take the new text
@@ -304,7 +318,6 @@
     if (!st.hasKey) return status("Set your SKV key in the extension Options.");
     status("Saving turn…");
     const userText = P.stripSkvMemory(p.user ? p.user.text : "");
-    if (S2.isNoise(userText)) { remember(p, "SKV: trivial message, not saved", true); return status("Trivial message (\"" + userText.slice(0, 20) + "\"): not saved."); }
     const turnMsg = { type: "turn", site: A.id, user_message: userText, draft: p.assistant.text, session_id: sessionId };
     // A transient failure (network, 5xx, 429) must not lose the turn: retry 3 times (2 s, 6 s, 15 s).
     const retryable = (e) => e === "network" || e === "no_reply" || e === "bad_json" || e === "http_429" || /^http_5/.test(e || "");
@@ -319,8 +332,13 @@
     remember(p, badgeResult.text, badgeResult.ok);
     if (r.error) return status("Error: " + (r.message || r.error));
     const lines = ["verdict: " + r.verdict + (r.saved ? " · saved" : " · NOT saved")];
+    if (S2 && S2.describeTurnLayers) {
+      const info = S2.describeTurnLayers(r);
+      if (info.stepOne) lines.push("layer: step_one");
+      else if (info.pushes.length) lines.push("push: " + info.pushes.join(", "));
+      else if (info.layers.length) lines.push("cadence: " + info.layers.join(", "));
+    }
     if (r.verdict === "revise") lines.push("Server found an unknown [ev:id] in the reply.");
-    // Server duties (L1/L2, cubes…) are agent instructions, not user text: never shown in the widget.
     if (r.seal_warning) lines.push("warning: " + r.seal_warning);
     if (r.seal && r.seal.includes("[READ ?]") && autoMem === false) lines.push("Tip: switch on auto-insert of SKV memory in Options, or click Insert SKV memory before sending.");
     status(lines.join("\n"));

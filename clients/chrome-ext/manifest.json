@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SKV for Web Chats",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "SKV memory and the server seal for web chats without MCP (Gemini, ChatGPT, DeepSeek, Copilot). The key stays in the extension.",
   "permissions": [
     "storage"

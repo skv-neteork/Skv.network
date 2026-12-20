@@ -12,6 +12,7 @@
       void chrome.runtime.lastError;
       d = d || {};
       paint(d.enabled !== false, !!d.hasKey);
+      if ($("ver") && d.version) $("ver").textContent = d.version;
       $("diag").textContent = "last ok: " + (d.lastOk || "-") + "\nlast err: " + (d.lastErr || "-");
     });
   }
@@ -72,35 +73,59 @@
   }
   async function loadBoard() {
     say("boardMsg", "");
-    const r = await ask({ type: "board_list" }), box = $("boardList");
-    if (r.error) { box.textContent = err(r); return; }
+    const r = await ask({ type: "board_list" }), box = $("boardList"), notesBox = $("boardNotes"), projBox = $("projectInfo");
+    if (r.error) { box.textContent = err(r); if (notesBox) notesBox.textContent = ""; if (projBox) projBox.textContent = ""; return; }
+    if (projBox) {
+      const proj = r.project || (S2().extractActiveProject ? S2().extractActiveProject(r.items) : null);
+      if (proj && (proj.name || proj.mapTitle)) {
+        projBox.textContent = "Project: " + (proj.name || proj.id) + (proj.mapTitle ? " · Map: " + proj.mapTitle : "");
+      } else {
+        projBox.textContent = "";
+      }
+    }
     box.textContent = "";
     const open = S2().openItems ? S2().openItems(r.items, 30) : (Array.isArray(r.items) ? r.items.filter((i) => i && String(i.kind || "").toLowerCase() === "task" && ["todo", "doing", "blocked"].includes(String(i.status || "").toLowerCase())) : []);
-    if (!open.length) { box.textContent = "No open tasks."; return; }
-    open.forEach((it) => {
-      const row = el("div", "", "it"), lab = el("span", "[" + it.status + "] " + it.title); lab.title = it.id;
-      const mk = (txt, fn) => { const b = el("button", txt); b.onclick = fn; return b; };
-      const act = (a, extra, onOk) => async () => {
-        const x = await ask({ type: "board_act", act: Object.assign({ action: a, id: it.id }, extra || {}) });
-        say("boardMsg", x.error ? err(x) : "Updated.");
-        if (!x.error && onOk) onOk();
-        loadBoard();
-      };
-      row.appendChild(lab);
-      const bt = el("span", "");
-      if (it.status === "todo") bt.appendChild(mk("Start", act("start")));
-      bt.appendChild(mk("Update", () => {
-        const title = $("bTitle").value.trim();
-        if (!title) { $("bTitle").value = it.title; $("bTitle").focus(); return say("boardMsg", "Edit the title above, then click Update again."); }
-        return act("update", { title }, () => { $("bTitle").value = ""; })();
-      }));
-      bt.appendChild(mk("Done", () => {
-        const res = $("bResult").value.trim();
-        if (!res) return say("boardMsg", "Type the result in the Result box, then click Done.");
-        return act("done", { result: res }, () => { $("bResult").value = ""; })();
-      }));
-      row.appendChild(bt); box.appendChild(row);
-    });
+    if (!open.length) { box.textContent = "No open tasks."; }
+    else {
+      open.forEach((it) => {
+        const row = el("div", "", "it"), lab = el("span", "[" + it.status + "] " + it.title); lab.title = it.id;
+        const mk = (txt, fn) => { const b = el("button", txt); b.onclick = fn; return b; };
+        const act = (a, extra, onOk) => async () => {
+          const x = await ask({ type: "board_act", act: Object.assign({ action: a, id: it.id }, extra || {}) });
+          say("boardMsg", x.error ? err(x) : "Updated.");
+          if (!x.error && onOk) onOk();
+          loadBoard();
+        };
+        row.appendChild(lab);
+        const bt = el("span", "");
+        if (it.status === "todo") bt.appendChild(mk("Start", act("start")));
+        bt.appendChild(mk("Update", () => {
+          const title = $("bTitle").value.trim();
+          if (!title) { $("bTitle").value = it.title; $("bTitle").focus(); return say("boardMsg", "Edit the title above, then click Update again."); }
+          return act("update", { title }, () => { $("bTitle").value = ""; })();
+        }));
+        bt.appendChild(mk("Done", () => {
+          const res = $("bResult").value.trim();
+          if (!res) return say("boardMsg", "Type the result in the Result box, then click Done.");
+          return act("done", { result: res }, () => { $("bResult").value = ""; })();
+        }));
+        row.appendChild(bt); box.appendChild(row);
+      });
+    }
+    if (notesBox) {
+      const notes = Array.isArray(r.notes) ? r.notes : (S2().openNotes ? S2().openNotes(r.items, 20) : []);
+      notesBox.textContent = "";
+      if (notes.length) {
+        notesBox.appendChild(el("div", "Open notes:", "msg"));
+        notes.forEach((n) => {
+          const row = el("div", "", "it");
+          const lab = el("span", n.title); lab.title = n.id;
+          row.appendChild(lab);
+          if (n.ttl) row.appendChild(el("span", "ttl:" + n.ttl, "tag"));
+          notesBox.appendChild(row);
+        });
+      }
+    }
   }
   async function addTask() {
     const title = $("bTitle").value.trim();

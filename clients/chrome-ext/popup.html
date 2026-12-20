@@ -5,7 +5,7 @@ details{border-top:1px solid #ddd;margin-top:8px;padding-top:6px}summary{cursor:
 button{font:12px system-ui;margin:4px 4px 0 0;cursor:pointer}input,textarea{font:12px system-ui;width:100%;box-sizing:border-box;margin:3px 0}
 .msg{font-size:11px;color:#555;white-space:pre-wrap;margin-top:4px}.it{display:flex;justify-content:space-between;gap:6px;margin:4px 0;font-size:12px}
 .tag{font-size:10px;background:#eee;border-radius:3px;padding:0 4px}.ok{color:#2a7}.no{color:#999}</style>
-<h3 style="margin:0 0 8px">SKV for Web Chats</h3>
+<h3 style="margin:0 0 8px">SKV for Web Chats <span id="ver" class="tag">0.3.0</span></h3>
 <div class="row"><label for="enabled">SKV on</label><input id="enabled" type="checkbox"></div>
 <div class="row" id="skipRow" hidden><label for="skipChat">Don't save this chat</label><input id="skipChat" type="checkbox"></div>
 <div class="row"><span>State</span><span id="state">…</span></div>
@@ -13,8 +13,10 @@ button{font:12px system-ui;margin:4px 4px 0 0;cursor:pointer}input,textarea{font
 <div id="diag"></div>
 <div class="row"><button id="profile">Open Profile (Cabinet)</button><button id="importChat">Import this chat</button></div>
 <div class="msg" id="importMsg"></div>
-<details id="boardBox"><summary>Board</summary>
+<details id="boardBox"><summary>Board &amp; Project</summary>
+<div id="projectInfo" class="msg"></div>
 <div id="boardList" class="msg">Open this section to load tasks.</div>
+<div id="boardNotes" class="msg"></div>
 <input id="bTitle" placeholder="Task title (for Add or Update)" maxlength="200"><input id="bResult" placeholder="Result (needed to close a task)" maxlength="1000"><button id="bAdd">Add task</button><button id="bRefresh">Refresh</button>
 <div class="msg" id="boardMsg"></div></details>
 <details id="vaultBox"><summary>Closed Vault</summary>

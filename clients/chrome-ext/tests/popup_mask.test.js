@@ -15,9 +15,9 @@ test("mask: ordinary text untouched", () => {
   const t = "Meeting at 18:43 MSK, task-board item T_EXT015, see skv.network docs";
   assert.equal(maskSecrets(t), t);
 });
-test("manifest 0.2.1: popup, minimal permissions, no Claude or Le Chat", () => {
+test("manifest 0.3.0: popup, minimal permissions, no Claude or Le Chat", () => {
   const m = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
-  assert.equal(m.version, "0.2.1");
+  assert.equal(m.version, "0.3.0");
   const blob = JSON.stringify(m);
   assert.ok(!blob.includes("claude.ai"));
   assert.ok(!blob.includes("mistral.ai"));

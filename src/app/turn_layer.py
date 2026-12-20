@@ -10,6 +10,9 @@ from datetime import date
 STEP_ONE_GAP_SEC = max(60, int(os.environ.get("SKV_STEP_ONE_GAP_SEC", "3600") or "3600"))
 
 LAYER_EVERY = 10
+CADENCE_PROFILE_TURN = 8
+CADENCE_BOARD_TURN = 9
+CADENCE_PROJECT_TURN = 10
 FACT_N = 10
 CUBE_PROVEN = 3
 CUBE_FRESH = 2
@@ -23,7 +26,10 @@ PROTECTED = (
     "error", "ok", "status", "verdict", "mode", "turn_mode",
     "used_ids", "used_fact_ids", "event_id", "next_step", "guidance",
     "ctx", "memory", "profile_errors", "board_error",
-    "board_version", "active_project", "project_folder", "project_profile", "project_map", "project_map_skeleton", "pinned", "agents_alert",
+    "board_version", "active_project", "project_folder", "project_profile", "project_map", "project_map_skeleton", "project_view", "pinned", "agents_alert",
+    "board_changed_by", "board_changed_ids", "board_changed_summary",
+    "project_changed_by", "project_changed_ids", "project_changed_summary",
+    "profile_changed_by", "profile_changed_ids", "profile_changed_summary",
     "layer_tokens", "layer_mode", "step_one", "reminders", "focus", "deep_search_call",
 )
 
@@ -84,6 +90,43 @@ def layers_due(turn_n, last_shown, step_one=False):
     except (TypeError, ValueError):
         return True
     return (n - shown) >= LAYER_EVERY
+
+
+def cadence_slot(turn_n, base_turn=0, step_one=False):
+    """Staggered 10-turn periodic cadence:
+      - step_one: all layers (profile + board + project)
+      - cycle turn 8: full profile
+      - cycle turn 9: full board (all open notes, tasks, resources)
+      - cycle turn 10: full active project + project_map_skeleton + project rules
+      - cycle turns 1..7: lean normal turn
+    """
+    if step_one:
+        return {"profile": True, "board": True, "project": True, "cycle_turn": 0}
+    try:
+        n = int(turn_n or 0)
+    except (TypeError, ValueError):
+        n = 0
+    try:
+        base = int(base_turn or 0)
+    except (TypeError, ValueError):
+        base = 0
+    offset = n - base
+    if offset <= 0:
+        cycle_turn = 1
+    else:
+        cycle_turn = ((offset - 1) % LAYER_EVERY) + 1
+    return {
+        "profile": cycle_turn == CADENCE_PROFILE_TURN,
+        "board": cycle_turn == CADENCE_BOARD_TURN,
+        "project": cycle_turn == CADENCE_PROJECT_TURN,
+        "cycle_turn": cycle_turn,
+    }
+
+
+def layer_due_for(layer, turn_n, base_turn=0, step_one=False):
+    """Return True if a specific layer ('profile'|'board'|'project') is due on this turn."""
+    slot = cadence_slot(turn_n, base_turn=base_turn, step_one=step_one)
+    return bool(slot.get(str(layer or "").strip().lower(), False))
 
 
 def pick_cubes(items, proven_n=CUBE_PROVEN, fresh_n=CUBE_FRESH, cap=CUBE_MAX):
@@ -312,17 +355,20 @@ def apply_payload(resp, ctx=None):
                 resp["project_map"] = line
     except Exception:
         pass
-    if step_one:
-        resp["step_one"] = True
+    project_due = bool(ctx.get("project_due"))
+    if step_one or project_due:
         try:
             from app import project_map as _pm
             uid = ctx.get("user") or ""
             proj = resp.get("active_project") or "inbox"
-            sk = _pm.skeleton_uid(uid, proj) if uid else ""
-            if sk:
-                resp["project_map_skeleton"] = sk
+            if uid and "project_map_skeleton" not in resp:
+                sk = _pm.skeleton_uid(uid, proj)
+                if sk:
+                    resp["project_map_skeleton"] = sk
         except Exception:
             pass
+    if step_one:
+        resp["step_one"] = True
         if not resp.get("constitution_full"):
             try:
                 from app.memory_v2 import constitution_compact

@@ -411,7 +411,7 @@ async def remember(req: RememberRequest, request: Request = None):
     if _prof_on:
         try:
             _peid = next((x for x in saved if isinstance(x, str) and x.startswith(req.user_id + "::remember_")), None)
-            _pr = _prof.apply(req.user_id, _peid, req.query or "", req.response or "", req.profile, req.profile_review, bool(req.l2_map), author="agent")
+            _pr = _prof.apply(req.user_id, _peid, req.query or "", req.response or "", req.profile, req.profile_review, bool(req.l2_map), author="agent", actor_id=_actor or getattr(req, "agent_token", "") or req.session_id or "", session_id=req.session_id or "")
             _out.update({k: v for k, v in (_pr or {}).items() if v not in (None, [], {})})
         except Exception as _e:
             print(f"[profile] apply failed: {_e}", flush=True)
@@ -449,27 +449,33 @@ async def remember(req: RememberRequest, request: Request = None):
         _out["vault_note"] = "Secrets were moved to the vault; memory keeps [vault:<name>] references. Use POST /api/v7/vault/use."
     _dr_ctx = {}
     try:   # L1/L2 are written by the agent; the server only reminds when they are due (and summarizes only as a fallback)
-        if (req.query or req.response) and not (_l1_cover or {}).get("ok"):
+        if req.query or req.response:
             _sc = sqlite3.connect(f"/data/skv/metadata_store/{name}.db", timeout=10)
-            _mx = _sc.execute("SELECT MAX(rowid) FROM event_metadata").fetchone()[0] or 0
-            _l1to = _sc.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()[0] or 0
+            _req_chain = getattr(req, "chain_id", "") or ""
             _due = {}
             from app.duty_close import l1_due_line, l2_due_line
-            from app.summary_package import build_l1_package, build_l2_package, L1_MIN_TURNS, L2_MIN_L1
-            if _mx - _l1to >= L1_MIN_TURNS:
-                _due["l1"] = l1_due_line(_mx - _l1to, overdue=(_mx - _l1to >= 20))
-                _l1_pkg = build_l1_package(_sc)
-                if _l1_pkg:
+            from app.summary_package import build_l1_package, build_l2_package, find_uncovered_l1_rows, L1_MIN_TURNS, L2_MIN_L1
+            _l1_just_ok = bool((_l1_cover or {}).get("ok"))
+            _uncov_rows = find_uncovered_l1_rows(_sc, chain_id=_req_chain or None)
+            _l1_pending = len(_uncov_rows)
+            if _l1_pending >= L1_MIN_TURNS:
+                _l1_pkg = build_l1_package(_sc, chain_id=_req_chain or None)
+                # When caught up, skip re-emitting on the same turn L1 was just saved;
+                # when a FIFO backlog still has >= L1_MIN_TURNS uncovered, emit the next oldest batch immediately.
+                if _l1_pkg and (not _l1_just_ok or _l1_pending >= L1_MIN_TURNS):
+                    _due["l1"] = l1_due_line(_l1_pending, overdue=(_l1_pending >= 20))
                     _due["l1_package"] = _l1_pkg
                     _due["l1_source_event_ids"] = ",".join(_l1_pkg.get("source_event_ids") or [])
-                else:
-                    _ids = [r[0].split("::")[-1] for r in _sc.execute("SELECT event_id FROM event_metadata WHERE rowid>? ORDER BY rowid LIMIT 15", (_l1to,)).fetchall()]
+                    _due["l1_pending"] = _l1_pending
+                elif not _l1_just_ok:
+                    _due["l1"] = l1_due_line(_l1_pending, overdue=(_l1_pending >= 20))
+                    _ids = [r[1].split("::")[-1] for r in _uncov_rows[:15]]
                     _due["l1_source_event_ids"] = ",".join(_ids)
-                _due["l1_pending"] = _mx - _l1to
+                    _due["l1_pending"] = _l1_pending
             _l2to = _sc.execute("SELECT MAX(to_rowid) FROM summary_l2_blocks WHERE source IN ('agent')").fetchone()[0] or 0
             _nl1 = _sc.execute("SELECT COUNT(*) FROM summary_l1 WHERE to_rowid > ?", (_l2to,)).fetchone()[0] or 0
-            _dr_ctx.update(l1_pending=_mx - _l1to, nl1=_nl1)
-            if _nl1 >= L2_MIN_L1:
+            _dr_ctx.update(l1_pending=_l1_pending, nl1=_nl1)
+            if _nl1 >= L2_MIN_L1 and not _l1_just_ok:
                 _due["l2"] = l2_due_line(_nl1)
                 _due["l2_pending"] = _nl1
                 _l2_pkg = build_l2_package(_sc)

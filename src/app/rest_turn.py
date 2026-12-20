@@ -367,7 +367,7 @@ def _board_rel(user, msg, answer="", chain_id=None):
         return {}
 
 
-def _prof_rel(user, msg, answer, session_id, compact):
+def _prof_rel(user, msg, answer, session_id, compact, actor_id=""):
     """Relevant profile rows + duties (in-process; empty when the layer is off). Never fails the turn."""
     try:
         from app import profile as _prof
@@ -377,7 +377,7 @@ def _prof_rel(user, msg, answer, session_id, compact):
             proj = _b.session_project(user, session_id or "rest") or ""
         except Exception:
             proj = ""
-        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact), active_project=proj) or {}
+        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact), active_project=proj, actor_id=actor_id or "") or {}
     except Exception:
         return {}
 
@@ -1006,7 +1006,7 @@ def _turn_main(*a, **kw):
     return res
 
 
-def _fold_context_profile(body, user, profile, profile_review):
+def _fold_context_profile(body, user, profile, profile_review, actor_id="", session_id=""):
     """Apply profile ops when this turn has no draft. Invalid ops still revise."""
     if not isinstance(body, dict):
         return body
@@ -1033,7 +1033,7 @@ def _fold_context_profile(body, user, profile, profile_review):
             if pc.get("warnings"):
                 body["profile_warnings"] = list(pc["warnings"])
             return body
-        got = _prof.apply(user, "", "", "", profile, profile_review, False, author="agent") or {}
+        got = _prof.apply(user, "", "", "", profile, profile_review, False, author="agent", actor_id=actor_id, session_id=session_id) or {}
         body = dict(body)
         for key, val in got.items():
             if key in ("verdict", "saved", "seal") or val in (None, [], {}, ""):
@@ -1181,9 +1181,9 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     _bchain = (_lookup_ro(key) or {}).get("chain_id") or None
     if not draft:
         c.close()
-        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False),
+        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or ""),
                 "next": _light_ctx_prefix + "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}
-        body = _fold_context_profile(body, user, profile, profile_review)
+        body = _fold_context_profile(body, user, profile, profile_review, actor_id=agent_token or session_id or "", session_id=session_id or "")
         return _with_ctx(_stamp_user(_decorate(body, user, user_message, facts, launch_ok=False), user))
     drawn = [m.group(0) for m in re.finditer(r"🔐?\s*SKV\s*\|\s*#[^\n]*", draft)]
     clean = re.sub(r"\n?🔐?\s*SKV\s*\|\s*#[^\n]*", "", draft).rstrip()
@@ -1369,7 +1369,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             duties = [_obj] + duties
     prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties", "profile_ignored", "profile_results", "profile_note")
             if isinstance(saved, dict) and saved.get(k)}
-    prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False).items() if k not in prof})
+    prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False, actor_id=agent_token or session_id or "").items() if k not in prof})
     r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved with [VERIFY ?]"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "seal": seal if ok else None,
         "cited_ok": cited, "facts": facts, "cubes": cubes, "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean, chain_id=_bchain), **prof,
         "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else

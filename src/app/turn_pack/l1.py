@@ -47,7 +47,14 @@ def l1_cover_decision(summary_text, named_rowids, head_rowid, same_turn_rowids):
         return {"ok": False, "to_rowid": None, "from_rowid": None, "error": "l1_summary was not tied to a stored event"}
     if not head:
         return {"ok": False, "to_rowid": None, "from_rowid": None, "error": "l1_summary was not tied to a stored event"}
-    return {"ok": True, "to_rowid": head, "from_rowid": min(named) if named else min(same), "error": ""}
+    if named:
+        lo = min(named)
+        hi = max(named)
+        # FIFO backlog batch: if >= 10 newer turns remain after this batch, advance to_rowid
+        # only to max(named) so the remaining uncovered turns stay queued chronologically.
+        to_r = hi if (head - hi) >= 10 else head
+        return {"ok": True, "to_rowid": to_r, "from_rowid": lo, "error": ""}
+    return {"ok": True, "to_rowid": head, "from_rowid": min(same), "error": ""}
 
 
 def l1_cover_rowids(conn, explicit_ids, user_id, frozen_ids):

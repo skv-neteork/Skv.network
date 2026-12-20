@@ -1571,22 +1571,37 @@ def _finish(resp, ctx):
     except Exception:
         pass
     try:
-        from app.turn_layer import layers_due, auto_step_one
+        from app.turn_layer import cadence_slot, auto_step_one
         auto = auto_step_one(
             st, recap=ctx.get("recap"), first=first, existed=existed,
             now=ctx.get("now"),
         )
         step_one = first or compressed or bool(compressed_at) or auto
-        layer_due = layers_due(turn_no, st.get("layer_shown"), step_one=step_one)
+        if step_one:
+            st["layer_base"] = turn_no
+        layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
+        slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
+        profile_due = bool(slot.get("profile"))
+        project_due = bool(slot.get("project"))
     except Exception:
         step_one = first or compressed or bool(compressed_at)
-        layer_due = step_one
-    force_echo = bool(layer_due)
-    if force_echo:
+        profile_due = step_one
+        project_due = step_one
+    force_profile_echo = bool(profile_due) or bool(resp.get("profile_changed_by"))
+    if profile_due:
         st["layer_shown"] = turn_no
-    st["dig_h"] = _gate(resp, "profile_digest", st.get("dig_h"), force_echo)
-    st["lang_h"] = _gate(resp, "search_language_rule", st.get("lang_h"), force_echo)
-    st["prof_h"] = _gate(resp, "profile", st.get("prof_h"), force_echo)
+        if user and not resp.get("profile_full"):
+            try:
+                from app import profile as _pf_all
+                full_lines = _pf_all.all_active_lines(user, resp.get("active_project") or "")
+                if full_lines:
+                    resp["profile"] = full_lines
+                    resp["profile_full"] = True
+            except Exception:
+                pass
+    st["dig_h"] = _gate(resp, "profile_digest", st.get("dig_h"), force_profile_echo)
+    st["lang_h"] = _gate(resp, "search_language_rule", st.get("lang_h"), force_profile_echo)
+    st["prof_h"] = _gate(resp, "profile", st.get("prof_h"), force_profile_echo)
     st["desk_h"] = apply_desk(resp, st.get("desk_h"), first, compressed or bool(compressed_at))
     st["core_sent"] = 1 if core_sent else st.get("core_sent")
     sent_ids = [str(f.get("ev")) for f in facts if isinstance(f, dict) and f.get("ev")]
@@ -1820,6 +1835,7 @@ def _finish(resp, ctx):
             "db": db,
             "user": user,
             "step_one": bool(step_one),
+            "project_due": bool(project_due),
             "compressed": compressed or bool(compressed_at),
             "first": first,
             "today": today,

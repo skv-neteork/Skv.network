@@ -150,7 +150,7 @@ def marks_for(user, source_ids, events_db=""):
         return []
 
 
-def uncovered_window(user, level=1, events_db=""):
+def uncovered_window(user, level=1, events_db="", chain_id=None):
     """(event_ids, marks) for the uncovered L1 or L2 window from the account db."""
     path = str(events_db or "").strip()
     if not path and user:
@@ -184,22 +184,28 @@ def uncovered_window(user, level=1, events_db=""):
                     ]
                 except sqlite3.Error:
                     l1_texts = []
-                cap = 80
-            else:
+                ids, raw_parts = [], list(l1_texts)
                 try:
-                    row = c.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()
-                    after = int((row[0] if row else 0) or 0)
+                    rows = c.execute(
+                        "SELECT event_id, raw_dialogue FROM event_metadata WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                        (after, 80),
+                    ).fetchall()
+                    for eid, raw in rows:
+                        sid = str(eid or "").split("::")[-1].strip()
+                        if sid:
+                            ids.append(sid)
+                        if raw:
+                            mline = mark_lines_from_raw(raw)
+                            if mline:
+                                raw_parts.append(mline)
                 except sqlite3.Error:
-                    after = 0
-                l1_texts = []
-                cap = 40
-            ids, raw_parts = [], list(l1_texts)
-            try:
-                rows = c.execute(
-                    "SELECT event_id, raw_dialogue FROM event_metadata WHERE rowid > ? ORDER BY rowid LIMIT ?",
-                    (after, cap),
-                ).fetchall()
-                for eid, raw in rows:
+                    pass
+                return list(dict.fromkeys(ids)), critical_marks("\n".join(raw_parts))
+            else:
+                from app.summary_package import find_uncovered_l1_rows, L1_MAX_TURNS
+                uncov = find_uncovered_l1_rows(c, chain_id=chain_id)[:L1_MAX_TURNS]
+                ids, raw_parts = [], []
+                for _rid, eid, _tstr, raw, _ess in uncov:
                     sid = str(eid or "").split("::")[-1].strip()
                     if sid:
                         ids.append(sid)
@@ -207,9 +213,7 @@ def uncovered_window(user, level=1, events_db=""):
                         mline = mark_lines_from_raw(raw)
                         if mline:
                             raw_parts.append(mline)
-            except sqlite3.Error:
-                pass
-            return list(dict.fromkeys(ids)), critical_marks("\n".join(raw_parts))
+                return list(dict.fromkeys(ids)), critical_marks("\n".join(raw_parts))
         finally:
             c.close()
     except Exception:

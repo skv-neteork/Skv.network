@@ -30,16 +30,23 @@ def _trim(text: str, cap: int) -> str:
     return s[: max(1, cap - 1)].rstrip() + "…"
 
 
-def l1_instruction(count: int, source_ids_csv: str) -> str:
+def l1_instruction(count: int, source_ids_csv: str, backlog_remaining: int = 0) -> str:
+    prefix = (
+        "MANDATORY L1 SUMMARY (%d oldest uncovered turns; FIFO backlog, %d more remaining after this batch): "
+        % (int(count), int(backlog_remaining))
+        if int(backlog_remaining or 0) > 0
+        else "MANDATORY L1 SUMMARY (%d turns): " % int(count)
+    )
     return (
-        "MANDATORY L1 SUMMARY (%d turns): Read the raw turns below and prev_l1 (for continuity). "
+        prefix
+        + "Read the raw turns below and prev_l1 (for continuity). "
         "Write a concise, factual L1 summary covering decisions, outcomes, topics, and key facts. "
         "If any lasting critical facts, constraints, or decisions appeared, also include them in "
         'critical="<fact 1> | <fact 2>". '
         "Save on your next turn call: "
         'turn(..., l1_summary="<your L1 summary>", source_event_ids="%s", critical="<optional critical lines>"). '
         "Do NOT skip this mandatory duty."
-    ) % (int(count), source_ids_csv)
+    ) % (source_ids_csv,)
 
 
 def l2_instruction(count: int, source_l1_csv: str) -> str:
@@ -54,28 +61,120 @@ def l2_instruction(count: int, source_l1_csv: str) -> str:
     ) % (int(count), source_l1_csv)
 
 
-def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MAX_TURNS):
-    """Build a complete L1 package from a user SQLite connection, or None if < min_turns uncovered."""
+def _table_cols(conn, table: str) -> set[str]:
+    try:
+        return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    except Exception:
+        return set()
+
+
+def _merge_intervals(intervals):
+    clean = []
+    for lo, hi in intervals or []:
+        try:
+            a, b = int(lo or 0), int(hi or 0)
+        except (TypeError, ValueError):
+            continue
+        if b <= 0:
+            continue
+        if a <= 0 or a > b:
+            a = 1
+        clean.append((a, b))
+    if not clean:
+        return []
+    clean.sort()
+    merged = [clean[0]]
+    for a, b in clean[1:]:
+        pa, pb = merged[-1]
+        if a <= pb + 1:
+            merged[-1] = (pa, max(pb, b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _is_covered(rowid: int, merged_intervals) -> bool:
+    for lo, hi in merged_intervals:
+        if rowid < lo:
+            return False
+        if lo <= rowid <= hi:
+            return True
+    return False
+
+
+def find_uncovered_l1_rows(conn, chain_id=None):
+    """Return all uncovered event_metadata rows in chronological ascending order (FIFO oldest first).
+
+    Respects chain_id when provided and present on event_metadata / summary_l1.
+    Detects both internal uncovered gaps (older than MAX(to_rowid)) and tail turns after MAX(to_rowid).
+    Each element is (rowid, event_id, time_str, raw_dialogue, essence).
+    """
+    if conn is None:
+        return []
+    ch = str(chain_id or "").strip()
+    if ch == "session":
+        ch = ""
+    ev_cols = _table_cols(conn, "event_metadata")
+    l1_cols = _table_cols(conn, "summary_l1")
+    if not ev_cols:
+        return []
+
+    intervals = []
+    if l1_cols and "to_rowid" in l1_cols:
+        from_expr = "COALESCE(from_rowid, 0)" if "from_rowid" in l1_cols else "0"
+        if ch and "chain_id" in l1_cols:
+            l1_rows = conn.execute(
+                f"SELECT {from_expr}, COALESCE(to_rowid, 0) FROM summary_l1 "
+                "WHERE COALESCE(to_rowid, 0) > 0 AND COALESCE(chain_id, '') = ?",
+                (ch,),
+            ).fetchall()
+        else:
+            l1_rows = conn.execute(
+                f"SELECT {from_expr}, COALESCE(to_rowid, 0) FROM summary_l1 WHERE COALESCE(to_rowid, 0) > 0"
+            ).fetchall()
+        intervals = _merge_intervals(l1_rows)
+
+    sel_time = "time_str" if "time_str" in ev_cols else "''"
+    sel_raw = "raw_dialogue" if "raw_dialogue" in ev_cols else "''"
+    sel_ess = "essence" if "essence" in ev_cols else "''"
+    if ch and "chain_id" in ev_cols:
+        all_rows = conn.execute(
+            f"SELECT rowid, event_id, {sel_time}, {sel_raw}, {sel_ess} "
+            "FROM event_metadata WHERE COALESCE(chain_id, '') = ? ORDER BY rowid ASC",
+            (ch,),
+        ).fetchall()
+    else:
+        all_rows = conn.execute(
+            f"SELECT rowid, event_id, {sel_time}, {sel_raw}, {sel_ess} "
+            "FROM event_metadata ORDER BY rowid ASC"
+        ).fetchall()
+    if not intervals:
+        return list(all_rows)
+    return [r for r in all_rows if not _is_covered(int(r[0]), intervals)]
+
+
+def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MAX_TURNS, chain_id=None):
+    """Build a chronological FIFO L1 package (oldest uncovered 10-15 turns first), or None if < min_turns uncovered."""
     if conn is None:
         return None
     try:
-        mx = conn.execute("SELECT MAX(rowid) FROM event_metadata").fetchone()[0] or 0
-        l1to = conn.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()[0] or 0
+        uncovered = find_uncovered_l1_rows(conn, chain_id=chain_id)
     except Exception:
         return None
-    pending_total = int(mx) - int(l1to)
+    pending_total = len(uncovered)
     if pending_total < int(min_turns):
         return None
-    rows = conn.execute(
-        "SELECT rowid, event_id, time_str, raw_dialogue, essence "
-        "FROM event_metadata WHERE rowid > ? ORDER BY rowid ASC LIMIT ?",
-        (int(l1to), int(max_turns)),
-    ).fetchall()
-    if len(rows) < int(min_turns):
+    batch = uncovered[: int(max_turns)]
+    if len(batch) < int(min_turns):
         return None
+    first_rowid = int(batch[0][0])
+    last_rowid = int(batch[-1][0])
+    backlog_remaining = max(0, pending_total - len(batch))
+    is_backlog = backlog_remaining > 0
+
     turns = []
     source_ids = []
-    for _rowid, eid, tstr, raw, ess in rows:
+    for _rowid, eid, tstr, raw, ess in batch:
         sid = _short_eid(eid)
         text = _trim(raw or ess or "", L1_TURN_TEXT_CLIP)
         turns.append({
@@ -88,11 +187,26 @@ def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MA
 
     prev_l1 = None
     try:
+        ch = str(chain_id or "").strip()
+        if ch == "session":
+            ch = ""
+        l1_cols = _table_cols(conn, "summary_l1")
+        ch_sql = " AND COALESCE(chain_id, '') = ?" if (ch and "chain_id" in l1_cols) else ""
+        ch_args = (ch,) if ch_sql else ()
         pr = conn.execute(
             "SELECT rowid, session_id, topic, summary_text, created_at, from_rowid, to_rowid "
             "FROM summary_l1 WHERE summary_text IS NOT NULL AND TRIM(summary_text) != '' "
-            "ORDER BY COALESCE(to_rowid, 0) DESC, rowid DESC LIMIT 1"
+            "AND COALESCE(to_rowid, 0) < ?" + ch_sql + " "
+            "ORDER BY COALESCE(to_rowid, 0) DESC, rowid DESC LIMIT 1",
+            (first_rowid,) + ch_args,
         ).fetchone()
+        if not pr:
+            pr = conn.execute(
+                "SELECT rowid, session_id, topic, summary_text, created_at, from_rowid, to_rowid "
+                "FROM summary_l1 WHERE summary_text IS NOT NULL AND TRIM(summary_text) != ''" + ch_sql + " "
+                "ORDER BY COALESCE(to_rowid, 0) DESC, rowid DESC LIMIT 1",
+                ch_args,
+            ).fetchone()
         if pr:
             prev_l1 = {
                 "id": "l1:%d" % int(pr[0]),
@@ -111,10 +225,14 @@ def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MA
         "mandatory": True,
         "count": len(turns),
         "pending_total": pending_total,
+        "backlog": is_backlog,
+        "backlog_remaining": backlog_remaining,
+        "from_rowid": first_rowid,
+        "to_rowid": last_rowid,
         "turns": turns,
         "source_event_ids": source_ids,
         "prev_l1": prev_l1,
-        "instruction": l1_instruction(len(turns), ids_csv),
+        "instruction": l1_instruction(len(turns), ids_csv, backlog_remaining=backlog_remaining),
     }
 
 

@@ -76,6 +76,8 @@ def board_act(
     session_id: str = "",
     expected_rev: int = -1,
     project: str = "",
+    ttl: str = "",
+    expires_at: str = "",
 ) -> str:
     """Change the task board. Actions:
     add (title, text, kind=task|note|resource, priority 1..3, parent_id, waiting_for; item_id optional, auto T01..) ->
@@ -100,7 +102,7 @@ def board_act(
                       "result": result, "event_id": _full_eid(event_id) if event_id else "", "key": key,
                       "agent_token": agent_token or "", "session_id": session_id or "",
                       "expected_rev": None if expected_rev in (-1, None) else int(expected_rev),
-                      "project": project or ""})
+                      "project": project or "", "ttl": ttl or "", "expires_at": expires_at or ""})
     return _dumps(_req("POST", "/board", body))
 
 

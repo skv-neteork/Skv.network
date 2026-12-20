@@ -113,12 +113,20 @@ class BoardCadence(unittest.TestCase):
     def test_ten_from_last_shown(self):
         uid = "t93b2cad"
         flags = []
+        proj_views = []
         for n in range(1, 12):
             out = board.slice_for(uid, "s", "skv")
             flags.append(out.get("board_unchanged"))
+            proj_views.append("project_view" in out)
+        # Turn 1: step_one -> full board
         self.assertFalse(flags[0])
-        self.assertTrue(all(flags[1:10]))
-        self.assertFalse(flags[10])
+        # Turns 2..9 (cycle turns 1..8): board stays unchanged
+        self.assertTrue(all(flags[1:9]))
+        # Turn 10 (cycle turn 9): full board
+        self.assertFalse(flags[9])
+        # Turn 11 (cycle turn 10): full active project view (board_unchanged=True)
+        self.assertTrue(flags[10])
+        self.assertTrue(proj_views[10])
         reset = board.slice_for(uid, "s", "skv", compressed=True)
         self.assertFalse(reset.get("board_unchanged"))
 
@@ -137,17 +145,17 @@ class SessionPersistenceAndBirthdayFetch(unittest.TestCase):
             self.assertTrue(r1.get("step_one"))
             self.assertIn("profile", r1)
 
-            # Turns 2..10: not due yet -> profile omitted, proving _load_sess did not reset to first=True
-            for turn_idx in range(2, 11):
+            # Turns 2..8 (cycle turns 1..7): not due yet -> profile omitted, proving _load_sess did not reset to first=True
+            for turn_idx in range(2, 9):
                 rn = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
                 tp.finish(rn, dict(ctx))
                 self.assertNotIn("step_one", rn, f"turn {turn_idx} must not be step_one")
                 self.assertNotIn("profile", rn, f"turn {turn_idx} must suppress profile")
 
-            # Turn 11: 11 - 1 >= 10 -> due again
-            r11 = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
-            tp.finish(r11, dict(ctx))
-            self.assertIn("profile", r11)
+            # Turn 9 (cycle turn 8): staggered profile full cadence -> profile attached
+            r9 = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
+            tp.finish(r9, dict(ctx))
+            self.assertIn("profile", r9)
         finally:
             os.unlink(path)
 

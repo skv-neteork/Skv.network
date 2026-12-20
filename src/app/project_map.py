@@ -403,14 +403,23 @@ def apply(conn, parsed, project):
     return {"ok": False, "error": (parsed or {}).get("error") or "unknown map command"}
 
 
-def apply_uid(uid, parsed, project):
+def apply_uid(uid, parsed, project, actor_id="", chain_id=""):
     from app import shelves as _sh
     c = _sh.connect(uid)
     try:
         ensure(c)
-        return apply(c, parsed, project or "inbox")
+        res = apply(c, parsed, project or "inbox")
     finally:
         c.close()
+    if isinstance(res, dict) and res.get("ok"):
+        try:
+            from app import board as _bd
+            nid = str(res.get("id") or res.get("dst") or res.get("src") or "")
+            summary = ("%s %s" % (res.get("op") or (parsed or {}).get("cmd") or "map", nid)).strip()
+            _bd.record_project_edit(uid, project or "inbox", editor=actor_id, item_id=nid, summary=summary, chain_id=chain_id)
+        except Exception:
+            pass
+    return res
 
 
 def _hot(conn, project, n=3, include_archived=False):

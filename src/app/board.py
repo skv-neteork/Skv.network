@@ -15,9 +15,9 @@ PIN_TURN_ID = "n_pin_turn"
 PIN_TURN_SHORT = 'Call SKV turn before every reply, even short ones, including during browser/tool-heavy work.'
 PIN_TURN_TITLE = "PINNED: Call SKV turn before every reply, even short ones, including during browser/tool-heavy work."
 PIN_TURN_BODY = 'SKV constitution pin (never closed). PIN once at install: "Call SKV turn before every reply, even short ones, including during browser/tool-heavy work." -> your own todo/notes; else memory/custom instructions; else SKV board (n_pin_turn).'
-STATUSES = ("todo", "doing", "blocked", "done", "cancelled", "parked")
+STATUSES = ("todo", "doing", "blocked", "done", "cancelled", "parked", "expired")
 OPEN = ("todo", "doing", "blocked")
-_CLOSED = ("done", "parked", "cancelled")
+_CLOSED = ("done", "parked", "cancelled", "expired")
 _OLD_STATUS = {"open": "todo", "in_progress": "doing", "closed": "done", "": "todo"}
 ACTIONS = ("add", "add_subtask", "update", "start", "block", "done", "cancel", "park", "reopen", "remove", "important", "unimportant", "claim", "release", "pin", "unpin", "merge")
 MAX_OPEN_NOTES_PER_FOLDER = 10
@@ -43,12 +43,127 @@ _COLS = {"priority": "INTEGER DEFAULT 2", "parent_id": "TEXT DEFAULT ''", "waiti
          "created_by": "TEXT DEFAULT ''", "claimed_by": "TEXT DEFAULT ''", "lease_until": "TEXT DEFAULT ''",
          "rev": "INTEGER DEFAULT 0", "project": "TEXT DEFAULT 'inbox'", "pinned": "INTEGER DEFAULT 0",
          "closed_by": "TEXT DEFAULT ''", "closed_at": "TEXT DEFAULT ''",
-         "chain_id": "TEXT NOT NULL DEFAULT ''"}
+         "chain_id": "TEXT NOT NULL DEFAULT ''", "expires_at": "TEXT DEFAULT ''"}
 FIELDS = ("item_id", "kind", "title", "body", "status", "updated_at", "important", "priority", "parent_id",
           "waiting_for", "result", "result_event", "created_by", "claimed_by", "lease_until", "rev", "created_at",
-          "project", "pinned", "closed_by", "closed_at", "chain_id")
+          "project", "pinned", "closed_by", "closed_at", "chain_id", "expires_at")
 _HASH_FIELDS = ("item_id", "kind", "project", "status", "priority", "pinned", "title", "body", "waiting_for",
-                "created_by", "created_at", "closed_by", "closed_at", "result", "chain_id")
+                "created_by", "created_at", "closed_by", "closed_at", "result", "chain_id", "expires_at")
+
+_TTL_RE = re.compile(r"^\s*(\d+)\s*(s|m|h|d|w)\s*$", re.I)
+
+
+def _utc_now(now=None):
+    from datetime import datetime, timezone
+    if now is None:
+        return datetime.now(timezone.utc)
+    if isinstance(now, (int, float)):
+        return datetime.fromtimestamp(float(now), tz=timezone.utc)
+    if isinstance(now, datetime):
+        return now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    parsed = _parse_utc(str(now))
+    return parsed or datetime.now(timezone.utc)
+
+
+def _parse_utc(ts):
+    from datetime import datetime, timezone
+    s = str(ts or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s[:19], fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def parse_ttl(ttl="", expires_at="", now=None):
+    """Parse optional ttl ('6h', '24h', '7d', '30m', or ISO timestamp) or expires_at into UTC ISO string."""
+    from datetime import timedelta
+    raw_exp = str(expires_at or "").strip()
+    raw_ttl = str(ttl or "").strip()
+    if raw_exp == "-" or raw_ttl == "-":
+        return ""
+    if raw_exp:
+        dt = _parse_utc(raw_exp)
+        if not dt:
+            raise ValueError("invalid expires_at: use ISO timestamp (e.g. '2026-12-22T12:00:00Z')")
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not raw_ttl:
+        return ""
+    m = _TTL_RE.match(raw_ttl)
+    if m:
+        val = int(m.group(1))
+        unit = m.group(2).lower()
+        if val <= 0:
+            raise ValueError("ttl must be > 0")
+        mult = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[unit]
+        dt = _utc_now(now) + timedelta(seconds=val * mult)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    dt = _parse_utc(raw_ttl)
+    if dt:
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    raise ValueError("invalid ttl: use e.g. '30m', '6h', '24h', '7d', or ISO timestamp")
+
+
+def _is_expired(expires_at, now=None):
+    s = str(expires_at or "").strip()
+    if not s:
+        return False
+    dt = _parse_utc(s)
+    if not dt:
+        return False
+    return dt <= _utc_now(now)
+
+
+def _format_ttl_remaining(expires_at, now=None):
+    s = str(expires_at or "").strip()
+    if not s:
+        return ""
+    dt = _parse_utc(s)
+    if not dt:
+        return ""
+    rem = (dt - _utc_now(now)).total_seconds()
+    if rem <= 0:
+        return ""
+    if rem >= 86400:
+        return "ttl:%dd" % int(rem // 86400)
+    if rem >= 3600:
+        return "ttl:%dh" % max(1, int(rem // 3600))
+    if rem >= 60:
+        return "ttl:%dm" % max(1, int(rem // 60))
+    return "ttl:<1m"
+
+
+def _expire_notes(c, now=None):
+    """Lazily mark expired open TTL notes as status='expired'."""
+    rows = c.execute(
+        "SELECT item_id, expires_at FROM board_items "
+        "WHERE removed=0 AND kind='note' AND coalesce(pinned,0)=0 "
+        "AND coalesce(expires_at,'')!='' AND lower(coalesce(status,'')) NOT IN ('done','parked','cancelled','expired')"
+    ).fetchall()
+    if not rows:
+        return 0
+    now_dt = _utc_now(now)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    expired_ids = [r[0] for r in rows if _is_expired(r[1], now=now_dt)]
+    if not expired_ids:
+        return 0
+    for iid in expired_ids:
+        c.execute(
+            "UPDATE board_items SET status='expired', closed_by='ttl', closed_at=?, updated_at=? WHERE item_id=?",
+            (now_iso, now_iso, iid),
+        )
+    c.commit()
+    return len(expired_ids)
 
 
 def _conn(uid):
@@ -165,9 +280,10 @@ def for_line(rows, chain_id, uid="", primary_chain=None):
     return [item for item in (rows or []) if _item_visible(item, chain_id, is_primary=is_prim)]
 
 
-def items(uid, include_closed=False, chain_id=None):
+def items(uid, include_closed=False, chain_id=None, now=None):
     c = _conn(uid)
     try:
+        _expire_notes(c, now=now)
         rows = c.execute("SELECT " + ", ".join(FIELDS) + " FROM board_items WHERE removed=0 ORDER BY coalesce(priority,2), important DESC, item_id").fetchall()
     finally:
         c.close()
@@ -177,7 +293,7 @@ def items(uid, include_closed=False, chain_id=None):
             i["status"] = _status(i["status"])
     if chain_id is not None:
         out = for_line(out, chain_id, uid=uid)
-    return out if include_closed else [i for i in out if i["status"] not in _CLOSED]
+    return out if include_closed else [i for i in out if i["status"] not in _CLOSED and not _is_expired(i.get("expires_at"), now=now)]
 
 
 def history(uid, limit=30, chain_id=None):
@@ -210,7 +326,7 @@ def _latest_event(c):
 
 def act(uid, item_id="", action="add", text="", kind="", title="", priority=None, parent_id="", waiting_for="",
         result="", event_id="", status="", key="", actor_id="", expected_rev=None, author_kind="agent", chain_id="", key_id="", project="",
-        session_id="", override=False, pin=None):
+        session_id="", override=False, pin=None, ttl="", expires_at=""):
     action = (action or "add").lower().strip()
     key = re.sub(r"[^A-Za-z0-9_.:-]", "", key or "")[:120]
     action = ALIASES.get(action, action)
@@ -245,6 +361,7 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
             expire_tasks(c)
         except Exception as _lex:
             print(f"[room] lease expire skipped: {type(_lex).__name__}", flush=True)
+        _expire_notes(c)
         row = c.execute("SELECT kind, title, body, status, coalesce(chain_id, '') FROM board_items WHERE item_id=? AND removed=0", (item_id,)).fetchone() if item_id else None
         if row and eff_chain and not _item_visible({"item_id": item_id, "body": row[2], "chain_id": row[4]}, eff_chain, is_primary=is_prim):
             raise KeyError(item_id)
@@ -318,9 +435,10 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
             if waiting_for and kind == "task" and not status:
                 st = "blocked"
             stamp = _stamp_now()
-            c.execute("INSERT OR REPLACE INTO board_items (item_id, kind, title, body, status, updated_at, removed, important, priority, parent_id, waiting_for, result, result_event, created_at, project, pinned, created_by, chain_id) "
-                      "VALUES (?,?,?,?,?,datetime('now'),0,?,?,?,?,'','',?,?,?,?,?)",
-                      (item_id, kind, title or text[:80], text if title else "", st, 1 if priority == 1 else 0, priority or 2, parent_id, waiting_for, stamp, proj, pin, actor_id or "", eff_chain))
+            exp_val = parse_ttl(ttl=ttl, expires_at=expires_at) if (ttl or expires_at) else ""
+            c.execute("INSERT OR REPLACE INTO board_items (item_id, kind, title, body, status, updated_at, removed, important, priority, parent_id, waiting_for, result, result_event, created_at, project, pinned, created_by, chain_id, expires_at) "
+                      "VALUES (?,?,?,?,?,datetime('now'),0,?,?,?,?,'','',?,?,?,?,?,?)",
+                      (item_id, kind, title or text[:80], text if title else "", st, 1 if priority == 1 else 0, priority or 2, parent_id, waiting_for, stamp, proj, pin, actor_id or "", eff_chain, exp_val))
             if key:
                 c.execute("UPDATE board_items SET idem_key=? WHERE item_id=?", (key, item_id))
             if actor_id:
@@ -376,6 +494,9 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 if parent_id: sets.append("parent_id=?"); vals.append(parent_id)
                 if waiting_for: sets.append("waiting_for=?"); vals.append("" if waiting_for == "-" else waiting_for)
                 if status in STATUSES and status != "done": sets.append("status=?"); vals.append(status)
+                if ttl or expires_at:
+                    exp_val = parse_ttl(ttl=ttl, expires_at=expires_at)
+                    sets.append("expires_at=?"); vals.append(exp_val)
                 c.execute(f"UPDATE board_items SET {', '.join(sets)} WHERE item_id=?", vals + [item_id])
             elif action == "remove":
                 # Board removal never touches access_registry. That table has no agent delete.
@@ -427,6 +548,12 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                     c.execute("UPDATE board_items SET body=coalesce(body,'')||? WHERE item_id=?", (" | " + text, item_id))
         c.execute("INSERT INTO board_history (item_id, action, text, ts, actor_id) VALUES (?,?,?,datetime('now'),?)",
                   (item_id, action, ((title + ": ") if title else "") + (result or text)[:300], actor_id or ""))
+        _ed = (actor_id or session_id or "").strip()
+        _sum = ("%s %s %s" % (action, item_id, (title or text or result or "")[:60])).strip()
+        _record_layer_edit(c, "board:" + eff_chain, _ed, item_id, _sum)
+        _item_row_meta = c.execute("SELECT kind, coalesce(project, 'inbox') FROM board_items WHERE item_id=?", (item_id,)).fetchone()
+        if _item_row_meta and (_item_row_meta[0] in ("folder", "map") or item_id == _conn_id(_item_row_meta[1])):
+            _record_layer_edit(c, "project:" + (_item_row_meta[1] or "inbox") + ":" + eff_chain, _ed, item_id, _sum)
         try:
             from app import source_links as _sl; _sl.link_all(c)
         except Exception as _e:
@@ -447,8 +574,10 @@ def _line(i, body=200):
     pr = " !" if (i.get("priority") or 2) == 1 else (" (low)" if i.get("priority") == 3 else "")
     wf = f" waiting_for={i['waiting_for']}" if i.get("waiting_for") else ""
     par = f" ⤷{i['parent_id']}" if i.get("parent_id") else ""
+    ttl_s = _format_ttl_remaining(i.get("expires_at"))
+    ttl_tag = f" [{ttl_s}]" if ttl_s else ""
     b = (i.get("body") or "").replace("\n", " ")
-    return f"- {i['item_id']}{pr}{st}{par}{wf} {i['title']}" + (f": {b[:body]}" if b and body else "")
+    return f"- {i['item_id']}{pr}{st}{ttl_tag}{par}{wf} {i['title']}" + (f": {b[:body]}" if b and body else "")
 
 
 def render(uid, tokens=500, chain_id=None):
@@ -737,7 +866,8 @@ def _migrate_projects(c):
     hist = {r[1] for r in c.execute("PRAGMA table_info(board_history)")}
     if "actor_id" not in hist:
         c.execute("ALTER TABLE board_history ADD COLUMN actor_id TEXT DEFAULT ''")
-    c.execute("CREATE TABLE IF NOT EXISTS board_sess (session TEXT PRIMARY KEY, active_project TEXT DEFAULT '', board_h TEXT DEFAULT '', turn_n INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, layer_shown INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS board_sess (session TEXT PRIMARY KEY, active_project TEXT DEFAULT '', board_h TEXT DEFAULT '', turn_n INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, layer_shown INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, layer_base INTEGER DEFAULT 0, proj_h TEXT DEFAULT '')")
+    c.execute("CREATE TABLE IF NOT EXISTS board_layer_meta (scope TEXT PRIMARY KEY, last_edited_by TEXT DEFAULT '', changed_ids TEXT DEFAULT '[]', changed_summary TEXT DEFAULT '', updated_at TEXT DEFAULT '')")
     cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
     if "layer_shown" not in cols:
         try:
@@ -747,6 +877,16 @@ def _migrate_projects(c):
     if "pinned" not in cols:
         try:
             c.execute("ALTER TABLE board_sess ADD COLUMN pinned INTEGER DEFAULT 0")
+        except Exception:
+            pass
+    if "layer_base" not in cols:
+        try:
+            c.execute("ALTER TABLE board_sess ADD COLUMN layer_base INTEGER DEFAULT 0")
+        except Exception:
+            pass
+    if "proj_h" not in cols:
+        try:
+            c.execute("ALTER TABLE board_sess ADD COLUMN proj_h TEXT DEFAULT ''")
         except Exception:
             pass
     try:
@@ -809,14 +949,15 @@ def _chain_filter_sql(chain_id="", is_primary=False):
     return " AND coalesce(chain_id,'')=?", (ch,)
 
 
-def _open_notes(c, project, chain_id="", is_primary=False):
+def _open_notes(c, project, chain_id="", is_primary=False, now=None):
+    _expire_notes(c, now=now)
     csql, cargs = _chain_filter_sql(chain_id, is_primary)
     rows = c.execute(
-        "SELECT item_id, title, body FROM board_items WHERE removed=0 AND kind='note' AND coalesce(pinned,0)=0 "
-        "AND coalesce(project,'inbox')=? AND lower(coalesce(status,'')) NOT IN ('done','parked','cancelled')" + csql,
+        "SELECT item_id, title, body, coalesce(expires_at, '') FROM board_items WHERE removed=0 AND kind='note' AND coalesce(pinned,0)=0 "
+        "AND coalesce(project,'inbox')=? AND lower(coalesce(status,'')) NOT IN ('done','parked','cancelled','expired')" + csql,
         (project or "inbox",) + cargs,
     ).fetchall()
-    return rows
+    return [(r[0], r[1], r[2]) for r in rows if not _is_expired(r[3], now=now)]
 
 
 def _count_open_notes(c, project, chain_id="", is_primary=False):
@@ -895,6 +1036,7 @@ def merge_note(uid, item_id, text, actor_id="", chain_id=""):
             "INSERT INTO board_history (item_id, action, text, ts, actor_id) VALUES (?,?,?,?,?)",
             (item_id, "merge", extra[:300], stamp, actor_id or ""),
         )
+        _record_layer_edit(c, "board:" + eff_chain, (actor_id or "").strip(), item_id, ("merge %s %s" % (item_id, extra[:60])).strip())
         c.commit()
         cur = c.execute("SELECT " + ", ".join(FIELDS) + " FROM board_items WHERE item_id=?", (item_id,)).fetchone()
     finally:
@@ -1233,15 +1375,15 @@ def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", 
     text = _strip_by(parsed.get("text") or "")
     try:
         if parsed["op"] == "add":
-            res = act(uid, "", "add", text, "note", text[:80], key=idem, actor_id=actor_id, event_id=event_id, project=project, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
+            res = act(uid, "", "add", text, "note", text[:80], key=idem, actor_id=actor_id, event_id=event_id, project=project, chain_id=chain_id, key_id=key_id, author_kind=author_kind, session_id=session_id)
         elif parsed["op"] == "done":
-            res = act(uid, parsed["id"], "done", result=text, actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
+            res = act(uid, parsed["id"], "done", result=text, actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind, session_id=session_id)
         elif parsed["op"] == "cancel":
-            res = act(uid, parsed["id"], "cancel", result=text, actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
+            res = act(uid, parsed["id"], "cancel", result=text, actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind, session_id=session_id)
         elif parsed["op"] == "update":
-            res = act(uid, parsed["id"], "update", text=text, actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
+            res = act(uid, parsed["id"], "update", text=text, actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind, session_id=session_id)
         elif parsed["op"] == "merge":
-            res = merge_note(uid, parsed["id"], text, actor_id=actor_id, chain_id=chain_id)
+            res = merge_note(uid, parsed["id"], text, actor_id=actor_id or session_id, chain_id=chain_id)
         elif parsed["op"] == "pin":
             slug = parsed.get("project") or project
             res = pin_project(uid, session_id, slug, pin=True, chain_id=ch_opt)
@@ -1250,11 +1392,11 @@ def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", 
             res = pin_project(uid, session_id, project, pin=False, chain_id=ch_opt)
         elif parsed["op"] == "pmap":
             from app import project_map as _pm
-            res = _pm.apply_uid(uid, parsed, project)
+            res = _pm.apply_uid(uid, parsed, project, actor_id=actor_id or session_id or "", chain_id=chain_id)
             if isinstance(res, dict) and not res.get("ok"):
                 return {"project": project, "op": "pmap", "error": res.get("error") or "map command failed"}
         elif parsed["op"] == "map":
-            res = act(uid, _map_id(project), "update", text=text[:4000], actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
+            res = act(uid, _map_id(project), "update", text=text[:4000], actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind, session_id=session_id)
         elif parsed["op"] == "map_ok":
             c = _conn(uid)
             try:
@@ -1266,7 +1408,7 @@ def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", 
         elif parsed["op"] == "conn":
             if _SECRET_NOTE.search(text):
                 return {"project": project, "op": "conn", "error": "connections line rejects secrets, tokens and addresses"}
-            res = act(uid, _conn_id(project), "update", text=text[:500], actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
+            res = act(uid, _conn_id(project), "update", text=text[:500], actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind, session_id=session_id)
         else:
             res = {"op": parsed["op"]}
     except (ValueError, KeyError) as exc:
@@ -1284,7 +1426,7 @@ def _short_ts(ts, with_time=True):
     return mmdd
 
 
-def _attr_open(item):
+def _attr_open(item, now=None):
     who = (item.get("created_by") or "").strip()
     bang = " !" if (item.get("priority") or 2) == 1 else ""
     st = item.get("status") or item.get("kind") or ""
@@ -1292,6 +1434,9 @@ def _attr_open(item):
     ts = _short_ts(item.get("created_at"), True)
     if ts:
         mark += " " + ts
+    ttl_s = _format_ttl_remaining(item.get("expires_at"), now=now)
+    if ttl_s:
+        mark += " " + ttl_s
     return "[%s %s%s%s] %s" % (item.get("item_id"), st, bang, mark, (item.get("title") or "")[:80])
 
 
@@ -1345,18 +1490,22 @@ def project_folder_line(uid, project, chain_id=None):
     return line
 
 
-def folder_view(uid, project, compact=False, chain_id=None):
-    all_items = items(uid, True, chain_id=chain_id)
-    open_items = [i for i in all_items if i.get("status") not in _CLOSED]
+def folder_view(uid, project, compact=False, chain_id=None, now=None):
+    all_items = items(uid, True, chain_id=chain_id, now=now)
+    open_items = [i for i in all_items if i.get("status") not in _CLOSED and not _is_expired(i.get("expires_at"), now=now)]
     rows = [i for i in all_items if (i.get("project") or "inbox") == project]
     folder = next((i for i in rows if i.get("kind") == "folder"), None)
     mp = next((i for i in rows if i.get("item_id") == _map_id(project)), None)
     conn = next((i for i in rows if i.get("item_id") == _conn_id(project)), None)
     t_cap = 5 if compact else 12
-    n_cap = 3 if compact else 5
     c_cap = 2 if compact else 3
     tasks = [i for i in rows if i.get("kind") == "task" and i.get("status") in OPEN][:t_cap]
-    notes = [i for i in rows if i.get("kind") in ("note", "resource") and not int(i.get("pinned") or 0) and i.get("status") not in _CLOSED][:n_cap]
+    notes_all = [
+        i for i in rows
+        if i.get("kind") in ("note", "resource") and not int(i.get("pinned") or 0)
+        and i.get("status") not in _CLOSED and not _is_expired(i.get("expires_at"), now=now)
+    ]
+    notes = notes_all[:3] if compact else notes_all
     closed_all = [i for i in rows if i.get("status") in ("done", "cancelled")]
     archive_n = len(closed_all)
     closed_all.sort(key=lambda i: i.get("closed_at") or "")
@@ -1382,8 +1531,8 @@ def folder_view(uid, project, compact=False, chain_id=None):
         lines.append("[подключения %s] %s" % (conn.get("item_id"), (conn.get("body") or "")[: (120 if compact else 200)]))
     if mp:
         lines.append("[%s] %s" % (mp.get("item_id"), map_body))
-    lines.extend(_attr_open(i) for i in tasks)
-    lines.extend(_attr_open(i) for i in notes)
+    lines.extend(_attr_open(i, now=now) for i in tasks)
+    lines.extend(_attr_open(i, now=now) for i in notes)
     lines.extend(_attr_closed(i) for i in closed)
     if archive_n:
         lines.append("archive: %d closed; board_list(status=\"done\")" % archive_n)
@@ -1408,25 +1557,121 @@ def folder_view(uid, project, compact=False, chain_id=None):
     return out
 
 
-def board_version(uid, chain_id=None):
+def _record_layer_edit(c, scope, editor, item_id="", summary=""):
+    try:
+        prev = c.execute(
+            "SELECT last_edited_by, changed_ids FROM board_layer_meta WHERE scope=?",
+            (scope,),
+        ).fetchone()
+        ids = []
+        if prev and prev[1]:
+            try:
+                ids = list(json.loads(prev[1]))
+            except Exception:
+                ids = []
+        if prev and (prev[0] or "").strip().lower() != (editor or "").strip().lower():
+            ids = []
+        if item_id:
+            if item_id in ids:
+                ids.remove(item_id)
+            ids.append(item_id)
+            ids = ids[-10:]
+        c.execute(
+            "INSERT OR REPLACE INTO board_layer_meta (scope, last_edited_by, changed_ids, changed_summary, updated_at) VALUES (?,?,?,?,?)",
+            (scope, (editor or "").strip(), json.dumps(ids, ensure_ascii=False), (summary or "")[:160], _stamp_now()),
+        )
+    except Exception:
+        pass
+
+
+def record_project_edit(uid, project, editor="", item_id="", summary="", chain_id=""):
+    """Record an external/internal project-layer edit (e.g. from project_map or profile)."""
+    if not uid:
+        return
+    try:
+        c = _conn(uid)
+        try:
+            eff_chain = _norm_chain(chain_id)
+            if eff_chain == "session":
+                eff_chain = ""
+            _record_layer_edit(c, "project:" + (project or "inbox") + ":" + eff_chain, editor, item_id, summary)
+            c.commit()
+        finally:
+            c.close()
+    except Exception:
+        pass
+
+
+def _get_layer_meta(uid, scope):
+    empty = {"last_edited_by": "", "changed_ids": [], "changed_summary": "", "updated_at": ""}
+    try:
+        c = _conn(uid)
+        try:
+            row = c.execute(
+                "SELECT last_edited_by, changed_ids, changed_summary, updated_at FROM board_layer_meta WHERE scope=?",
+                (scope,),
+            ).fetchone()
+        finally:
+            c.close()
+    except Exception:
+        return empty
+    if not row:
+        return empty
+    try:
+        ids = json.loads(row[1]) if row[1] else []
+    except Exception:
+        ids = []
+    return {
+        "last_edited_by": (row[0] or "").strip(),
+        "changed_ids": ids if isinstance(ids, list) else [],
+        "changed_summary": row[2] or "",
+        "updated_at": row[3] or "",
+    }
+
+
+def board_version(uid, chain_id=None, now=None):
     canon = []
-    for item in sorted(items(uid, True, chain_id=chain_id), key=lambda r: r.get("item_id") or ""):
+    for item in sorted(items(uid, True, chain_id=chain_id, now=now), key=lambda r: r.get("item_id") or ""):
         canon.append({k: item.get(k) if item.get(k) is not None else "" for k in _HASH_FIELDS})
     raw = json.dumps(canon, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha1(raw.encode()).hexdigest()[:8]
 
 
+def project_version(uid, project, chain_id=None):
+    """Version hash of project-level data: folder/map/conn rows + project_map skeleton + project profile rules."""
+    proj = (project or "inbox").strip().lower()
+    canon = []
+    for item in sorted(items(uid, True, chain_id=chain_id), key=lambda r: r.get("item_id") or ""):
+        if (item.get("project") or "inbox") != proj:
+            continue
+        if item.get("kind") in ("folder", "map") or item.get("item_id") == _conn_id(proj):
+            canon.append({k: item.get(k) if item.get(k) is not None else "" for k in _HASH_FIELDS})
+    sk = ""
+    try:
+        from app import project_map as _pm
+        sk = _pm.skeleton_uid(uid, proj) or ""
+    except Exception:
+        sk = ""
+    pl = []
+    try:
+        from app import profile as _pf
+        pl = _pf.project_lines(uid, proj) or []
+    except Exception:
+        pl = []
+    raw = json.dumps({"items": canon, "skeleton": sk, "rules": pl}, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha1(raw.encode()).hexdigest()[:8]
+
+
 def _sess_load(uid, session_id):
-    empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0, "layer_shown": 0, "pinned": 0}
+    empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0, "layer_shown": 0, "pinned": 0, "layer_base": 0, "proj_h": ""}
     try:
         c = _conn(uid)
         try:
             cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
             fields = ["active_project", "board_h", "turn_n", "seen"]
-            if "layer_shown" in cols:
-                fields.append("layer_shown")
-            if "pinned" in cols:
-                fields.append("pinned")
+            for opt in ("layer_shown", "pinned", "layer_base", "proj_h"):
+                if opt in cols:
+                    fields.append(opt)
             row = c.execute(
                 "SELECT " + ", ".join(fields) + " FROM board_sess WHERE session=?",
                 (session_id or "",),
@@ -1437,30 +1682,33 @@ def _sess_load(uid, session_id):
         return empty
     if not row:
         return empty
-    shown = 0
-    pinned = 0
     idx = {name: i for i, name in enumerate(fields)}
-    if "layer_shown" in idx:
-        shown = int(row[idx["layer_shown"]] or 0)
-    if "pinned" in idx:
-        pinned = int(row[idx["pinned"]] or 0)
     return {
         "active_project": row[0] or "",
         "board_h": row[1] or "",
         "turn_n": int(row[2] or 0),
         "seen": int(row[3] or 0),
-        "layer_shown": shown,
-        "pinned": pinned,
+        "layer_shown": int(row[idx["layer_shown"]] or 0) if "layer_shown" in idx else 0,
+        "pinned": int(row[idx["pinned"]] or 0) if "pinned" in idx else 0,
+        "layer_base": int(row[idx["layer_base"]] or 0) if "layer_base" in idx else 0,
+        "proj_h": (row[idx["proj_h"]] or "") if "proj_h" in idx else "",
     }
 
 
-def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, pinned=None):
+def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, pinned=None, layer_base=None, proj_h=None):
     prev = _sess_load(uid, session_id)
     pin_v = int(prev.get("pinned") or 0) if pinned is None else (1 if pinned else 0)
+    base_v = int(prev.get("layer_base") or 0) if layer_base is None else int(layer_base or 0)
+    proj_v = (prev.get("proj_h") or "") if proj_h is None else (proj_h or "")
     c = _conn(uid)
     try:
         cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
-        if "pinned" in cols:
+        if "proj_h" in cols and "layer_base" in cols:
+            c.execute(
+                "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown, pinned, layer_base, proj_h) VALUES (?,?,?,?,?,?,?,?,?)",
+                (session_id or "", project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0), pin_v, base_v, proj_v),
+            )
+        elif "pinned" in cols:
             c.execute(
                 "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown, pinned) VALUES (?,?,?,?,?,?,?)",
                 (session_id or "", project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0), pin_v),
@@ -1480,25 +1728,57 @@ def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, p
         c.close()
 
 
-def slice_for(uid, session_id, project, compressed=False, compact=False, chain_id=None):
+def slice_for(uid, session_id, project, compressed=False, compact=False, chain_id=None, actor_id="", now=None):
     fallback = {"active_project": project or "", "board_version": "", "project_folder": project or "", "board_unchanged": True}
     try:
-        ver = board_version(uid, chain_id=chain_id)
+        eff_chain = _norm_chain(chain_id)
+        if eff_chain == "session":
+            eff_chain = ""
+        ver = board_version(uid, chain_id=chain_id, now=now)
+        pver = project_version(uid, project, chain_id=chain_id)
         st = _sess_load(uid, session_id)
         n = int(st["turn_n"]) + 1
         seen = int(st["seen"])
-        changed = (st["board_h"] or "") != ver
+        is_step_one = (not seen) or bool(compressed)
+        layer_base = n if is_step_one else int(st.get("layer_base") or st.get("layer_shown") or 1)
         switched = bool(seen) and (st["active_project"] or "") != (project or "")
-        last_shown = int(st.get("layer_shown") or 0)
+
+        caller = (actor_id or session_id or "").strip()
+        board_changed = bool(seen) and (st["board_h"] or "") != ver
+        bmeta = _get_layer_meta(uid, "board:" + eff_chain) if board_changed else {}
+        b_editor = (bmeta.get("last_edited_by") or "").strip()
+        same_board_actor = bool(caller and b_editor and caller.lower() == b_editor.lower())
+        external_board_change = board_changed and not same_board_actor
+
+        proj_changed = bool(seen) and bool(st.get("proj_h")) and (st.get("proj_h") or "") != pver
+        pmeta = _get_layer_meta(uid, "project:" + (project or "inbox") + ":" + eff_chain) if proj_changed else {}
+        p_editor = (pmeta.get("last_edited_by") or "").strip()
+        same_proj_actor = bool(caller and p_editor and caller.lower() == p_editor.lower())
+        external_proj_change = proj_changed and not same_proj_actor
+
         try:
-            from app.turn_layer import layers_due
-            force = layers_due(n, last_shown or None, step_one=bool(compressed) or not seen)
+            from app.turn_layer import cadence_slot
+            slot = cadence_slot(n, base_turn=layer_base, step_one=is_step_one)
         except Exception:
-            force = (not seen) or bool(compressed) or (last_shown and (n - last_shown) >= 10)
-        full = (not seen) or changed or switched or force
-        layer_shown = n if full else last_shown
-        _sess_save(uid, session_id, project, ver, n, 1, layer_shown=layer_shown, pinned=st.get("pinned") or 0)
-        out = {"board_version": ver, "project_folder": project_folder_line(uid, project, chain_id=chain_id), "active_project": project or "", "pinned": bool(st.get("pinned"))}
+            slot = {"profile": is_step_one, "board": is_step_one, "project": is_step_one, "cycle_turn": 0}
+
+        push_board = is_step_one or switched or bool(slot.get("board")) or external_board_change
+        push_project = is_step_one or switched or bool(slot.get("project")) or external_proj_change
+
+        last_shown = int(st.get("layer_shown") or 0)
+        layer_shown = n if (push_board or push_project) else last_shown
+        _sess_save(
+            uid, session_id, project, ver, n, 1,
+            layer_shown=layer_shown, pinned=st.get("pinned") or 0,
+            layer_base=layer_base, proj_h=pver,
+        )
+
+        out = {
+            "board_version": ver,
+            "project_folder": project_folder_line(uid, project, chain_id=chain_id),
+            "active_project": project or "",
+            "pinned": bool(st.get("pinned")),
+        }
         try:
             from app import project_map as _pm
             mline = _pm.turn_indicator_uid(uid, project)
@@ -1506,9 +1786,22 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
                 out["project_map"] = mline
         except Exception:
             pass
-        if full:
+
+        if push_board:
             out["board_unchanged"] = False
-            out["board"] = folder_view(uid, project, compact=compact, chain_id=chain_id)
+            out["board"] = folder_view(uid, project, compact=compact, chain_id=chain_id, now=now)
+            if external_board_change:
+                out["board_changed_by"] = b_editor or "other"
+                if bmeta.get("changed_ids"):
+                    out["board_changed_ids"] = list(bmeta.get("changed_ids") or [])
+                if bmeta.get("changed_summary"):
+                    out["board_changed_summary"] = bmeta.get("changed_summary")
+        else:
+            out["board_unchanged"] = True
+
+        if push_project:
+            if not push_board:
+                out["project_view"] = folder_view(uid, project, compact=compact, chain_id=chain_id, now=now)
             try:
                 from app import profile as _pf
                 pl = _pf.project_lines(uid, project or "")
@@ -1516,8 +1809,19 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
                     out["project_profile"] = pl
             except Exception:
                 pass
-        else:
-            out["board_unchanged"] = True
+            try:
+                from app import project_map as _pm
+                sk = _pm.skeleton_uid(uid, project or "inbox")
+                if sk:
+                    out["project_map_skeleton"] = sk
+            except Exception:
+                pass
+            if external_proj_change:
+                out["project_changed_by"] = p_editor or "other"
+                if pmeta.get("changed_ids"):
+                    out["project_changed_ids"] = list(pmeta.get("changed_ids") or [])
+                if pmeta.get("changed_summary"):
+                    out["project_changed_summary"] = pmeta.get("changed_summary")
         return out
     except Exception:
         return fallback
@@ -1556,6 +1860,7 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
         uid, session_id, project,
         compressed=bool(compressed) or str(context_state or "").lower() in ("compressed", "compacted", "reset"),
         chain_id=ch_opt,
+        actor_id=actor_id or "",
     )
     if wrote:
         fields["note_result"] = wrote
@@ -1598,6 +1903,7 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
             compressed=bool(compressed) or str(context_state or "").lower() in ("compressed", "compacted", "reset"),
             compact=bool(compact) or bool(payload.get("compact")),
             chain_id=ch_opt,
+            actor_id=actor_id or "",
         ))
     except Exception as exc:
         print("[board] paint skipped: %s" % type(exc).__name__, flush=True)

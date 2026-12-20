@@ -1077,7 +1077,7 @@ def _refresh_duties(c):
             c.execute("UPDATE profile_duties SET status='resolved', resolution='rows changed', resolved_at=? WHERE id=?", (_now(), did))
 
 
-def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False, author="agent", agent_name=""):
+def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False, author="agent", agent_name="", actor_id="", session_id=""):
     """After the turn event is stored: apply ops (one transaction), L2 counters, candidate/conflict duties, aging, fallback."""
     try:
         if user_msg and author in ("agent", "user"):
@@ -1127,6 +1127,24 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
         for n in nrops:
             n["origin"] = "review"
         applied = _apply_ops(c, nops + nrops, eid, author, agent_name)
+        mutated = [a for a in applied if a.get("op") in ("add", "supersede", "retract", "confirm") and a.get("result") != "ACCEPTED_NOOP"]
+        if mutated:
+            editor = (actor_id or agent_name or session_id or author or "").strip()
+            cids = [str(a.get("id") or "") for a in mutated if a.get("id")]
+            csum = ", ".join("%s %s" % (a.get("op") or "", a.get("id") or "") for a in mutated[:4]).strip()
+            _st_set(c, "last_edited_by", editor)
+            _st_set(c, "last_changed_ids", json.dumps(cids[-10:], ensure_ascii=False))
+            _st_set(c, "last_changed_summary", csum[:160])
+            for a in mutated:
+                sc = str(a.get("scope") or "")
+                if sc.startswith("project:"):
+                    pslug = sc.split(":", 1)[1].strip()
+                    if pslug:
+                        try:
+                            from app import board as _bd
+                            _bd.record_project_edit(uid, pslug, editor=editor, item_id=str(a.get("id") or ""), summary=csum[:160])
+                        except Exception:
+                            pass
         if has_l2:
             if review:
                 _st_set(c, "l2_skip_streak", 0)
@@ -1467,8 +1485,27 @@ def digest(c, chars=320):
     return "; ".join(parts) + (" (+%d more)" % more if more > 0 else "")
 
 
-def relevant(uid, q="", answer="", session="", compact=False, diet=False, active_project=""):
-    """turn read path: <=5 rows / <=800 B. Compact: full block on session start, on version/project change, and every 12th turn; other turns send profile_unchanged plus any new rows."""
+def _active_sorted(c, active_project=""):
+    act = _active(c, active_project)
+    act.sort(key=lambda r: (_KORD.get(r["kind"], 9), r["priority"], r["author"] == "server_fallback", r["updated_at"]))
+    return act
+
+
+def all_active_lines(uid, active_project=""):
+    """All active profile lines (global + optional active_project), for Turn 8 full profile cadence."""
+    if not uid or not enabled(uid):
+        return []
+    c = _db(uid)
+    try:
+        return [_line(r) for r in _active_sorted(c, (active_project or "").strip().lower())]
+    finally:
+        c.close()
+
+
+def relevant(uid, q="", answer="", session="", compact=False, diet=False, active_project="", actor_id="", step_one=False):
+    """turn read path: staggered 10-turn cadence (Turn 8 = full profile, step_one = full profile,
+    external-actor edit = out-of-turn push with changed_by/changed_ids, self-edit = wait for Turn 8,
+    normal turns 1..7/9/10 = lean topical rows <=4)."""
     if not enabled(uid):
         return {}
     ap = (active_project or "").strip().lower()
@@ -1477,25 +1514,61 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
         v = version(c)
         rows = relevant_rows(c, q, answer, project=ap)
         out = {"profile_version": v}
-        if compact and session:
-            k = "cs:" + session
+        sess_key = (session or actor_id or "").strip()
+        if sess_key:
+            k = "cs:" + sess_key
             prev = json.loads(_st(c, k, "{}") or "{}")
             n = int(prev.get("n") or 0) + 1
-            same = (prev.get("v") == v) and (prev.get("proj", "") == ap)
-            # Full block on session start, on version/project change, and every 12th turn.
-            if same and n % 12 != 0:
-                seen = set(prev.get("ids") or [])
-                new = [r for r in rows if r["id"] not in seen]
-                out["profile_unchanged"] = True
-                if new:
-                    out["profile_new"] = [r["line"] for r in new]
-                seen |= {r["id"] for r in rows}
+            is_step_one = bool(step_one) or (not prev)
+            base = n if is_step_one else int(prev.get("base") or 1)
+            try:
+                from app.turn_layer import cadence_slot
+                slot = cadence_slot(n, base_turn=base, step_one=is_step_one)
+            except Exception:
+                slot = {"profile": is_step_one or (n % 10 == 8), "cycle_turn": n % 10}
+            caller = (actor_id or session or "").strip()
+            last_editor = (_st(c, "last_edited_by", "") or "").strip()
+            version_changed = bool(prev) and (prev.get("v") != v)
+            same_actor = bool(caller and last_editor and caller.lower() == last_editor.lower())
+            external_change = version_changed and not same_actor
+            proj_changed = bool(prev) and (prev.get("proj", "") != ap)
+
+            if slot.get("profile"):
+                all_rows = _active_sorted(c, ap)
+                out["profile"] = [_line(r) for r in all_rows]
+                out["profile_full"] = True
+                seen = {r["id"] for r in all_rows}
+            elif external_change:
+                all_rows = _active_sorted(c, ap)
+                out["profile"] = [_line(r) for r in all_rows]
+                out["profile_changed_by"] = last_editor or "other"
+                try:
+                    cids = json.loads(_st(c, "last_changed_ids", "[]") or "[]")
+                except Exception:
+                    cids = []
+                if cids:
+                    out["profile_changed_ids"] = cids
+                csum = _st(c, "last_changed_summary", "") or ""
+                if csum:
+                    out["profile_changed_summary"] = csum
+                seen = {r["id"] for r in all_rows}
+            elif compact:
+                if proj_changed:
+                    out["profile"] = [r["line"] for r in rows[:4]]
+                    seen = {r["id"] for r in rows[:4]}
+                else:
+                    seen = set(prev.get("ids") or [])
+                    new = [r for r in rows[:4] if r["id"] not in seen]
+                    out["profile_unchanged"] = True
+                    if new:
+                        out["profile_new"] = [r["line"] for r in new]
+                    seen |= {r["id"] for r in rows[:4]}
             else:
-                out["profile"] = [r["line"] for r in rows]
-                seen = {r["id"] for r in rows}
-            _st_set(c, k, json.dumps({"v": v, "ids": sorted(seen)[-60:], "n": n, "proj": ap}))
+                out["profile"] = [r["line"] for r in rows[:4]]
+                seen = {r["id"] for r in rows[:4]}
+            _st_set(c, k, json.dumps({"v": v, "ids": sorted(seen)[-60:], "n": n, "base": base, "proj": ap}))
         else:
-            out["profile"] = [r["line"] for r in rows]
+            out["profile"] = [r["line"] for r in rows[:4]]
         ds = duties(c)
         if ds:
             out["profile_duties"] = ds

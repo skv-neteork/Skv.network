@@ -316,5 +316,151 @@ class McpGoldenTests(_TurnFixture):
             board.relevant, profile.relevant = old_board, old_profile
 
 
+class CoreGoldenTests(_TurnFixture):
+    """Return strings of _turn_core. The stage split must keep these bytes of behavior."""
+
+    def _open(self):
+        mcp_root = os.path.join(os.path.dirname(__file__), "..", "mcp")
+        if mcp_root not in sys.path:
+            sys.path.insert(0, mcp_root)
+        import mcp_skv as M
+        self._old = (M._req, M.COMPACT_DB, M._rate_seal_suffix, M._active_key, M._not_installed_reply)
+        M._req = self.fake_http
+        M.COMPACT_DB = os.path.join(self.tmp, "mcp_compact.db")
+        M._rate_seal_suffix = lambda *a, **k: ""
+        M._active_key = lambda: "golden-core"
+        M._TRACK.pop("golden-core", None)
+        self.saved_n = 0
+        self.M = M
+        return M
+
+    def _close(self):
+        M = self.M
+        M._req, M.COMPACT_DB, M._rate_seal_suffix, M._active_key, M._not_installed_reply = self._old
+        M._TRACK.pop("golden-core", None)
+
+    def test_not_installed_returns_the_gate_string(self):
+        M = self._open()
+        try:
+            M._not_installed_reply = lambda tool: '{"installed":false,"tool":"%s"}' % tool
+            raw = M._turn_core(user_message="hi", answer="there", note="-")
+            self.assertEqual(raw, '{"installed":false,"tool":"turn"}')
+            self.assertEqual(self.saved_n, 0)
+        finally:
+            self._close()
+
+    def test_context_without_draft_does_not_save(self):
+        M = self._open()
+        try:
+            raw = M._turn_core(
+                user_message="where is the harbor", search_as="harbor", note="-",
+                session_id="golden-core", agent_token="golden-agent",
+            )
+            body = json.loads(raw)
+            self.assertEqual(body.get("mode"), "context")
+            self.assertIsInstance(body.get("facts"), list)
+            self.assertIsInstance(body.get("self_check"), list)
+            self.assertTrue(body["self_check"])
+            self.assertNotIn("saved", body)
+            self.assertEqual(self.saved_n, 0)
+            self.assertTrue(any("harbor" in json.dumps(item) for item in body["facts"]), body["facts"])
+        finally:
+            self._close()
+
+    def test_compact_context_without_draft_does_not_save(self):
+        M = self._open()
+        try:
+            raw = M._turn_core(
+                user_message="where is the harbor", search_as="harbor", note="-",
+                session_id="golden-core", agent_token="golden-agent", compact=True,
+            )
+            body = json.loads(raw)
+            self.assertEqual(body.get("mode"), "context")
+            self.assertIs(body.get("compact"), True)
+            self.assertIsInstance(body.get("facts"), list)
+            self.assertEqual(self.saved_n, 0)
+        finally:
+            self._close()
+
+    def test_event_mode_returns_the_event_body(self):
+        M = self._open()
+        try:
+            raw = M._turn_core(
+                user_message="show the event", event_id="missing_ev", note="-",
+                session_id="golden-core",
+            )
+            body = json.loads(raw)
+            self.assertEqual(body, {
+                "mode": "event",
+                "event": {"ok": False, "status": 404, "error": "missing"},
+            })
+            self.assertEqual(self.saved_n, 0)
+        finally:
+            self._close()
+
+    def test_invalid_cite_revises_and_skips_remember(self):
+        M = self._open()
+        try:
+            raw = M._turn_core(
+                user_message="where is the harbor",
+                draft="The harbor is east [ev:not_real_id].",
+                search_as="harbor", note="-", session_id="golden-core",
+                agent_token="golden-agent",
+            )
+            body = json.loads(raw)
+            self.assertEqual(body.get("verdict"), "revise")
+            self.assertIs(body.get("saved"), False)
+            self.assertIsNone(body.get("seal"))
+            self.assertIn("not_real_id", body.get("invalid_ids") or [])
+            self.assertEqual(self.saved_n, 0)
+            self.assertIn("facts", body)
+        finally:
+            self._close()
+
+    def test_saved_answer_then_identical_text_skips_second_write(self):
+        M = self._open()
+        try:
+            kwargs = dict(
+                user_message="where is the harbor",
+                answer="The harbor is east.",
+                compact=True,
+                agent_token="golden-agent",
+                search_as="harbor",
+                msg_ref="t3u",
+                note="-",
+                session_id="golden-core",
+            )
+            first = json.loads(M._turn_core(**kwargs))
+            self.assert_contract(first, hit="harbor")
+            n = self.saved_n
+            self.assertGreaterEqual(n, 1)
+            second = json.loads(M._turn_core(**kwargs))
+            self.assertTrue(second.get("saved"))
+            self.assertEqual(second.get("verdict"), "pass")
+            self.assertEqual(second.get("event_id"), first.get("event_id"))
+            self.assertEqual(second.get("seal"), first.get("seal"))
+            self.assertEqual(self.saved_n, n)
+        finally:
+            self._close()
+
+    def test_recap_only_returns_context_seal(self):
+        M = self._open()
+        try:
+            raw = M._turn_core(
+                user_message="and the dock",
+                recap=[{"ref": "t9u", "user": "where is the harbor", "answer": "The harbor is east."}],
+                search_as="dock", note="-", session_id="golden-core",
+                agent_token="golden-agent",
+            )
+            body = json.loads(raw)
+            self.assertEqual(body.get("mode"), "context+seal")
+            self.assertGreaterEqual(body.get("recap_saved") or 0, 1)
+            self.assertTrue(body.get("recap_event_ids"))
+            self.assertTrue(body.get("seal"))
+            self.assertIsInstance(body.get("facts"), list)
+        finally:
+            self._close()
+
+
 if __name__ == "__main__":
     unittest.main()

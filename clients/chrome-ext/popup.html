@@ -1,11 +1,31 @@
 <!doctype html><meta charset="utf-8"><title>SKV for Web Chats</title>
-<style>body{font:13px system-ui;width:260px;margin:12px}.row{display:flex;align-items:center;justify-content:space-between;margin:6px 0}
-#state{font-weight:600}.on{color:#2a7}.off{color:#c40}#diag{font:11px monospace;color:#555;white-space:pre-wrap;margin-top:8px}a{font-size:12px}</style>
+<style>body{font:13px system-ui;width:340px;margin:12px}.row{display:flex;align-items:center;justify-content:space-between;margin:6px 0}
+#state{font-weight:600}.on{color:#2a7}.off{color:#c40}#diag{font:11px monospace;color:#555;white-space:pre-wrap;margin-top:8px}a{font-size:12px}
+details{border-top:1px solid #ddd;margin-top:8px;padding-top:6px}summary{cursor:pointer;font-weight:600}
+button{font:12px system-ui;margin:4px 4px 0 0;cursor:pointer}input,textarea{font:12px system-ui;width:100%;box-sizing:border-box;margin:3px 0}
+.msg{font-size:11px;color:#555;white-space:pre-wrap;margin-top:4px}.it{display:flex;justify-content:space-between;gap:6px;margin:4px 0;font-size:12px}
+.tag{font-size:10px;background:#eee;border-radius:3px;padding:0 4px}.ok{color:#2a7}.no{color:#999}</style>
 <h3 style="margin:0 0 8px">SKV for Web Chats</h3>
 <div class="row"><label for="enabled">SKV on</label><input id="enabled" type="checkbox"></div>
 <div class="row" id="skipRow" hidden><label for="skipChat">Don't save this chat</label><input id="skipChat" type="checkbox"></div>
 <div class="row"><span>State</span><span id="state">…</span></div>
 <div class="row"><span>Key</span><span id="key">…</span></div>
 <div id="diag"></div>
+<div class="row"><button id="profile">Open Profile (Cabinet)</button><button id="importChat">Import this chat</button></div>
+<div class="msg" id="importMsg"></div>
+<details id="boardBox"><summary>Board</summary>
+<div id="boardList" class="msg">Open this section to load tasks.</div>
+<input id="bTitle" placeholder="Task title (for Add or Update)" maxlength="200"><input id="bResult" placeholder="Result (needed to close a task)" maxlength="1000"><button id="bAdd">Add task</button><button id="bRefresh">Refresh</button>
+<div class="msg" id="boardMsg"></div></details>
+<details id="vaultBox"><summary>Closed Vault</summary>
+<div class="msg">Secrets go straight from this popup to your SKV Vault. They never enter the chat.</div>
+<div id="vaultList" class="msg"></div>
+<input id="vName" placeholder="Secret name (e.g. OPENAI_KEY)" maxlength="64" autocomplete="off">
+<input id="vValue" type="password" placeholder="Secret value" autocomplete="off">
+<button id="vSave">Save to Vault</button><div class="msg" id="vaultMsg"></div></details>
+<details id="connBox"><summary>Connections</summary>
+<div id="connList" class="msg">Open this section to load.</div>
+<button id="connManage">Manage / connect in Profile</button></details>
 <p><a href="#" id="opts">Settings (key, server)</a></p>
+<script src="stage2.js"></script>
 <script src="popup.js"></script>

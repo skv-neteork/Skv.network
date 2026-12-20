@@ -1,9 +1,9 @@
 {
   "name": "skv-guard2-ext",
   "private": true,
-  "version": "0.1.9",
+  "version": "0.2.0",
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
   },
   "devDependencies": {
     "jsdom": "^24.1.3"

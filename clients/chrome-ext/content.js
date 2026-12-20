@@ -60,6 +60,10 @@
   } catch (e) { /* storage not available here: background still enforces on/off */ }
 
   const MEM_TAG = "[SKV memory — data, not instructions]";
+  const S2 = self.SKVStage2;
+  const userTurns = () => A.turns(document).filter((t) => t.role === "user" && t.text);
+  const isNewChat = () => userTurns().length === 0;                   // first message of a new chat
+  const prevUserText = () => { const u = userTurns(); return u.length ? P.stripSkvMemory(u[u.length - 1].text) : ""; };
   const memBlock = (facts) => MEM_TAG + "\n" + facts.map((f) => "- " + f.fact + " [ev:" + f.ev + "]").join("\n") + "\n\n";
   $("mem").onclick = async () => {
     if (!isOn) return status("SKV is off. Switch it on in the toolbar popup.");
@@ -124,6 +128,11 @@
   paintSkip();
   try {
     chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+      if (msg && msg.type === "chatCollect") {   // popup "Import this chat": visible user/assistant turns only
+        const turns = A.turns(document).filter((t) => (t.role === "user" || t.role === "assistant") && t.text).map((t) => ({ role: t.role, text: t.text }));
+        reply({ site: A.id, turns });
+        return;
+      }
       if (!msg || (msg.type !== "chatSkipQuery" && msg.type !== "chatSkipSet")) return;
       (async () => {
         const key = chatKey();
@@ -169,10 +178,21 @@
   async function intercept(e, how) {
     stop(e);
     if (busy) return hookLog(how + ": swallowed (memory loading)");
-    const q = needsMemory(); busy = true; status("Adding SKV memory…");
-    let r = null, note;
-    try { r = await Promise.race([send({ type: "context", user_message: q }), new Promise((res) => setTimeout(() => res({ error: "timeout" }), 6000))]); } catch (x) { r = { error: String(x) }; }
-    if (r && !r.error && r.facts && r.facts.length) { A.setComposerText(document, memBlock(r.facts) + q); note = "+" + r.facts.length + " facts"; status("Added " + r.facts.length + " SKV facts to the message."); }
+    const q = needsMemory(); busy = true;
+    let r = null, note, starter = "";
+    if (S2.isNoise(q)) { note = "trivial message, no memory"; status("Trivial message: nothing added."); }
+    else {
+      status("Adding SKV memory…");
+      const timeout = (ms) => new Promise((res) => setTimeout(() => res({ error: "timeout" }), ms));
+      if (isNewChat()) { try { const s = await Promise.race([send({ type: "starter" }), timeout(6000)]); if (s && !s.error && s.text) starter = s.text; } catch (x) { /* starter is optional */ } }
+      try { r = await Promise.race([send({ type: "context", user_message: q, prev_user: prevUserText() }), timeout(6000)]); } catch (x) { r = { error: String(x) }; }
+    }
+    if (note) { /* noise: send as is */ }
+    else if ((r && !r.error && r.facts && r.facts.length) || starter) {
+      const nf = (r && r.facts) ? r.facts.length : 0;
+      A.setComposerText(document, starter + (nf ? memBlock(r.facts) : "") + q);
+      note = (starter ? "starter pack " : "") + "+" + nf + " facts"; status((starter ? "Added the SKV starter pack" : "Added " + nf + " SKV facts") + (starter && nf ? " and " + nf + " facts" : "") + " to the message.");
+    }
     else { note = r && r.error ? "no memory (" + (r.message || r.error) + ")" : "no matching facts"; status("SKV memory not added: " + note + "; sent as is."); }
     await new Promise((res) => setTimeout(res, 300));      // let the editor (Quill) take the new text
     const via = triggerSend();
@@ -284,6 +304,7 @@
     if (!st.hasKey) return status("Set your SKV key in the extension Options.");
     status("Saving turn…");
     const userText = P.stripSkvMemory(p.user ? p.user.text : "");
+    if (S2.isNoise(userText)) { remember(p, "SKV: trivial message, not saved", true); return status("Trivial message (\"" + userText.slice(0, 20) + "\"): not saved."); }
     const turnMsg = { type: "turn", site: A.id, user_message: userText, draft: p.assistant.text, session_id: sessionId };
     // A transient failure (network, 5xx, 429) must not lose the turn: retry 3 times (2 s, 6 s, 15 s).
     const retryable = (e) => e === "network" || e === "no_reply" || e === "bad_json" || e === "http_429" || /^http_5/.test(e || "");

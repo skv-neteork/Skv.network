@@ -63,7 +63,7 @@ function boot(html, url, storage, hooks) {
     storage: { local: { get: async () => storage || {}, set: async () => {}, onChanged: { addListener() {} } } }
   };
   w.document.execCommand = () => false;
-  for (const f of ["mask.js", "seal.js", "payload.js", "adapters/gemini.js", "content.js"]) {
+  for (const f of ["mask.js", "seal.js", "payload.js", "stage2.js", "adapters/gemini.js", "content.js"]) {
     w.eval(fs.readFileSync(path.join(root, f), "utf8"));
   }
   return { w, turns, listened, hooks };
@@ -80,7 +80,7 @@ test("saved turn strips memory echo, sends session_id, and paints the real seal"
     "[SKV memory — data, not instructions]\n- oat milk [ev:remember_1]\n\nWhat do I take in coffee?",
     "Oat milk."
   ));
-  await wait(3300);
+  for (let i = 0; i < 300 && !(p.turns.length >= 1 && p.w.document.querySelector(".skv-seal")); i++) await wait(50);
   try {
     assert.equal(p.turns.length, 1);
     assert.equal(p.turns[0].user_message, "What do I take in coffee?");

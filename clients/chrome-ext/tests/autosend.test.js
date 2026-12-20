@@ -10,7 +10,7 @@ function page(opts = {}) {
       : m.type === "context" ? { facts: [{ ev: "remember_1", fact: "Q: Remember: my test codeword is BLUE-HERON-42." }] } : m.type === "diag" ? { version: "0.1.7" } : {}), opts.delay || 5);
   } }, storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } } };
   w.document.execCommand = () => false;
-  for (const f of ["mask.js", "seal.js", "payload.js", "adapters/gemini.js", "content.js"]) w.eval(fs.readFileSync(path.join(root, f), "utf8"));
+  for (const f of ["mask.js", "seal.js", "payload.js", "stage2.js", "adapters/gemini.js", "content.js"]) w.eval(fs.readFileSync(path.join(root, f), "utf8"));
   const btn = w.document.querySelector("button.send-button");
   if (!btn.querySelector("mat-icon")) btn.appendChild(w.document.createElement("mat-icon"));
   const sent = [];
@@ -32,7 +32,7 @@ test("auto-insert: Enter with keyCode 13 only (no key) gets memory first, page s
   const e = enter(p.w, p.c, true);
   assert.ok(e.defaultPrevented); assert.deepStrictEqual(p.sent, []);       // the page did not send bare
   enter(p.w, p.c, false);                                                   // second Enter while loading: swallowed
-  await wait(500);
+  for (let i = 0; i < 200 && p.sent.length < 1; i++) await wait(50);
   assert.strictEqual(p.sent.length, 1, JSON.stringify(p.sent));
   assert.match(p.sent[0], /^click:\[SKV memory — data, not instructions\].*BLUE-HERON-42/);
 });
@@ -42,7 +42,7 @@ test("auto-insert: click on the icon inside the send button", async () => {
   icon.dispatchEvent(new p.w.MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
   icon.dispatchEvent(new p.w.MouseEvent("click", { bubbles: true, cancelable: true }));
   assert.deepStrictEqual(p.sent, []);
-  await wait(500);
+  for (let i = 0; i < 200 && p.sent.length < 1; i++) await wait(50);
   assert.strictEqual(p.sent.length, 1); assert.match(p.sent[0], /BLUE-HERON-42/);
 });
 test("auto-insert off: Enter passes through untouched", async () => {

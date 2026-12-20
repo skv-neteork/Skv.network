@@ -8,7 +8,8 @@ import unittest
 from datetime import datetime
 from importlib.machinery import SourceFileLoader
 
-EV = SourceFileLoader("ev_digest", "/root/skv-core/ops/evolver.py").load_module()
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+EV = SourceFileLoader("ev_digest", os.path.join(_ROOT, "ops", "evolver.py")).load_module()
 
 
 def _users_db(path, rows):

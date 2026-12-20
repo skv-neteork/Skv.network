@@ -4,8 +4,9 @@ import os
 import sys
 import unittest
 
-sys.path.insert(0, __import__("os").path.abspath(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "src")))
-sys.path.insert(0, "/root/skv-core/mcp")
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(_ROOT, "src"))
+sys.path.insert(0, os.path.join(_ROOT, "mcp"))
 
 from app.memory_pack888 import (  # noqa: E402
     STEP_ZERO_MAX_JSON,
@@ -108,7 +109,7 @@ class B12OnboardingTests(unittest.TestCase):
         self.assertNotIn("text", later)
 
     def test_mcp_locations_do_not_gzip(self):
-        with open("/root/skv-core/ops/nginx_vhost_skv.network.tmpl", encoding="utf-8") as fh:
+        with open(os.path.join(_ROOT, "ops", "nginx_vhost_skv.network.tmpl"), encoding="utf-8") as fh:
             tmpl = fh.read()
         mcp = tmpl.split("gzip stays on for the API", 1)[0]
         self.assertGreaterEqual(mcp.count("gzip off;"), 2)

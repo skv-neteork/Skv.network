@@ -348,11 +348,14 @@ class WrapperTests(Base):
 class KillSwitchServerTests(unittest.TestCase):
     def test_env_off_means_no_tags_no_gate_no_lines(self):
         import subprocess
-        code = ("import sys,os,json;sys.path.insert(0,'/root/skv-core/mcp');import mcp_skv as M;"
-                "ts=[t for t in M.mcp._tool_manager.list_tools() if t.name in M.VISIBLE];"
-                "print(json.dumps({'cb':M._CB is None,'tags':sum('[C v' in (t.description or '') for t in ts),'n':len(ts),"
-                "'turn_has_hb':'heartbeat' in M.SHORT_DESC['turn'],"
-                "'cube_create':M.mcp._tool_manager.get_tool('cube_create').fn(topic='',essence='',rules='')[:12]}))")
+        mcp_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "mcp"))
+        code = (
+            "import sys,os,json;sys.path.insert(0,%s);import mcp_skv as M;"
+            "ts=[t for t in M.mcp._tool_manager.list_tools() if t.name in M.VISIBLE];"
+            "print(json.dumps({'cb':M._CB is None,'tags':sum('[C v' in (t.description or '') for t in ts),'n':len(ts),"
+            "'turn_has_hb':'heartbeat' in M.SHORT_DESC['turn'],"
+            "'cube_create':M.mcp._tool_manager.get_tool('cube_create').fn(topic='',essence='',rules='')[:12]}))"
+        ) % json.dumps(mcp_dir)
         env = dict(os.environ, SKV_CONST_BIND="0", SKV_API_KEY="x")
         out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
         j = json.loads(out.stdout.strip().splitlines()[-1])

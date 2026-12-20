@@ -221,8 +221,9 @@ class RestGoldenTests(_TurnFixture):
         import app.board as board
         import app.profile as profile
 
-        old = (RT.DB, RT.COMPACT_DB, RT.SEAL_LOG, RT.SEAL_CTR_DB, RT._req, TW.DB, CB.DB,
+        old = (RT.DB, RT.COMPACT_DB, RT.SEAL_LOG, RT.SEAL_CTR_DB, RT._req, RT._seal_key, TW.DB, CB.DB,
                board.relevant, profile.relevant)
+        RT._seal_key = lambda: b"golden-rest-seal-key"
         RT.DB = os.path.join(self.tmp, "rt.db")
         RT.COMPACT_DB = os.path.join(self.tmp, "compact.db")
         RT.SEAL_LOG = os.path.join(self.tmp, "seal.log")
@@ -257,7 +258,7 @@ class RestGoldenTests(_TurnFixture):
             self.assertGreaterEqual(second.get("recap_saved") or 0, 1)
             self.assertTrue(second.get("recap_event_ids"))
         finally:
-            RT.DB, RT.COMPACT_DB, RT.SEAL_LOG, RT.SEAL_CTR_DB, RT._req, TW.DB, CB.DB, board.relevant, profile.relevant = old
+            RT.DB, RT.COMPACT_DB, RT.SEAL_LOG, RT.SEAL_CTR_DB, RT._req, RT._seal_key, TW.DB, CB.DB, board.relevant, profile.relevant = old
 
 
 class McpGoldenTests(_TurnFixture):
@@ -324,8 +325,9 @@ class CoreGoldenTests(_TurnFixture):
         if mcp_root not in sys.path:
             sys.path.insert(0, mcp_root)
         import mcp_skv as M
-        self._old = (M._req, M.COMPACT_DB, M._rate_seal_suffix, M._active_key, M._not_installed_reply)
+        self._old = (M._req, M.COMPACT_DB, M._rate_seal_suffix, M._active_key, M._not_installed_reply, M._seal_key)
         M._req = self.fake_http
+        M._seal_key = lambda: b"golden-core-seal-key"
         M.COMPACT_DB = os.path.join(self.tmp, "mcp_compact.db")
         M._rate_seal_suffix = lambda *a, **k: ""
         M._active_key = lambda: "golden-core"
@@ -336,7 +338,7 @@ class CoreGoldenTests(_TurnFixture):
 
     def _close(self):
         M = self.M
-        M._req, M.COMPACT_DB, M._rate_seal_suffix, M._active_key, M._not_installed_reply = self._old
+        M._req, M.COMPACT_DB, M._rate_seal_suffix, M._active_key, M._not_installed_reply, M._seal_key = self._old
         M._TRACK.pop("golden-core", None)
 
     def test_not_installed_returns_the_gate_string(self):

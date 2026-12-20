@@ -8,7 +8,8 @@ import tempfile
 import time
 import unittest
 
-sys.path.insert(0, __import__("os").path.abspath(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "src")))
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(_ROOT, "src"))
 from app import consult_pool as CP  # noqa: E402
 
 
@@ -82,7 +83,7 @@ class StuckConsultTests(unittest.TestCase):
 
 class SafeRestartScriptTests(unittest.TestCase):
     def test_script_waits_for_consults_and_is_valid_bash(self):
-        p = "/root/skv-core/ops/safe_restart.sh"
+        p = os.path.join(_ROOT, "ops", "safe_restart.sh")
         self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
         with open(p) as fh:
             s = fh.read()
@@ -93,7 +94,7 @@ class SafeRestartScriptTests(unittest.TestCase):
         self.assertIn("while log_busy || jobs_busy || consult_wait", s)
 
     def test_worker_is_tracked_in_inflight(self):
-        with open("/root/skv-core/src/app/consult_pool.py") as fh:
+        with open(os.path.join(_ROOT, "src", "app", "consult_pool.py")) as fh:
             src = fh.read()
         self.assertIn('_inf.track("consult")', src)
 

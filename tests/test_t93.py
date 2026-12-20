@@ -16,7 +16,7 @@ from app import first_connect_harvest as fc
 from app import turn_pack as tp
 from app.memory_pack888 import step_zero_next
 
-_LIVE_CFG = "/root/skv-core/src/app/cube_dedup_config.json"
+_LIVE_CFG = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src", "app", "cube_dedup_config.json"))
 
 
 def _vec(cos):

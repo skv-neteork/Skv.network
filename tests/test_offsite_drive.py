@@ -8,7 +8,7 @@ import unittest
 from datetime import datetime, timedelta
 from importlib.machinery import SourceFileLoader
 
-ROOT = "/root/skv-core"
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPT = os.path.join(ROOT, "ops", "offsite_drive.sh")
 EV = SourceFileLoader("ev_offsite", os.path.join(ROOT, "ops", "evolver.py")).load_module()
 SLOTS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]

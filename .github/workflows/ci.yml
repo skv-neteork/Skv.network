@@ -17,7 +17,8 @@ jobs:
         with:
           python-version: "3.11"
       - name: light runtime pins
-        run: pip install fastapi==0.115.0 pydantic==2.9.0 requests==2.34.2 httpx==0.28.1 cryptography==50.0.2
+        # mcp 1.30 needs pydantic>=2.11. starlette stays on the FastAPI 0.115 range.
+        run: pip install fastapi==0.115.0 pydantic==2.12.5 requests==2.34.2 httpx==0.28.1 cryptography==50.0.2 starlette==0.38.6 mcp==1.30.0 numpy==2.4.6
       - name: public tool list matches mcp_public_tools
         run: python ops/check_mcp_public_sync.py && python -m unittest tests.test_mcp_public_sync
         env:

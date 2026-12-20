@@ -11,11 +11,12 @@
 set -euo pipefail
 umask 077
 
+_OPS="$(cd "$(dirname "$0")" && pwd)"
 LOG="${SKV_OFFSITE_DRIVE_LOG:-/var/log/skv_offsite_drive.log}"
 CONF="${RCLONE_CONFIG:-/root/.config/rclone/rclone.conf}"
 SRC="${SKV_OFFSITE_DIR:-/root/skv_offsite}"
 REMOTE="${SKV_DRIVE_REMOTE:-gdrive:SKV backups}"
-DEADMAN="${SKV_DEADMAN:-/root/skv-core/ops/deadman.py}"
+DEADMAN="${SKV_DEADMAN:-$_OPS/deadman.py}"
 DATE="${SKV_OFFSITE_DATE:-$(date +%Y-%m-%d)}"
 
 if [ -n "${RCLONE_BIN:-}" ]; then

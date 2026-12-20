@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-ROOT = os.environ.get("SKV_CORE", "/root/skv-core")
+ROOT = os.environ.get("SKV_CORE") or os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, os.path.join(ROOT, "mcp"))
 

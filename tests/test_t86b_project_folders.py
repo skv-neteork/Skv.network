@@ -223,9 +223,9 @@ class TestT86B(unittest.TestCase):
     def test_done_cancel_pin_and_unknown(self):
         uid = "t86bclose"
         self.turn(uid, "edit /root/skv-core close", note="-", session="c", msg_ref="boot")
-        board.act(uid, "T86", "add", "ship the folder slice", "task", "Ship folders", project="skv", actor_id="owner")
+        board.act(uid, "T86", "add", "ship the folder slice", "task", "Ship folders", project="skv", actor_id="owner", chain_id="chain-1")
         board.act(uid, "T87", "add", "second card", "task", "Second", project="skv", actor_id="owner")
-        board.act(uid, "T89", "add", "third card", "task", "Third", project="skv", actor_id="owner")
+        board.act(uid, "T89", "add", "third card", "task", "Third", project="skv", actor_id="owner", chain_id="chain-1")
         c = board._conn(uid)
         try:
             c.execute(

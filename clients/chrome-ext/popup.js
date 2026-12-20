@@ -75,8 +75,9 @@
     const r = await ask({ type: "board_list" }), box = $("boardList");
     if (r.error) { box.textContent = err(r); return; }
     box.textContent = "";
-    if (!r.items.length) { box.textContent = "No open tasks."; return; }
-    r.items.forEach((it) => {
+    const open = S2().openItems ? S2().openItems(r.items, 30) : (Array.isArray(r.items) ? r.items.filter((i) => i && String(i.kind || "").toLowerCase() === "task" && ["todo", "doing", "blocked"].includes(String(i.status || "").toLowerCase())) : []);
+    if (!open.length) { box.textContent = "No open tasks."; return; }
+    open.forEach((it) => {
       const row = el("div", "", "it"), lab = el("span", "[" + it.status + "] " + it.title); lab.title = it.id;
       const mk = (txt, fn) => { const b = el("button", txt); b.onclick = fn; return b; };
       const act = (a, extra, onOk) => async () => {

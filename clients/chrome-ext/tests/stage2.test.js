@@ -4,9 +4,9 @@ const S = require("../stage2.js");
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const waitFor = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await wait(30); } return !!fn(); };
 
-test("manifest 0.2.0 and package.json agree; stage2.js is loaded before content.js", () => {
+test("manifest 0.2.1 and package.json agree; stage2.js is loaded before content.js", () => {
   const m = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")), p = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-  assert.equal(m.version, "0.2.0"); assert.equal(p.version, "0.2.0");
+  assert.equal(m.version, "0.2.1"); assert.equal(p.version, "0.2.1");
   for (const cs of m.content_scripts) assert.ok(cs.js.indexOf("stage2.js") > -1 && cs.js.indexOf("stage2.js") < cs.js.indexOf("content.js"));
   assert.deepEqual(m.permissions, ["storage"]);
 });
@@ -26,19 +26,37 @@ test("short follow-up gets the previous user message as search context", () => {
 
 test("starter pack: profile + open board + facts in one block with no blank line inside", () => {
   const s = S.buildStarter("Rule: answer in English\nRule: no secrets in chat\n", [
-    { id: "t1", title: "Ship 0.2.0", status: "doing" }, { id: "t2", title: "Old", status: "done" }, { id: "t3", title: "Write docs", status: "todo" }
+    { id: "t1", kind: "task", title: "Ship 0.2.1", status: "doing" },
+    { id: "t2", kind: "task", title: "Old", status: "done" },
+    { id: "t3", kind: "task", title: "Write docs", status: "todo" },
+    { id: "P_SKV", kind: "folder", title: "SKV Network", status: "" },
+    { id: "R_backup", kind: "resource", title: "Offsite backup GPG", status: "" },
+    { id: "MAP_SKV_CODE", kind: "map", title: "SKV code map", status: "" },
+    { id: "CONN_SKV", kind: "note", title: "подключения", status: "" },
   ], [{ fact: "oat milk", ev: "e1" }]);
   assert.ok(s.startsWith(S.STARTER_TAG));
-  assert.match(s, /Rule: answer in English/); assert.match(s, /\[doing\] Ship 0\.2\.0 \(t1\)/); assert.match(s, /\[todo\] Write docs/);
-  assert.ok(!s.includes("Old")); assert.match(s, /oat milk \[ev:e1\]/);
+  assert.match(s, /Rule: answer in English/); assert.match(s, /\[doing\] Ship 0\.2\.1 \(t1\)/); assert.match(s, /\[todo\] Write docs/);
+  assert.ok(!s.includes("Old")); assert.ok(!s.includes("SKV Network")); assert.ok(!s.includes("Offsite backup")); assert.ok(!s.includes("SKV code map")); assert.ok(!s.includes("подключения"));
+  assert.match(s, /oat milk \[ev:e1\]/);
   assert.ok(s.endsWith("\n\n")); assert.ok(!s.slice(0, -2).includes("\n\n"));
   const P = require("../payload.js");
   assert.equal(P.stripSkvMemory(s + "my question"), "my question");
   assert.equal(S.buildStarter("", [], []), "");
 });
 
-test("board: open items only, requests validated", () => {
-  const o = S.openItems([{ id: "a", title: "A", status: "todo" }, { id: "b", title: "B", status: "done" }, { id: "c", text: "C", status: "blocked" }]);
+test("board: open task items only (never folders/resources/maps/notes/connections), requests validated", () => {
+  const o = S.openItems([
+    { id: "a", kind: "task", title: "A", status: "todo" },
+    { id: "b", kind: "task", title: "B", status: "done" },
+    { id: "c", kind: "task", text: "C", status: "blocked" },
+    { id: "d", kind: "task", title: "D", status: "" },
+    { id: "P_SKV", kind: "folder", title: "SKV Network", status: "" },
+    { id: "R_backup", kind: "resource", title: "Offsite backup GPG", status: "" },
+    { id: "MAP_SKV_CODE", kind: "map", title: "Code map", status: "" },
+    { id: "CONN_SKV", kind: "note", title: "подключения", status: "" },
+    { id: "n1", kind: "note", title: "Regular note", status: "todo" },
+    { id: "x", title: "Missing kind", status: "todo" },
+  ]);
   assert.deepEqual(o.map((i) => i.id), ["a", "c"]);
   assert.deepEqual(S.boardRequest({ action: "add", title: "New" }), { ok: true, body: { action: "add", title: "New", text: "" } });
   assert.equal(S.boardRequest({ action: "add" }).error, "title_required");
@@ -84,7 +102,13 @@ function worker(store) {
     fetch: async (url, o) => {
       calls.push({ url, method: o.method, auth: o.headers.Authorization, body: o.body ? JSON.parse(o.body) : null });
       const u = String(url), json = (d, ok = true) => ({ ok, status: ok ? 200 : 500, json: async () => d });
-      if (u.endsWith("/api/v7/board") && o.method === "GET") return json({ items: [{ id: "t1", title: "Task", status: "todo" }, { id: "t2", title: "Done", status: "done" }] });
+      if (u.endsWith("/api/v7/board") && o.method === "GET") return json({ items: [
+        { id: "t1", kind: "task", title: "Task", status: "todo" },
+        { id: "t2", kind: "task", title: "Done", status: "done" },
+        { id: "P_SKV", kind: "folder", title: "SKV Network", status: "" },
+        { id: "R_backup", kind: "resource", title: "Offsite backup GPG", status: "" },
+        { id: "CONN_SKV", kind: "note", title: "подключения", status: "" },
+      ] });
       if (u.endsWith("/api/v7/board")) return json({ status: "ok" });
       if (u.endsWith("/api/v7/import/text")) return json({ status: "ok", imported: 1 });
       if (u.endsWith("/api/v7/vault") && o.method === "GET") return json({ secrets: [{ name: "K1", kind: "secret", note: "", value: "LEAK" }] });
@@ -204,7 +228,13 @@ test("popup: board lists open tasks and supports add, update, and done", async (
   w.chrome = {
     runtime: { lastError: null, openOptionsPage() {}, sendMessage: (m, cb) => {
       if (m.type === "board_act") acts.push(m.act);
-      const res = m.type === "board_list" ? { items: [{ id: "t1", title: "Ship 0.2.0", status: "todo" }] }
+      const res = m.type === "board_list" ? { items: [
+        { id: "t1", kind: "task", title: "Ship 0.2.1", status: "todo" },
+        { id: "P_SKV", kind: "folder", title: "SKV Network", status: "" },
+        { id: "R_backup", kind: "resource", title: "Offsite backup GPG", status: "" },
+        { id: "MAP_SKV_CODE", kind: "map", title: "SKV code map", status: "" },
+        { id: "CONN_SKV", kind: "note", title: "подключения", status: "" },
+      ] }
         : m.type === "board_act" ? { error: null, status: "ok" } : { enabled: true, hasKey: true };
       setTimeout(() => cb(res), 1);
     } },
@@ -212,16 +242,18 @@ test("popup: board lists open tasks and supports add, update, and done", async (
   };
   w.eval(fs.readFileSync(path.join(root, "stage2.js"), "utf8")); w.eval(fs.readFileSync(path.join(root, "popup.js"), "utf8"));
   w.document.getElementById("bRefresh").click();
-  await waitFor(() => w.document.getElementById("boardList").textContent.includes("Ship 0.2.0"), 15000);
+  await waitFor(() => w.document.getElementById("boardList").textContent.includes("Ship 0.2.1"), 15000);
+  const btxt = w.document.getElementById("boardList").textContent;
+  assert.ok(!btxt.includes("SKV Network") && !btxt.includes("Offsite backup") && !btxt.includes("SKV code map") && !btxt.includes("подключения"));
   const btns = [...w.document.querySelectorAll("#boardList button")];
   const upd = btns.find((b) => b.textContent === "Update"), done = btns.find((b) => b.textContent === "Done");
   assert.ok(upd && done);
   upd.click();
-  assert.equal(w.document.getElementById("bTitle").value, "Ship 0.2.0");
-  w.document.getElementById("bTitle").value = "Ship 0.2.0 now";
+  assert.equal(w.document.getElementById("bTitle").value, "Ship 0.2.1");
+  w.document.getElementById("bTitle").value = "Ship 0.2.1 now";
   upd.click();
   await waitFor(() => acts.some((a) => a.action === "update"), 15000);
-  assert.deepEqual(acts.find((a) => a.action === "update"), { action: "update", id: "t1", title: "Ship 0.2.0 now" });
+  assert.deepEqual(acts.find((a) => a.action === "update"), { action: "update", id: "t1", title: "Ship 0.2.1 now" });
   w.document.getElementById("bResult").value = "done and verified";
   done.click();
   await waitFor(() => acts.some((a) => a.action === "done"), 15000);

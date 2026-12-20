@@ -184,7 +184,7 @@ class BoardSurvivalTests(unittest.TestCase):
 
     def test_render_keeps_access_after_task_clip(self):
         row = self._seed()
-        board.act(self.uid, "", "add", "word " * 400, "task", "long task")
+        board.act(self.uid, "", "add", "word " * 400, "task", "long task", chain_id="line-1")
         text = board.render(self.uid, tokens=10, chain_id="line-1")
         self.assertIn("(clipped", text)
         self.assertIn(row["access_id"], text)

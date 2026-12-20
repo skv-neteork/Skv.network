@@ -180,7 +180,7 @@ def _board(uid: str, budget: int, chain_id: Optional[str] = None) -> Dict[str, A
     try:
         from app import board as _board
         text = _board.render(uid, max(100, int(budget)), chain_id)
-        items = _board.items(uid, include_closed=False)
+        items = _board.items(uid, include_closed=False, chain_id=chain_id)
         return {"text": text, "open_count": len(items), "items": items[:40]}
     except Exception as e:
         return {"text": "", "error": type(e).__name__}
@@ -511,10 +511,10 @@ def _raw_text(uid: str, per_turn: int = 700) -> str:
     return "\n---\n".join(parts)
 
 
-def _board_compact(uid: str) -> Dict[str, Any]:
+def _board_compact(uid: str, chain_id: Optional[str] = None) -> Dict[str, Any]:
     try:
         from app import board as _bd
-        items = _bd.items(uid, include_closed=False)
+        items = _bd.items(uid, include_closed=False, chain_id=chain_id)
     except Exception as e:
         return {"text": "", "error": str(e)}
     rank = {"doing": 0, "blocked": 1, "todo": 2}
@@ -543,7 +543,7 @@ def _layer_full(uid: str, part: str, chain_id: Optional[str]) -> str:
     if part == "critical":
         return _layer_critical(uid, 100000)
     if part == "board":
-        return _board_compact(uid).get("text") or ""
+        return _board_compact(uid, chain_id).get("text") or ""
     if part == "accesses":
         return _accesses(uid, chain_id).get("text") or ""
     if part == "constitution":
@@ -655,10 +655,10 @@ def _page_whole_lines(text: str, size: int) -> List[str]:
     return pages or [""]
 
 
-def _board_count(uid: str) -> int:
+def _board_count(uid: str, chain_id: Optional[str] = None) -> int:
     try:
         from app import board as _bd
-        return len(_bd.items(uid, include_closed=False))
+        return len(_bd.items(uid, include_closed=False, chain_id=chain_id))
     except Exception:
         return -1
 
@@ -693,7 +693,7 @@ def build_part(uid: str, part: str, page: int = 1, chain_id: Optional[str] = Non
            "next": (f"POST /api/v7/session/bootstrap {{\"part\":\"{part}\",\"page\":{page + 1}}}" if page < len(pages) else None),
            "text": pages[page - 1]}
     if part == "board":
-        b = _board_compact(uid)
+        b = _board_compact(uid, chain_id)
         out["open_count"] = b.get("open_count")
         out["actions"] = b.get("actions")
         out["accesses"] = _access_payload(acc or {}, PART_PAGE_CHARS)
@@ -759,7 +759,7 @@ def build_compact(
                       "next_call": BOARD_CALL, "then": "answer the user, save with turn"},
         # call 1 of 2 keeps the board for call 2. The access registry is in this response.
         # fit() may omit whole access rows and then names their ids.
-        "board": {"pending": True, "open_count": _board_count(uid), "get": BOARD_CALL},
+        "board": {"pending": True, "open_count": _board_count(uid, chain_id), "get": BOARD_CALL},
         "accesses": _accesses(uid, chain_id),
         "continuity": {
             "l2": _l2_text(uid),

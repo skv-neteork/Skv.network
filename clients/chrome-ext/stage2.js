@@ -44,9 +44,14 @@
   // ---- board ----
   const OPEN = new Set(["todo", "doing", "blocked"]);
   const ACTIONS = ["add", "update", "start", "block", "done", "reopen", "park"];
+  function isOpenTask(i) {
+    if (!i || typeof i !== "object") return false;
+    if (String(i.kind || "").toLowerCase() !== "task") return false;
+    return OPEN.has(String(i.status || "").toLowerCase());
+  }
   function openItems(items, limit) {
-    return (Array.isArray(items) ? items : []).filter((i) => i && OPEN.has(String(i.status || "todo"))).slice(0, limit || 30)
-      .map((i) => ({ id: String(i.id || i.item_id || ""), title: String(i.title || i.text || "").slice(0, 160), text: String(i.text || "").slice(0, 300), status: String(i.status || "todo"), priority: i.priority == null ? null : Number(i.priority) }));
+    return (Array.isArray(items) ? items : []).filter(isOpenTask).slice(0, limit || 30)
+      .map((i) => ({ id: String(i.id || i.item_id || ""), kind: "task", title: String(i.title || i.text || "").slice(0, 160), text: String(i.text || i.body || "").slice(0, 300), status: String(i.status || "").toLowerCase(), priority: i.priority == null ? null : Number(i.priority) }));
   }
   // Returns {ok, body} or {ok:false, error}. The server stays the authority; this only blocks obviously bad calls.
   function boardRequest(act) {

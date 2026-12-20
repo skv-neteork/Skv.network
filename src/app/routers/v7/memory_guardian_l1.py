@@ -724,7 +724,17 @@ async def _guardian_l1_memory_impl(req: MemoryRequest, buffer: ChronoBufferV77Ul
     try:   # pinned per-account board: first recall of a session, every board_every recalls, or when it changed
         from app import board as _board
         _ses = (_res.get("session") or {}) if isinstance(_res, dict) else {}
-        _bt = _board.for_recall(req.user_id, str(_ses.get("id", "default")), _mv2.config(), force=bool(_ses.get("first")))
+        _bchain = None
+        if authorization:
+            try:
+                from app import api_keys as _ak
+                _tok = authorization[7:].strip() if str(authorization).lower().startswith("bearer ") else str(authorization).strip()
+                _ki = _ak.chain_for_token(_tok) if _tok else None
+                if _ki and _ki[1]:
+                    _bchain = _ki[1]
+            except Exception:
+                pass
+        _bt = _board.for_recall(req.user_id, str(_ses.get("id", "default")), _mv2.config(), force=bool(_ses.get("first")), chain_id=_bchain)
         if _bt and isinstance(_res, dict):
             _res["board"] = _bt
     except Exception as _e:

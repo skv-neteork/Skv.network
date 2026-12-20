@@ -592,11 +592,14 @@ def board_edit(req: BoardRequest, request: Request):
     from app.room.claims import ClaimConflict
     if not req.user_id:
         raise HTTPException(401, "API key required")
-    actor_id, author_kind, chain_id, key_id = _room_actor(request, req.user_id, req.agent_token, req.session_id)
+    key_uid, key_chain = _key_line(request, req.user_id)
+    uid = key_uid or req.user_id
+    actor_id, author_kind, chain_id, key_id = _room_actor(request, uid, req.agent_token, req.session_id)
+    chain_id = chain_id or key_chain
     if req.author_kind == "human":
         author_kind = "human"
     try:
-        return {"status": "ok", **_board.act(req.user_id, req.id or req.item_id, req.action, req.text, req.kind, req.title,
+        return {"status": "ok", **_board.act(uid, req.id or req.item_id, req.action, req.text, req.kind, req.title,
                                               req.priority, req.parent_id, req.waiting_for, req.result, req.event_id, req.status, req.key,
                                               actor_id, None if req.expected_rev is None else req.expected_rev, author_kind, chain_id, key_id, project=req.project,
                                               session_id=req.session_id or "", override=bool(req.override), pin=req.pin)}
@@ -694,23 +697,24 @@ def board_get(request: Request, user_id: str = "", history: int = 0, status: str
     uid, chain = _key_line(request, user_id)
     if not uid:
         raise HTTPException(401, "API key required")
-    its = _board.for_line(_board.items(uid, include_closed=True), chain)
+    its = _board.for_line(_board.items(uid, include_closed=True), chain, uid=uid)
     if status:
         its = [i for i in its if i.get("status") in status.split(",")]
     out = {"items": its, "text": _board.render(uid, 2000, chain), "statuses": list(_board.STATUSES),
            "actions": list(_board.ACTIONS), "accesses": _access_view(uid, chain)}
     if history:
-        out["history"] = _board.history(uid, min(history, 200))
+        out["history"] = _board.history(uid, min(history, 200), chain_id=chain or None)
     return out
 
 
 @router.get("/board/relevant")
-def board_relevant(user_id: str = "", q: str = "", answer: str = "", n: int = 3):
+def board_relevant(request: Request, user_id: str = "", q: str = "", answer: str = "", n: int = 3):
     """Up to n open tasks relevant to q (+answer) and a close hint when answer reads like completion."""
     from app import board as _board
-    if not user_id:
+    uid, chain = _key_line(request, user_id)
+    if not uid:
         raise HTTPException(401, "API key required")
-    return _board.relevant(user_id, q[:2000], answer[:4000], max(1, min(n, 5)))
+    return _board.relevant(uid, q[:2000], answer[:4000], max(1, min(n, 5)), chain_id=chain or None)
 
 
 @router.get("/cube_harvest/due")

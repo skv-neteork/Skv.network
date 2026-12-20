@@ -202,8 +202,8 @@ class DriveTests(unittest.TestCase):
             {"item_id": "drv_abc", "body": "chain:ch_line_a\nfile"},
             {"item_id": "T50", "title": "task", "body": "work"},
         ]
-        self.assertEqual([item["item_id"] for item in board.for_line(rows, "ch_line_a")], ["drv_abc", "T50"])
-        self.assertEqual([item["item_id"] for item in board.for_line(rows, "ch_line_b")], ["T50"])
+        self.assertEqual([item["item_id"] for item in board.for_line(rows, "ch_line_a", primary_chain="ch_line_a")], ["drv_abc", "T50"])
+        self.assertEqual([item["item_id"] for item in board.for_line(rows, "ch_line_b", primary_chain="ch_line_a")], [])
         self.assertEqual([item["item_id"] for item in board.for_line(rows, "")], ["T50"])
 
 

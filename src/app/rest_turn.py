@@ -356,11 +356,11 @@ def _note_board_task(user, eid, query, answer, duty, task_done):
         return
 
 
-def _board_rel(user, msg, answer=""):
+def _board_rel(user, msg, answer="", chain_id=None):
     """Direct call (same process, no HTTP self-call): up to 3 relevant open board tasks + close hint."""
     try:
         from app import board as _b
-        d = _b.relevant(user, (msg or "")[:1500], (answer or "")[:3000], 3)
+        d = _b.relevant(user, (msg or "")[:1500], (answer or "")[:3000], 3, chain_id=chain_id)
         return {k: v for k, v in (("board", d.get("board")), ("board_hint", d.get("board_hint"))) if v}
     except Exception as e:
         print(f"[rest_turn] board skipped: {e}", flush=True)
@@ -767,6 +767,7 @@ def _board_gate(key, user, note, saving, source, agent_token, session_id, user_m
         return _bd.gate_note(
             uid, note, saving=saving, source=source, implicit=who["implicit"], has_agents=who["has_agents"],
             actor_id=who["actor"], user_message=user_message, search_as=search_as, session_id=session_id or "rest",
+            chain_id=who.get("chain") or "",
         )
     except Exception as exc:
         print("[board] gate skipped: %s" % type(exc).__name__, flush=True)
@@ -1177,9 +1178,10 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         if str(context_state or "").strip().lower() in ("compacted", "reset")
         else ""
     )
+    _bchain = (_lookup_ro(key) or {}).get("chain_id") or None
     if not draft:
         c.close()
-        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, False),
+        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False),
                 "next": _light_ctx_prefix + "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}
         body = _fold_context_profile(body, user, profile, profile_review)
         return _with_ctx(_stamp_user(_decorate(body, user, user_message, facts, launch_ok=False), user))
@@ -1369,7 +1371,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             if isinstance(saved, dict) and saved.get(k)}
     prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False).items() if k not in prof})
     r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved with [VERIFY ?]"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "seal": seal if ok else None,
-        "cited_ok": cited, "facts": facts, "cubes": cubes, "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean), **prof,
+        "cited_ok": cited, "facts": facts, "cubes": cubes, "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean, chain_id=_bchain), **prof,
         "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else
                         (("SKV memory was not given to the model before this answer (%d matching facts exist): [READ ?]. Use Insert SKV memory before sending." % len(facts)) if no_read else None),
         "summary_due": saved.get("summary_due") if isinstance(saved, dict) else None, "saved_parts": saved.get("saved") if isinstance(saved, dict) else None,

@@ -42,12 +42,13 @@ _COLS = {"priority": "INTEGER DEFAULT 2", "parent_id": "TEXT DEFAULT ''", "waiti
          "result": "TEXT DEFAULT ''", "result_event": "TEXT DEFAULT ''", "created_at": "TEXT DEFAULT ''",
          "created_by": "TEXT DEFAULT ''", "claimed_by": "TEXT DEFAULT ''", "lease_until": "TEXT DEFAULT ''",
          "rev": "INTEGER DEFAULT 0", "project": "TEXT DEFAULT 'inbox'", "pinned": "INTEGER DEFAULT 0",
-         "closed_by": "TEXT DEFAULT ''", "closed_at": "TEXT DEFAULT ''"}
+         "closed_by": "TEXT DEFAULT ''", "closed_at": "TEXT DEFAULT ''",
+         "chain_id": "TEXT NOT NULL DEFAULT ''"}
 FIELDS = ("item_id", "kind", "title", "body", "status", "updated_at", "important", "priority", "parent_id",
           "waiting_for", "result", "result_event", "created_by", "claimed_by", "lease_until", "rev", "created_at",
-          "project", "pinned", "closed_by", "closed_at")
+          "project", "pinned", "closed_by", "closed_at", "chain_id")
 _HASH_FIELDS = ("item_id", "kind", "project", "status", "priority", "pinned", "title", "body", "waiting_for",
-                "created_by", "created_at", "closed_by", "closed_at", "result")
+                "created_by", "created_at", "closed_by", "closed_at", "result", "chain_id")
 
 
 def _conn(uid):
@@ -85,20 +86,86 @@ def _status(s):
     return _OLD_STATUS.get(s, s) if s in _OLD_STATUS else (s or "")
 
 
-def for_line(rows, chain_id):
-    """Drive folder cards are per memory line. A missing chain sees none of them."""
-    out = []
-    mark = "chain:" + (chain_id or "") + "\n"
-    for item in rows or []:
-        if str(item.get("item_id") or "").startswith("drv_"):
-            if chain_id and (item.get("body") or "").startswith(mark):
-                out.append(item)
-            continue
-        out.append(item)
-    return out
+def _norm_chain(chain_id):
+    return (chain_id or "").strip()
 
 
-def items(uid, include_closed=False):
+def primary_chain_id(uid):
+    """Return the active primary ('main') agent chain_id for uid, or '' if unknown."""
+    if not uid:
+        return ""
+    try:
+        from app import memory_lines as _ml
+        ch = _ml.main_chain(uid)
+        if ch:
+            return str(ch).strip()
+    except Exception:
+        pass
+    try:
+        import sqlite3
+        from app import api_keys as _ak
+        if _ak.MASTER_DB and os.path.isfile(_ak.MASTER_DB):
+            c = sqlite3.connect("file:" + _ak.MASTER_DB + "?mode=ro", uri=True, timeout=5)
+            try:
+                r = c.execute(
+                    "SELECT chain_id FROM user_api_keys "
+                    "WHERE LOWER(user_id)=LOWER(?) AND kind='agent' AND name IN (?, 'основная') AND is_active=1 LIMIT 1",
+                    (uid, _ak.PRIMARY_NAME),
+                ).fetchone()
+                if r and r[0]:
+                    return str(r[0]).strip()
+            finally:
+                c.close()
+    except Exception:
+        pass
+    return ""
+
+
+def is_primary_chain(uid, chain_id, primary_chain=None):
+    ch = _norm_chain(chain_id)
+    if not ch or ch == "session":
+        return False
+    prim = _norm_chain(primary_chain) if primary_chain is not None else primary_chain_id(uid)
+    return bool(prim and ch == prim)
+
+
+def _item_visible(item, chain_id, is_primary=False):
+    """True when board item is visible on chain_id."""
+    iid = str(item.get("item_id") or "")
+    item_ch = _norm_chain(item.get("chain_id"))
+    if chain_id is None:
+        return not iid.startswith("drv_")
+    ch = _norm_chain(chain_id)
+    if not ch:
+        if iid.startswith("drv_"):
+            return False
+        return item_ch == ""
+    if ch == "session":
+        return not iid.startswith("drv_")
+    if iid.startswith("drv_"):
+        if item_ch:
+            return item_ch == ch
+        return (item.get("body") or "").startswith("chain:" + ch + "\n")
+    if item_ch:
+        return item_ch == ch
+    return bool(is_primary)
+
+
+def for_line(rows, chain_id, uid="", primary_chain=None):
+    """Filter board items to the caller's memory line (chain_id).
+
+    - Items with non-empty chain_id are visible ONLY on that exact chain_id.
+    - Legacy items with empty chain_id ('') are visible ONLY on the user's primary ('main') line
+      (or when chain_id is None / '' / 'session').
+    - Drive folder cards (drv_*) are per memory line.
+    """
+    is_prim = False
+    if chain_id not in (None, "", "session"):
+        is_prim = is_primary_chain(uid, chain_id, primary_chain=primary_chain)
+    return [item for item in (rows or []) if _item_visible(item, chain_id, is_primary=is_prim)]
+
+
+def items(uid, include_closed=False, chain_id=None):
     c = _conn(uid)
     try:
         rows = c.execute("SELECT " + ", ".join(FIELDS) + " FROM board_items WHERE removed=0 ORDER BY coalesce(priority,2), important DESC, item_id").fetchall()
@@ -108,12 +175,25 @@ def items(uid, include_closed=False):
     for i in out:
         if i["kind"] == "task":
             i["status"] = _status(i["status"])
+    if chain_id is not None:
+        out = for_line(out, chain_id, uid=uid)
     return out if include_closed else [i for i in out if i["status"] not in _CLOSED]
 
 
-def history(uid, limit=30):
+def history(uid, limit=30, chain_id=None):
     c = _conn(uid)
     try:
+        if chain_id not in (None, "", "session"):
+            is_prim = is_primary_chain(uid, chain_id)
+            vis_rows = c.execute("SELECT item_id, body, coalesce(chain_id, '') FROM board_items").fetchall()
+            allowed = {
+                r[0] for r in vis_rows
+                if _item_visible({"item_id": r[0], "body": r[1], "chain_id": r[2]}, chain_id, is_primary=is_prim)
+            }
+            if is_prim:
+                allowed.add("*")
+            rows = c.execute("SELECT item_id, action, text, ts FROM board_history ORDER BY id DESC LIMIT ?", (max(limit * 4, 200),)).fetchall()
+            return [dict(zip(("item_id", "action", "text", "ts"), r)) for r in rows if r[0] in allowed][:limit]
         return [dict(zip(("item_id", "action", "text", "ts"), r)) for r in
                 c.execute("SELECT item_id, action, text, ts FROM board_history ORDER BY id DESC LIMIT ?", (limit,))]
     finally:
@@ -153,6 +233,10 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
     author_kind = "human" if (author_kind or "") == "human" else "agent"
     if expected_rev in (None, "", -1):
         expected_rev = None
+    eff_chain = _norm_chain(chain_id)
+    if eff_chain == "session":
+        eff_chain = ""
+    is_prim = is_primary_chain(uid, eff_chain) if eff_chain else False
     c = _conn(uid)
     out = {}
     try:
@@ -161,20 +245,24 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
             expire_tasks(c)
         except Exception as _lex:
             print(f"[room] lease expire skipped: {type(_lex).__name__}", flush=True)
-        row = c.execute("SELECT kind, title, body, status FROM board_items WHERE item_id=? AND removed=0", (item_id,)).fetchone() if item_id else None
+        row = c.execute("SELECT kind, title, body, status, coalesce(chain_id, '') FROM board_items WHERE item_id=? AND removed=0", (item_id,)).fetchone() if item_id else None
+        if row and eff_chain and not _item_visible({"item_id": item_id, "body": row[2], "chain_id": row[4]}, eff_chain, is_primary=is_prim):
+            raise KeyError(item_id)
         if action == "update" and not row:
             action = "add"
         if row and action in ("done", "park", "remove", "cancel") and _row_pinned(c, item_id):
             raise ValueError("pinned SKV rule (constitution): this item is never closed, parked or removed")
         if action == "add_subtask":
-            if not parent_id or not c.execute("SELECT 1 FROM board_items WHERE item_id=? AND removed=0", (parent_id,)).fetchone():
+            prow = c.execute("SELECT body, coalesce(chain_id, '') FROM board_items WHERE item_id=? AND removed=0", (parent_id,)).fetchone() if parent_id else None
+            if not prow or (eff_chain and not _item_visible({"item_id": parent_id, "body": prow[0], "chain_id": prow[1]}, eff_chain, is_primary=is_prim)):
                 raise ValueError("add_subtask needs parent_id of an existing item")
         if parent_id and parent_id == item_id:
             raise ValueError("parent_id cannot be the item itself")
         if action in ("add", "add_subtask") and key:
             try: c.execute("ALTER TABLE board_items ADD COLUMN idem_key TEXT")
             except Exception: pass
-            _k = c.execute("SELECT item_id FROM board_items WHERE idem_key=? AND removed=0", (key,)).fetchone()
+            _krows = c.execute("SELECT item_id, body, coalesce(chain_id, '') FROM board_items WHERE idem_key=? AND removed=0", (key,)).fetchall()
+            _k = next((r for r in _krows if not eff_chain or _item_visible({"item_id": r[0], "body": r[1], "chain_id": r[2]}, eff_chain, is_primary=is_prim)), None)
             if _k:
                 return {"id": _k[0], "action": action, "idempotent": True, "note": "an item with this key already exists; nothing added"}
         if action in ("pin", "unpin"):
@@ -184,11 +272,11 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 want = False
             elif pin is True:
                 want = True
-            return pin_project(uid, session_id or "s", slug, pin=want)
+            return pin_project(uid, session_id or "s", slug, pin=want, chain_id=eff_chain or None)
         if action == "merge":
             if not item_id:
                 raise ValueError("merge needs item_id of an existing note")
-            return merge_note(uid, item_id, text or result, actor_id=actor_id)
+            return merge_note(uid, item_id, text or result, actor_id=actor_id, chain_id=eff_chain)
         if action in ("add", "add_subtask"):
             if not (title or text) and kind != "folder":
                 raise ValueError("add needs title or text")
@@ -199,26 +287,28 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 if not _SLUG_RE.match(proj):
                     raise ValueError("folder needs project slug ^[a-z0-9_-]{1,24}$")
                 item_id = _folder_id(proj)
-                got = c.execute("SELECT item_id FROM board_items WHERE item_id=? AND removed=0", (item_id,)).fetchone()
+                got = c.execute("SELECT item_id, body, coalesce(chain_id, '') FROM board_items WHERE item_id=? AND removed=0", (item_id,)).fetchone()
                 if got:
+                    if eff_chain and not _item_visible({"item_id": got[0], "body": got[1], "chain_id": got[2]}, eff_chain, is_primary=is_prim):
+                        raise ValueError("folder %s belongs to another memory line" % proj)
                     return {"id": got[0], "action": action, "idempotent": True, "note": "folder already exists"}
                 title = title or proj
                 text = text or title
             title, text = _strip_by(title), _strip_by(text)
             if kind == "task" and not override:
-                n_open = _count_open_tasks(c, proj)
+                n_open = _count_open_tasks(c, proj, eff_chain, is_prim)
                 if n_open >= BOARD_OPEN_TASK_CAP:
-                    oldest = _oldest_open_task_ids(c, proj, 5)
+                    oldest = _oldest_open_task_ids(c, proj, 5, eff_chain, is_prim)
                     raise ValueError(
                         "one in, one out: folder %s already has %d open tasks (cap %d); close or archive one first. oldest: %s"
                         % (proj, n_open, BOARD_OPEN_TASK_CAP, ", ".join(oldest))
                     )
             if kind == "note" and not pin:
-                dup = _dup_note(c, proj, (title or "") + " " + (text or ""))
+                dup = _dup_note(c, proj, (title or "") + " " + (text or ""), eff_chain, is_prim)
                 if dup:
                     return {"id": dup, "action": action, "idempotent": True, "existing_id": dup, "note": "open note in this folder already says this"}
-                if _count_open_notes(c, proj) >= MAX_OPEN_NOTES_PER_FOLDER:
-                    raise ValueError(_note_cap_hint(c, proj, (title or "") + " " + (text or "")))
+                if _count_open_notes(c, proj, eff_chain, is_prim) >= MAX_OPEN_NOTES_PER_FOLDER:
+                    raise ValueError(_note_cap_hint(c, proj, (title or "") + " " + (text or ""), eff_chain, is_prim))
             if not item_id:
                 n = c.execute("SELECT count(*) FROM board_items").fetchone()[0] + 1
                 item_id = ("T%02d" % n) if kind == "task" else (kind[0] + "_" + uuid.uuid4().hex[:6])
@@ -228,17 +318,17 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
             if waiting_for and kind == "task" and not status:
                 st = "blocked"
             stamp = _stamp_now()
-            c.execute("INSERT OR REPLACE INTO board_items (item_id, kind, title, body, status, updated_at, removed, important, priority, parent_id, waiting_for, result, result_event, created_at, project, pinned, created_by) "
-                      "VALUES (?,?,?,?,?,datetime('now'),0,?,?,?,?,'','',?,?,?,?)",
-                      (item_id, kind, title or text[:80], text if title else "", st, 1 if priority == 1 else 0, priority or 2, parent_id, waiting_for, stamp, proj, pin, actor_id or ""))
+            c.execute("INSERT OR REPLACE INTO board_items (item_id, kind, title, body, status, updated_at, removed, important, priority, parent_id, waiting_for, result, result_event, created_at, project, pinned, created_by, chain_id) "
+                      "VALUES (?,?,?,?,?,datetime('now'),0,?,?,?,?,'','',?,?,?,?,?)",
+                      (item_id, kind, title or text[:80], text if title else "", st, 1 if priority == 1 else 0, priority or 2, parent_id, waiting_for, stamp, proj, pin, actor_id or "", eff_chain))
             if key:
                 c.execute("UPDATE board_items SET idem_key=? WHERE item_id=?", (key, item_id))
             if actor_id:
                 c.execute("UPDATE board_items SET created_by=? WHERE item_id=?", (actor_id, item_id))
             if kind == "folder":
-                _ensure_conn(c, proj)
+                _ensure_conn(c, proj, chain_id=eff_chain)
                 if proj != "skv":
-                    _ensure_map_stub(c, proj)
+                    _ensure_map_stub(c, proj, chain_id=eff_chain)
             ev = event_id or _latest_event(c)
             try:
                 from app import source_links as _sl0
@@ -260,9 +350,9 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 raise KeyError(item_id or "item_id required")
             if action == "reopen" and not override and (row[0] or "") == "task" and _status(row[3] or "") in _CLOSED:
                 tproj = _project_of(c, item_id) or "inbox"
-                n_open = _count_open_tasks(c, tproj)
+                n_open = _count_open_tasks(c, tproj, eff_chain, is_prim)
                 if n_open >= BOARD_OPEN_TASK_CAP:
-                    oldest = _oldest_open_task_ids(c, tproj, 5)
+                    oldest = _oldest_open_task_ids(c, tproj, 5, eff_chain, is_prim)
                     raise ValueError(
                         "one in, one out: folder %s already has %d open tasks (cap %d); close or archive one before reopening %s. oldest: %s"
                         % (tproj, n_open, BOARD_OPEN_TASK_CAP, item_id, ", ".join(oldest))
@@ -362,7 +452,7 @@ def _line(i, body=200):
 
 
 def render(uid, tokens=500, chain_id=None):
-    allit = for_line(items(uid, include_closed=True), chain_id)
+    allit = for_line(items(uid, include_closed=True), chain_id, uid=uid)
     access_text = _access_text(uid, chain_id)
     if not allit and not access_text:
         return ""
@@ -419,14 +509,14 @@ def _toks(s):
     return {w[:5] for w in re.findall(r"[a-zа-яё0-9]{3,}", (s or "").lower()) if w not in _STOP}
 
 
-def relevant(uid, message="", answer="", n=3):
+def relevant(uid, message="", answer="", n=3, chain_id=None):
     """Up to n open tasks relevant to the message (+ answer).
 
     Does not hint "looks done" from the answer text. A commit subject that
     names the item is the only close hint, and that lives in turn_pack.
     """
-    op = [i for i in items(uid) if i["kind"] == "task" and i["status"] in OPEN]
-    st = stale(uid)
+    op = [i for i in items(uid, chain_id=chain_id) if i["kind"] == "task" and i["status"] in OPEN]
+    st = stale(uid, chain_id=chain_id)
     sx = {"board_stale": st, "board_stale_hint": STALE_HINT} if st else {}
     if not op:
         return {"board": [], "board_hint": None, **sx}
@@ -454,12 +544,12 @@ def relevant(uid, message="", answer="", n=3):
 STALE_HINT = "stale: close with a result (board_act action=done, result=...), park, or remove"
 
 
-def stale(uid, n=3):
+def stale(uid, n=3, chain_id=None):
     """Reminder only: doing/blocked not updated >24h, todo >7 days. Oldest first, up to n."""
     import datetime as _dt
     now = _dt.datetime.utcnow()
     out = []
-    for i in items(uid):
+    for i in items(uid, chain_id=chain_id):
         if i["kind"] != "task" or i["status"] not in OPEN:
             continue
         try:
@@ -475,7 +565,8 @@ def stale(uid, n=3):
 
 def focus(uid, limit=10, chain_id=None):
     """For step_zero page 1: tasks in progress, tasks waiting, and this line's accesses."""
-    op = [i for i in items(uid) if i["kind"] == "task"]
+    all_open = items(uid, chain_id=chain_id)
+    op = [i for i in all_open if i["kind"] == "task"]
     doing = [i for i in op if i["status"] == "doing"][:limit]
     wait = [i for i in op if i["status"] == "blocked" or i.get("waiting_for")][:limit]
     lines = []
@@ -486,10 +577,10 @@ def focus(uid, limit=10, chain_id=None):
     todo = [i for i in op if i["status"] == "todo"]
     if todo:
         lines.append("TODO (%d): " % len(todo) + "; ".join(f"{i['item_id']} {i['title'][:40]}" for i in todo[:8]))
-    st = stale(uid)
+    st = stale(uid, chain_id=chain_id)
     if st:
         lines.append("STALE (" + STALE_HINT + "): " + "; ".join(f"{x['id']} {x['status']} {x['idle_h']}h idle" for x in st))
-    extra = [i for i in items(uid) if i.get("kind") in ("folder", "map", "note", "resource")]
+    extra = [i for i in all_open if i.get("kind") in ("folder", "map", "note", "resource")]
     if extra:
         lines.append("BOARD:")
         lines += [_line(i, 120) for i in extra[:24]]
@@ -500,11 +591,11 @@ def focus(uid, limit=10, chain_id=None):
     return {"doing": [i["item_id"] for i in doing], "waiting": [i["item_id"] for i in wait], "board_stale": st, "text": text}
 
 
-def for_recall(uid, session, cfg, force=False):
+def for_recall(uid, session, cfg, force=False, chain_id=None):
     if not cfg.get("board_enabled", True):
         return ""
     every = int(cfg.get("board_every", 10) or 10)
-    text = render(uid, int(cfg.get("board_tokens", 500) or 500))
+    text = render(uid, int(cfg.get("board_tokens", 500) or 500), chain_id=chain_id)
     h = hashlib.sha1(text.encode()).hexdigest()[:16]
     c = _conn(uid)
     try:
@@ -605,7 +696,7 @@ def _row_pinned(c, item_id):
     return bool(row and int(row[0] or 0) == 1)
 
 
-def _insert_pin(c, item_id, kind, title, body, project):
+def _insert_pin(c, item_id, kind, title, body, project, chain_id=""):
     row = c.execute("SELECT removed FROM board_items WHERE item_id=?", (item_id,)).fetchone()
     if row:
         if row[0]:
@@ -613,24 +704,24 @@ def _insert_pin(c, item_id, kind, title, body, project):
         return
     stamp = _stamp_now()
     c.execute(
-        "INSERT INTO board_items (item_id, kind, title, body, status, updated_at, removed, important, priority, parent_id, project, pinned, created_at) "
-        "VALUES (?,?,?,?, '', ?, 0, 0, 2, '', ?, 1, ?)",
-        (item_id, kind, title, body, stamp, project, stamp),
+        "INSERT INTO board_items (item_id, kind, title, body, status, updated_at, removed, important, priority, parent_id, project, pinned, created_at, chain_id) "
+        "VALUES (?,?,?,?, '', ?, 0, 0, 2, '', ?, 1, ?, ?)",
+        (item_id, kind, title, body, stamp, project, stamp, _norm_chain(chain_id)),
     )
 
 
-def _ensure_folder_row(c, slug, title, body):
-    _insert_pin(c, _folder_id(slug), "folder", title, body, slug)
+def _ensure_folder_row(c, slug, title, body, chain_id=""):
+    _insert_pin(c, _folder_id(slug), "folder", title, body, slug, chain_id=chain_id)
 
 
-def _ensure_conn(c, slug):
-    _insert_pin(c, _conn_id(slug), "note", "подключения", "подключения: имена сервисов и кто ими владеет", slug)
+def _ensure_conn(c, slug, chain_id=""):
+    _insert_pin(c, _conn_id(slug), "note", "подключения", "подключения: имена сервисов и кто ими владеет", slug, chain_id=chain_id)
 
 
-def _ensure_map_stub(c, slug):
+def _ensure_map_stub(c, slug, chain_id=""):
     _insert_pin(
         c, _map_id(slug), "map", slug + " map",
-        "цель, части, где файлы, кто что делает, сервисы, решения", slug,
+        "цель, части, где файлы, кто что делает, сервисы, решения", slug, chain_id=chain_id,
     )
 
 
@@ -660,6 +751,7 @@ def _migrate_projects(c):
             pass
     try:
         c.execute("CREATE INDEX IF NOT EXISTS ix_board_proj_st ON board_items(removed, project, status)")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_board_chain ON board_items(removed, chain_id, status)")
     except Exception:
         pass
     if not c.execute("SELECT 1 FROM board_history WHERE action='migrate_t86b' LIMIT 1").fetchone():
@@ -708,38 +800,49 @@ def _jaccard(a, b):
     return len(ta & tb) / float(len(ta | tb))
 
 
-def _open_notes(c, project):
+def _chain_filter_sql(chain_id="", is_primary=False):
+    ch = _norm_chain(chain_id)
+    if not ch or ch == "session":
+        return "", ()
+    if is_primary:
+        return " AND coalesce(chain_id,'') IN ('', ?)", (ch,)
+    return " AND coalesce(chain_id,'')=?", (ch,)
+
+
+def _open_notes(c, project, chain_id="", is_primary=False):
+    csql, cargs = _chain_filter_sql(chain_id, is_primary)
     rows = c.execute(
         "SELECT item_id, title, body FROM board_items WHERE removed=0 AND kind='note' AND coalesce(pinned,0)=0 "
-        "AND coalesce(project,'inbox')=? AND lower(coalesce(status,'')) NOT IN ('done','parked','cancelled')",
-        (project or "inbox",),
+        "AND coalesce(project,'inbox')=? AND lower(coalesce(status,'')) NOT IN ('done','parked','cancelled')" + csql,
+        (project or "inbox",) + cargs,
     ).fetchall()
     return rows
 
 
-def _count_open_notes(c, project):
-    return len(_open_notes(c, project))
+def _count_open_notes(c, project, chain_id="", is_primary=False):
+    return len(_open_notes(c, project, chain_id, is_primary))
 
 
-def _open_tasks(c, project):
+def _open_tasks(c, project, chain_id="", is_primary=False):
+    csql, cargs = _chain_filter_sql(chain_id, is_primary)
     return c.execute(
         "SELECT item_id, created_at FROM board_items WHERE removed=0 AND kind='task' "
-        "AND coalesce(project,'inbox')=? AND lower(coalesce(status,'')) IN ('todo','doing','blocked','open','in_progress') "
+        "AND coalesce(project,'inbox')=? AND lower(coalesce(status,'')) IN ('todo','doing','blocked','open','in_progress')" + csql + " "
         "ORDER BY coalesce(created_at,''), item_id",
-        (project or "inbox",),
+        (project or "inbox",) + cargs,
     ).fetchall()
 
 
-def _count_open_tasks(c, project):
-    return len(_open_tasks(c, project))
+def _count_open_tasks(c, project, chain_id="", is_primary=False):
+    return len(_open_tasks(c, project, chain_id, is_primary))
 
 
-def _oldest_open_task_ids(c, project, n=5):
-    return [r[0] for r in _open_tasks(c, project)[: max(1, min(int(n), 8))]]
+def _oldest_open_task_ids(c, project, n=5, chain_id="", is_primary=False):
+    return [r[0] for r in _open_tasks(c, project, chain_id, is_primary)[: max(1, min(int(n), 8))]]
 
 
-def _note_cap_hint(c, project, text=""):
-    merge_id = _suggest_merge_id(c, project, text)
+def _note_cap_hint(c, project, text="", chain_id="", is_primary=False):
+    merge_id = _suggest_merge_id(c, project, text, chain_id, is_primary)
     extra = " merge into %s" % merge_id if merge_id else ""
     return (
         "В папке %s уже 10 открытых заметок:%s; сначала закрой устаревшую (done/cancel <ID>: ...) "
@@ -748,8 +851,8 @@ def _note_cap_hint(c, project, text=""):
     )
 
 
-def _suggest_merge_id(c, project, text=""):
-    rows = _open_notes(c, project)
+def _suggest_merge_id(c, project, text="", chain_id="", is_primary=False):
+    rows = _open_notes(c, project, chain_id, is_primary)
     if not rows:
         return ""
     best_id, best = rows[0][0], -1.0
@@ -760,20 +863,24 @@ def _suggest_merge_id(c, project, text=""):
     return best_id
 
 
-def merge_note(uid, item_id, text, actor_id=""):
+def merge_note(uid, item_id, text, actor_id="", chain_id=""):
     item_id = re.sub(r"[^A-Za-z0-9_.-]", "", item_id or "")[:40]
     extra = _strip_by(text or "")
     if not item_id:
         raise ValueError("merge needs item_id")
     if len(extra) < 3:
         raise ValueError("merge needs text of at least 3 characters")
+    eff_chain = _norm_chain(chain_id)
+    if eff_chain == "session":
+        eff_chain = ""
+    is_prim = is_primary_chain(uid, eff_chain) if eff_chain else False
     c = _conn(uid)
     try:
         row = c.execute(
-            "SELECT kind, body, status FROM board_items WHERE item_id=? AND removed=0",
+            "SELECT kind, body, status, coalesce(chain_id, '') FROM board_items WHERE item_id=? AND removed=0",
             (item_id,),
         ).fetchone()
-        if not row:
+        if not row or (eff_chain and not _item_visible({"item_id": item_id, "body": row[1], "chain_id": row[3]}, eff_chain, is_primary=is_prim)):
             raise KeyError(item_id)
         if row[0] != "note":
             raise ValueError("merge only appends to a note")
@@ -795,9 +902,9 @@ def merge_note(uid, item_id, text, actor_id=""):
     return {"id": item_id, "action": "merge", "item": dict(zip(FIELDS, cur)) if cur else {}}
 
 
-def pin_project(uid, session_id, project, pin=True):
+def pin_project(uid, session_id, project, pin=True, chain_id=None):
     slug = _clean_project(project)
-    if pin and slug and not _folder_exists(uid, slug):
+    if pin and slug and not _folder_exists(uid, slug, chain_id=chain_id):
         raise ValueError("no folder %s" % slug)
     st = _sess_load(uid, session_id)
     target = slug or st.get("active_project") or "inbox"
@@ -816,8 +923,8 @@ def pin_project(uid, session_id, project, pin=True):
     return {"action": "unpin", "project": target, "pinned": False}
 
 
-def _dup_note(c, project, text):
-    for item_id, title, body in _open_notes(c, project):
+def _dup_note(c, project, text, chain_id="", is_primary=False):
+    for item_id, title, body in _open_notes(c, project, chain_id, is_primary):
         if _jaccard(text, (title or "") + " " + (body or "")) >= 0.75:
             return item_id
     return ""
@@ -890,23 +997,25 @@ def coerce_note(note, source=""):
     return str(note)
 
 
-def _folder_exists(uid, slug):
+def _folder_exists(uid, slug, chain_id=None):
     slug = _clean_project(slug)
     if not slug:
         return False
-    c = _conn(uid)
-    try:
-        return bool(c.execute("SELECT 1 FROM board_items WHERE item_id=? AND removed=0", (_folder_id(slug),)).fetchone())
-    finally:
-        c.close()
+    return _exists(uid, _folder_id(slug), chain_id=chain_id)
 
 
-def _exists(uid, item_id):
+def _exists(uid, item_id, chain_id=None):
     c = _conn(uid)
     try:
-        return bool(c.execute("SELECT 1 FROM board_items WHERE item_id=? AND removed=0", (item_id,)).fetchone())
+        row = c.execute("SELECT body, coalesce(chain_id, '') FROM board_items WHERE item_id=? AND removed=0", (item_id,)).fetchone()
     finally:
         c.close()
+    if not row:
+        return False
+    if chain_id in (None, "", "session"):
+        return True
+    is_prim = is_primary_chain(uid, chain_id)
+    return _item_visible({"item_id": item_id, "body": row[0], "chain_id": row[1]}, chain_id, is_primary=is_prim)
 
 
 def _pinned_id(uid, item_id):
@@ -919,8 +1028,8 @@ def _pinned_id(uid, item_id):
         c.close()
 
 
-def _similar_ids(uid, project, needle):
-    rows = [i for i in items(uid) if (i.get("project") or "inbox") == (project or "inbox")]
+def _similar_ids(uid, project, needle, chain_id=None):
+    rows = [i for i in items(uid, chain_id=chain_id) if (i.get("project") or "inbox") == (project or "inbox")]
     needle = (needle or "").lower()
     near = [i["item_id"] for i in rows if needle and (needle in i["item_id"].lower() or i["item_id"].lower() in needle)]
     if not near:
@@ -943,10 +1052,10 @@ def _as_text(value):
     return str(value)
 
 
-def _trigger_project(uid, blob):
+def _trigger_project(uid, blob, chain_id=None):
     low = (blob or "").lower()
     tables = {}
-    for item in items(uid, True):
+    for item in items(uid, True, chain_id=chain_id):
         if item.get("kind") != "folder":
             continue
         slug = item.get("project") or ""
@@ -972,11 +1081,11 @@ def _trigger_project(uid, blob):
     return best[0][1]
 
 
-def _mentioned_project(uid, blob):
+def _mentioned_project(uid, blob, chain_id=None):
     if not blob:
         return ""
     hits = []
-    for item in items(uid, True):
+    for item in items(uid, True, chain_id=chain_id):
         iid = item.get("item_id") or ""
         if len(iid) < 2:
             continue
@@ -1000,26 +1109,26 @@ def session_project(uid, session_id):
         return ""
 
 
-def detect_project(uid, message, search_as, note, prev_project, pinned=False):
+def detect_project(uid, message, search_as, note, prev_project, pinned=False, chain_id=None):
     parsed = note if isinstance(note, dict) else parse_note(coerce_note(note, ""))
-    if parsed.get("op") == "switch" and _folder_exists(uid, parsed.get("project") or ""):
+    if parsed.get("op") == "switch" and _folder_exists(uid, parsed.get("project") or "", chain_id=chain_id):
         return parsed["project"]
-    if parsed.get("op") == "pin" and parsed.get("project") and _folder_exists(uid, parsed.get("project") or ""):
+    if parsed.get("op") == "pin" and parsed.get("project") and _folder_exists(uid, parsed.get("project") or "", chain_id=chain_id):
         return parsed["project"]
     blob_sa = _as_text(search_as)
     tag = re.search(r"\[project:([a-z0-9_-]{1,24})\]", (blob_sa or "") + " " + (message or ""), re.I)
-    if tag and _folder_exists(uid, tag.group(1).lower()):
+    if tag and _folder_exists(uid, tag.group(1).lower(), chain_id=chain_id):
         return tag.group(1).lower()
-    if pinned and prev_project and _folder_exists(uid, prev_project):
+    if pinned and prev_project and _folder_exists(uid, prev_project, chain_id=chain_id):
         return prev_project
     note_text = note if isinstance(note, str) else ""
-    mentioned = _mentioned_project(uid, " ".join([message or "", blob_sa or "", note_text]))
+    mentioned = _mentioned_project(uid, " ".join([message or "", blob_sa or "", note_text]), chain_id=chain_id)
     if mentioned:
         return mentioned
-    guess = _trigger_project(uid, (message or "") + " " + (blob_sa or ""))
+    guess = _trigger_project(uid, (message or "") + " " + (blob_sa or ""), chain_id=chain_id)
     if guess:
         return guess
-    if prev_project and _folder_exists(uid, prev_project):
+    if prev_project and _folder_exists(uid, prev_project, chain_id=chain_id):
         return prev_project
     return "inbox"
 
@@ -1038,7 +1147,7 @@ def shelf_exists(uid):
     return os.path.isfile(os.path.join(_sh.BASE_DIR, name + ".db"))
 
 
-def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=False, actor_id="", user_message="", search_as="", session_id=""):
+def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=False, actor_id="", user_message="", search_as="", session_id="", chain_id=""):
     """None when the note may be saved. A revise dict when the turn must not be saved."""
     note = coerce_note(note, source)
     parsed = parse_note(note)
@@ -1048,19 +1157,22 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
     # in the signature so older callers still pass it.
     if parsed["op"] in ("empty", "boiler", "short"):
         return _block(parsed.get("reason") or "note was refused")
+    ch = _norm_chain(chain_id)
+    ch_opt = None if ch in ("", "session") else ch
+    is_prim = is_primary_chain(uid, ch_opt) if ch_opt else False
     prev = session_project(uid, session_id)
     st = _sess_load(uid, session_id)
-    project = detect_project(uid, user_message, search_as, note, prev, pinned=bool(st.get("pinned")))
+    project = detect_project(uid, user_message, search_as, note, prev, pinned=bool(st.get("pinned")), chain_id=ch_opt)
     mutating = parsed["op"] != "noop"
     if mutating and has_agents and (implicit or not (actor_id or "").strip()):
         return _block("IDENTIFY_REQUIRED", code="IDENTIFY_REQUIRED")
-    if parsed["op"] == "switch" and not _folder_exists(uid, parsed.get("project") or ""):
+    if parsed["op"] == "switch" and not _folder_exists(uid, parsed.get("project") or "", chain_id=ch_opt):
         return _block("no folder %s; create it with board_act action=add kind=folder" % (parsed.get("project") or ""))
-    if parsed["op"] == "pin" and parsed.get("project") and not _folder_exists(uid, parsed.get("project") or ""):
+    if parsed["op"] == "pin" and parsed.get("project") and not _folder_exists(uid, parsed.get("project") or "", chain_id=ch_opt):
         return _block("no folder %s; create it with board_act action=add kind=folder" % (parsed.get("project") or ""))
     if parsed["op"] in ("done", "cancel", "update", "merge"):
-        if not _exists(uid, parsed["id"]):
-            near = _similar_ids(uid, project, parsed["id"])
+        if not _exists(uid, parsed["id"], chain_id=ch_opt):
+            near = _similar_ids(uid, project, parsed["id"], chain_id=ch_opt)
             return _block("unknown id %s; open in this folder: %s" % (parsed["id"], ", ".join(near)))
         if parsed["op"] in ("done", "cancel") and _pinned_id(uid, parsed["id"]):
             return _block("pinned item is never closed")
@@ -1089,8 +1201,8 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
         target = parsed.get("project") or project
         c = _conn(uid)
         try:
-            if _count_open_notes(c, target) >= MAX_OPEN_NOTES_PER_FOLDER and not _dup_note(c, target, parsed.get("text") or ""):
-                return _block(_note_cap_hint(c, target, parsed.get("text") or ""))
+            if _count_open_notes(c, target, ch_opt or "", is_prim) >= MAX_OPEN_NOTES_PER_FOLDER and not _dup_note(c, target, parsed.get("text") or "", ch_opt or "", is_prim):
+                return _block(_note_cap_hint(c, target, parsed.get("text") or "", ch_opt or "", is_prim))
         finally:
             c.close()
     return None
@@ -1103,12 +1215,14 @@ def _touch_updated(c, item_id):
 def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", user_message="", search_as="", chain_id="", key_id="", author_kind="agent", source=""):
     note = coerce_note(note, source)
     parsed = parse_note(note)
+    ch = _norm_chain(chain_id)
+    ch_opt = None if ch in ("", "session") else ch
     st = _sess_load(uid, session_id)
-    project = detect_project(uid, user_message, search_as, note, session_project(uid, session_id), pinned=bool(st.get("pinned")))
+    project = detect_project(uid, user_message, search_as, note, session_project(uid, session_id), pinned=bool(st.get("pinned")), chain_id=ch_opt)
     if parsed["op"] == "switch":
-        project = parsed["project"] if _folder_exists(uid, parsed["project"]) else project
+        project = parsed["project"] if _folder_exists(uid, parsed["project"], chain_id=ch_opt) else project
         if st.get("pinned") and project:
-            pin_project(uid, session_id, project, pin=True)
+            pin_project(uid, session_id, project, pin=True, chain_id=ch_opt)
         if len(parsed.get("text") or "") >= 12:
             parsed = {"op": "add", "text": parsed["text"]}
         else:
@@ -1127,13 +1241,13 @@ def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", 
         elif parsed["op"] == "update":
             res = act(uid, parsed["id"], "update", text=text, actor_id=actor_id, event_id=event_id, chain_id=chain_id, key_id=key_id, author_kind=author_kind)
         elif parsed["op"] == "merge":
-            res = merge_note(uid, parsed["id"], text, actor_id=actor_id)
+            res = merge_note(uid, parsed["id"], text, actor_id=actor_id, chain_id=chain_id)
         elif parsed["op"] == "pin":
             slug = parsed.get("project") or project
-            res = pin_project(uid, session_id, slug, pin=True)
+            res = pin_project(uid, session_id, slug, pin=True, chain_id=ch_opt)
             project = slug or project
         elif parsed["op"] == "unpin":
-            res = pin_project(uid, session_id, project, pin=False)
+            res = pin_project(uid, session_id, project, pin=False, chain_id=ch_opt)
         elif parsed["op"] == "pmap":
             from app import project_map as _pm
             res = _pm.apply_uid(uid, parsed, project)
@@ -1219,8 +1333,8 @@ def _map_debt(rows, project):
     return ""
 
 
-def project_folder_line(uid, project):
-    rows = [i for i in items(uid, True) if (i.get("project") or "inbox") == project]
+def project_folder_line(uid, project, chain_id=None):
+    rows = [i for i in items(uid, True, chain_id=chain_id) if (i.get("project") or "inbox") == project]
     folder = next((i for i in rows if i.get("kind") == "folder"), None)
     title = (folder or {}).get("title") or project
     tasks = [i for i in rows if i.get("kind") == "task" and i.get("status") in OPEN]
@@ -1231,8 +1345,10 @@ def project_folder_line(uid, project):
     return line
 
 
-def folder_view(uid, project, compact=False):
-    rows = [i for i in items(uid, True) if (i.get("project") or "inbox") == project]
+def folder_view(uid, project, compact=False, chain_id=None):
+    all_items = items(uid, True, chain_id=chain_id)
+    open_items = [i for i in all_items if i.get("status") not in _CLOSED]
+    rows = [i for i in all_items if (i.get("project") or "inbox") == project]
     folder = next((i for i in rows if i.get("kind") == "folder"), None)
     mp = next((i for i in rows if i.get("item_id") == _map_id(project)), None)
     conn = next((i for i in rows if i.get("item_id") == _conn_id(project)), None)
@@ -1247,14 +1363,14 @@ def folder_view(uid, project, compact=False):
     closed = closed_all[-c_cap:]
     others = []
     seen = set()
-    for item in items(uid, True):
+    for item in all_items:
         if item.get("kind") != "folder":
             continue
         slug = item.get("project") or ""
         if slug == project or slug in seen:
             continue
         seen.add(slug)
-        n_open = sum(1 for i in items(uid) if (i.get("project") or "") == slug and i.get("kind") == "task" and i.get("status") in OPEN)
+        n_open = sum(1 for i in open_items if (i.get("project") or "") == slug and i.get("kind") == "task" and i.get("status") in OPEN)
         others.append("%s (%d)" % (slug, n_open))
     map_body = ((mp or {}).get("body") or "")[: (220 if compact else 350)]
     if mp and mp.get("item_id") == "MAP_SKV_CODE":
@@ -1292,9 +1408,9 @@ def folder_view(uid, project, compact=False):
     return out
 
 
-def board_version(uid):
+def board_version(uid, chain_id=None):
     canon = []
-    for item in sorted(items(uid, True), key=lambda r: r.get("item_id") or ""):
+    for item in sorted(items(uid, True, chain_id=chain_id), key=lambda r: r.get("item_id") or ""):
         canon.append({k: item.get(k) if item.get(k) is not None else "" for k in _HASH_FIELDS})
     raw = json.dumps(canon, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha1(raw.encode()).hexdigest()[:8]
@@ -1364,10 +1480,10 @@ def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, p
         c.close()
 
 
-def slice_for(uid, session_id, project, compressed=False, compact=False):
+def slice_for(uid, session_id, project, compressed=False, compact=False, chain_id=None):
     fallback = {"active_project": project or "", "board_version": "", "project_folder": project or "", "board_unchanged": True}
     try:
-        ver = board_version(uid)
+        ver = board_version(uid, chain_id=chain_id)
         st = _sess_load(uid, session_id)
         n = int(st["turn_n"]) + 1
         seen = int(st["seen"])
@@ -1382,7 +1498,7 @@ def slice_for(uid, session_id, project, compressed=False, compact=False):
         full = (not seen) or changed or switched or force
         layer_shown = n if full else last_shown
         _sess_save(uid, session_id, project, ver, n, 1, layer_shown=layer_shown, pinned=st.get("pinned") or 0)
-        out = {"board_version": ver, "project_folder": project_folder_line(uid, project), "active_project": project or "", "pinned": bool(st.get("pinned"))}
+        out = {"board_version": ver, "project_folder": project_folder_line(uid, project, chain_id=chain_id), "active_project": project or "", "pinned": bool(st.get("pinned"))}
         try:
             from app import project_map as _pm
             mline = _pm.turn_indicator_uid(uid, project)
@@ -1392,7 +1508,7 @@ def slice_for(uid, session_id, project, compressed=False, compact=False):
             pass
         if full:
             out["board_unchanged"] = False
-            out["board"] = folder_view(uid, project, compact=compact)
+            out["board"] = folder_view(uid, project, compact=compact, chain_id=chain_id)
             try:
                 from app import profile as _pf
                 pl = _pf.project_lines(uid, project or "")
@@ -1413,15 +1529,17 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
                compressed=False, context_state="", ok_saved=True):
     """Turn contract used by tests and by the MCP/REST paint path."""
     saving = bool((draft or answer or "").strip())
+    ch_opt = None if _norm_chain(chain_id) in ("", "session") else _norm_chain(chain_id)
     blocked = gate_note(
         uid, note, saving=saving, source=source, implicit=implicit, has_agents=has_agents,
         actor_id=actor_id, user_message=user_message, search_as=search_as, session_id=session_id,
+        chain_id=chain_id,
     )
     if blocked:
         return blocked
     note_n = coerce_note(note, source)
     st = _sess_load(uid, session_id)
-    project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id), pinned=bool(st.get("pinned")))
+    project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id), pinned=bool(st.get("pinned")), chain_id=ch_opt)
     wrote = None
     note_op = parse_note(note_n).get("op")
     if ok_saved and (saving or note_op not in ("noop", "", None)):
@@ -1437,6 +1555,7 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
     fields = slice_for(
         uid, session_id, project,
         compressed=bool(compressed) or str(context_state or "").lower() in ("compressed", "compacted", "reset"),
+        chain_id=ch_opt,
     )
     if wrote:
         fields["note_result"] = wrote
@@ -1461,6 +1580,7 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
     if not saved and not context:
         return payload
     try:
+        ch_opt = None if _norm_chain(chain_id) in ("", "session") else _norm_chain(chain_id)
         note_op = parse_note(coerce_note(note, source)).get("op")
         if (saved and saving) or (context and note_op not in ("noop", "", None)):
             wrote = commit_note(
@@ -1472,11 +1592,12 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
                 payload["board_error"] = wrote["error"]
         note_n = coerce_note(note, source)
         st = _sess_load(uid, session_id)
-        project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id), pinned=bool(st.get("pinned")))
+        project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id), pinned=bool(st.get("pinned")), chain_id=ch_opt)
         payload.update(slice_for(
             uid, session_id, project,
             compressed=bool(compressed) or str(context_state or "").lower() in ("compressed", "compacted", "reset"),
             compact=bool(compact) or bool(payload.get("compact")),
+            chain_id=ch_opt,
         ))
     except Exception as exc:
         print("[board] paint skipped: %s" % type(exc).__name__, flush=True)

@@ -17,7 +17,22 @@ key["v"] = "sk_test_C"; m._sz_seen_mark(); ok["after_step_zero_no_auto"] = m._sz
 key["v"] = "sk_test_D"; nb = json.dumps({"installed": False, "seal": None}); ok["not_installed_skip"] = m._sz_auto_attach(nb) == nb and m._sz_auto_due()
 rc = json.dumps({"mode": "recap"}); ok["recap_skip"] = m._sz_auto_attach(rc) == rc
 ok["not_json_passthrough"] = m._sz_auto_attach("plain") == "plain"
-import inspect; ok["turn_signature"] = list(inspect.signature(m.turn).parameters) == list(inspect.signature(m._turn_core).parameters) and "ONE CALL PER TURN" in (m.turn.__doc__ or "")
+import inspect
+# turn() is the public tool. It keeps every _turn_core parameter, in order,
+# then wrapper-only kwargs that _turn_core does not take. "ONE CALL PER TURN"
+# remains only in mcp_stage; the live docstring says to call turn once.
+_core_p = list(inspect.signature(m._turn_core).parameters)
+_turn_p = list(inspect.signature(m.turn).parameters)
+_wrap_p = [
+    "const_ack", "ack", "context_reset", "context_compressed_at", "compressed",
+    "used_fact_ids", "context_compacted", "last_seal", "when", "used_ids",
+    "reminder_status", "associations", "l1_ok", "l1_edit", "l2_ok", "l2_edit",
+    "duty_status", "l1_action", "l2_action", "duty_ack", "unsealed_ack", "urgent_context",
+]
+ok["turn_signature"] = (
+    _turn_p == _core_p + _wrap_p
+    and "Call turn before every user-visible reply" in (m.turn.__doc__ or "")
+)
 c = m._sz_seen_db(); ok["no_raw_key_stored"] = not any("sk_test" in str(x) for x in c.execute("select * from sz_key_seen").fetchall()); c.close()
 bad = [k for k, v in ok.items() if not v]
 print("%d/%d passed" % (len(ok) - len(bad), len(ok)), "FAILED: " + ",".join(bad) if bad else "")

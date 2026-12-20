@@ -438,6 +438,22 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
          msg_ref: str = "", note: str = "-", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
          agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = "") -> str:
     """turn() body; turn() adds the auto step_zero package on the first turn of a key."""
+    state = _turn_core_precheck(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)
+    if isinstance(state, str):
+        return state
+    state = _turn_core_write(state)
+    if isinstance(state, str):
+        return state
+    state = _turn_core_pack(state)
+    return _turn_core_render(state)
+
+def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", session_id: str = "mcp", event_id: str = "",
+         duty: str = "", duty_reason: str = "", task_done: bool = False, critical: str = "", lines: str = "",
+         l1_summary: str = "", l2_summary: str = "", source_event_ids: str = "", sensitive: str = "",
+         compact: bool = False, answer: str = "", draft_summary: str = "", profile: Union[list, str] = "", profile_review: Union[dict, str] = "",
+         msg_ref: str = "", note: str = "-", recap: Union[list, str] = "", verbose: bool = False, search_as: Union[list, str] = "",
+         agent_token: str = "", context_state: str = "normal", kind: str = "", l1_task: str = ""):
+    """Gate, recap, and context. A string is the whole turn result."""
     _g = _not_installed_reply("turn")
     if _g: return _g
     _blocked = _board_gate(user_message, note, session_id, search_as, agent_token, bool((draft or answer or "").strip()))
@@ -550,6 +566,45 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
         _plain = _fold_context_profile(_plain, profile, profile_review)
         _plain = _accept_summary_on_context(_plain, session_id, l1_summary, l2_summary, source_event_ids)
         return _dumps(_plain)
+    state = {
+        "user_message": user_message, "draft": draft, "query": query, "session_id": session_id,
+        "event_id": event_id, "duty": duty, "duty_reason": duty_reason, "task_done": task_done,
+        "critical": critical, "lines": lines, "l1_summary": l1_summary, "l2_summary": l2_summary,
+        "source_event_ids": source_event_ids, "sensitive": sensitive, "compact": compact, "answer": answer,
+        "draft_summary": draft_summary, "profile": profile, "profile_review": profile_review,
+        "msg_ref": msg_ref, "note": note, "recap": recap, "verbose": verbose, "search_as": search_as,
+        "agent_token": agent_token, "context_state": context_state, "kind": kind, "l1_task": l1_task,
+        "_rc": _rc, "_with_gap": _with_gap, "_rsx": _rsx, "t": t, "same": same, "hits": hits,
+        "facts": facts, "cubes": cubes, "checklist": checklist, "cg": cg, "_nim": _nim,
+        "cg_commit": cg_commit if compact else None,
+    }
+    return state
+
+def _turn_core_write(state):
+    """Save the draft, or return the revise string."""
+    user_message = state["user_message"]
+    draft = state["draft"]
+    draft_summary = state["draft_summary"]
+    hits = state["hits"]
+    t = state["t"]
+    same = state["same"]
+    duty = state["duty"]
+    duty_reason = state["duty_reason"]
+    task_done = state["task_done"]
+    critical = state["critical"]
+    session_id = state["session_id"]
+    l1_summary = state["l1_summary"]
+    l2_summary = state["l2_summary"]
+    source_event_ids = state["source_event_ids"]
+    sensitive = state["sensitive"]
+    profile = state["profile"]
+    profile_review = state["profile_review"]
+    l1_task = state["l1_task"]
+    search_as = state["search_as"]
+    facts = state["facts"]
+    cubes = state["cubes"]
+    msg_ref = state["msg_ref"]
+    _with_gap = state["_with_gap"]
     clean = re.sub(r"\n?🔐 SKV \|[^\n]*", "", draft).rstrip()
     # deterministic check: cited ids must exist in THIS account
     cited = _real_cites(clean + "\n" + (draft_summary or ""))
@@ -668,6 +723,30 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
     t["verdict"] = "pass" if ok_saved else "revise"
     if isinstance(saved, dict) and saved.get("status") == "revise":
         t["verdict"] = "revise"
+    state["clean"] = clean
+    state["cited"] = cited
+    state["pc"] = pc
+    state["seal_n"] = seal_n
+    state["seal"] = seal
+    state["final"] = final
+    state["drawn"] = drawn
+    state["saved"] = saved
+    state["ok_saved"] = ok_saved
+    return state
+
+def _turn_core_pack(state):
+    """Duties, profile fields, and the empty second-look slots."""
+    saved = state["saved"]
+    ok_saved = state["ok_saved"]
+    seal_n = state["seal_n"]
+    msg_ref = state["msg_ref"]
+    user_message = state["user_message"]
+    same = state["same"]
+    pc = state["pc"]
+    compact = state["compact"]
+    t = state["t"]
+    clean = state["clean"]
+    session_id = state["session_id"]
     duties = []
     if isinstance(saved, dict):
         for k in ("summary_due", "cube_duty", "duties", "duty_errors", "reminders", "task_cube"):
@@ -696,6 +775,43 @@ def _turn_core(user_message: str, draft: str = "", query: str = "", session_id: 
     prof.update({k: v for k, v in _pr.items() if k != "profile_duties"})
     _slq, _sls, _slh = [], {}, {}
     t["tool_text"] = ""
+    state["duties"] = duties
+    state["ok_saved"] = ok_saved
+    state["prof"] = prof
+    state["prof_extra"] = prof_extra
+    state["_slq"] = _slq
+    state["_sls"] = _sls
+    state["_slh"] = _slh
+    return state
+
+def _turn_core_render(state):
+    """Compact or full JSON. Same keys as the unsplit return."""
+    compact = state["compact"]
+    ok_saved = state["ok_saved"]
+    cg_commit = state["cg_commit"]
+    _slh = state["_slh"]
+    t = state["t"]
+    saved = state["saved"]
+    seal = state["seal"]
+    cited = state["cited"]
+    facts = state["facts"]
+    _nim = state["_nim"]
+    cg = state["cg"]
+    cubes = state["cubes"]
+    checklist = state["checklist"]
+    duties = state["duties"]
+    drawn = state["drawn"]
+    user_message = state["user_message"]
+    clean = state["clean"]
+    session_id = state["session_id"]
+    prof = state["prof"]
+    _rc = state["_rc"]
+    l1_summary = state["l1_summary"]
+    verbose = state["verbose"]
+    _with_gap = state["_with_gap"]
+    _slq = state["_slq"]
+    prof_extra = state["prof_extra"]
+    _sls = state["_sls"]
     if compact:
         if ok_saved: cg_commit()
         r = {**_slh, "verdict": t["verdict"], "saved": ok_saved, "compact": True, "event_id": (saved or {}).get("event_id") if isinstance(saved, dict) else None,

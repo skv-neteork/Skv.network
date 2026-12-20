@@ -60,8 +60,10 @@ class UninstallConsentTests(unittest.TestCase):
 
     def test_no_mcp_constitution_uninstall_tool(self):
         src = open(_src("mcp", "mcp_skv.py"), encoding="utf-8").read()
+        cubes = open(_src("mcp", "tools_cubes.py"), encoding="utf-8").read()
         self.assertNotIn("def constitution_uninstall", src)
-        self.assertIn("def cube_uninstall", src)
+        self.assertNotIn("def constitution_uninstall", cubes)
+        self.assertIn("def cube_uninstall", cubes)
 
 
 class SecretFallbackTests(unittest.TestCase):

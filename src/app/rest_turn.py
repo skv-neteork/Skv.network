@@ -883,6 +883,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
         pass
     def _out(res):
         try:
+            gu = ""
             if isinstance(res, dict):
                 gu = res.pop("_gap_user", "") or ""
                 if gu:
@@ -898,6 +899,20 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
             res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer)
+            _ans_txt = str(answer or draft or "").strip()
+            if _ans_txt and isinstance(res, dict):
+                try:
+                    from app.turn_layer import shape_second_turn as _shape_2nd
+                    _u2 = gu or ((_lookup_ro(key) or {}).get("user_id") if key else "") or ""
+                    res = _shape_2nd(
+                        res,
+                        user=_u2,
+                        user_message=user_message or "",
+                        answer=_ans_txt,
+                        own_event_id=str(res.get("event_id") or ""),
+                    )
+                except Exception as _exc:
+                    print("[rest_turn] second turn shape skipped: %s" % type(_exc).__name__, flush=True)
             return res
         finally:
             try:
@@ -1315,13 +1330,16 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     no_read = bool(ext_web and "[SKV memory" not in (user_message or "") and not cited and facts)
     seal = SEAL_CODE_FMT.format(n=seal_n, c=seal_code(user, seal_n, clean)).replace("[VERIFY ✓]", "[VERIFY ?]" if unverified else "[VERIFY ✓]").replace("[READ ✓]", "[READ ?]" if no_read else "[READ ✓]") + ((" " + pc["seal_mark"]) if (pc.get("seal_mark") and not ext_src) else "")   # ext/hook cannot send profile ops: open candidates go to the server fallback, no [PROFILE ✗]
     final = clean + "\n" + seal
-    if same and last_final == final:
-        saved = {"event_id": last_eid, "note": "identical turn already saved: not saved again"}
+    _ref_clean = str(msg_ref or "").strip()
+    if same and last_final == final and not _ref_clean:
+        saved = {"event_id": last_eid, "note": "identical turn already saved: not saved again", "updated": False}
     else:
         body = {"query": user_message, "response": final, "duty": duty, "duty_reason": duty_reason, "task_done": bool(task_done),
                 "critical": critical, "pin": bool(critical), "session_id": session_id or "rest", "self_check": True,
                 "l1_summary": l1_summary or "", "l2_map": l2_summary or "", "source_event_ids": _norm_ids(source_event_ids), "sensitive": [x for x in (sensitive or []) if x],
-                "profile": profile or None, "profile_review": profile_review or None}
+                "profile": profile or None, "profile_review": profile_review or None,
+                "msg_ref": _ref_clean, "chain_id": _bchain or "", "agent_token": agent_token or "",
+                "used_ids": used_ids or "", "note": note or ""}
         try:
             from app.turn_context import remember_fields
             body.update(remember_fields(_topics_tag(search_as), draft_summary, last_eid if last_eid else ""))
@@ -1329,7 +1347,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             pass
         if _is_low(user_message) and len(final) < 400 and not (critical or duty or l1_summary or l2_summary or sensitive):
             body["topic"] = "lightweight"; body["query"] = "[lightweight] " + user_message
-        if same:
+        if same and not _ref_clean:
             body["query"] = "[revision of ev:%s] " % _sid(last_eid) + body["query"]; body["supersedes"] = last_eid
         saved = _req(key, "POST", "/remember", body)
     ok = isinstance(saved, dict) and saved.get("ok") is not False and saved.get("status") != "revise"
@@ -1370,7 +1388,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties", "profile_ignored", "profile_results", "profile_note")
             if isinstance(saved, dict) and saved.get(k)}
     prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False, actor_id=agent_token or session_id or "").items() if k not in prof})
-    r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved with [VERIFY ?]"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "seal": seal if ok else None,
+    r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved with [VERIFY ?]"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "updated": bool(saved.get("updated")) if isinstance(saved, dict) else False, "seal": seal if ok else None,
         "cited_ok": cited, "facts": facts, "cubes": cubes, "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean, chain_id=_bchain), **prof,
         "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else
                         (("SKV memory was not given to the model before this answer (%d matching facts exist): [READ ?]. Use Insert SKV memory before sending." % len(facts)) if no_read else None),

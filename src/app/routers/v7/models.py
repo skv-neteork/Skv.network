@@ -274,6 +274,10 @@ class RememberRequest(BaseModel):
     search_as: str = ""         # retelling of this user message, stored as the event headline
     draft_summary: str = ""     # 5-8 words on the previous answer, stored on note_event_id
     note_event_id: str = ""     # event that receives draft_summary; empty stores it on this new event
+    msg_ref: str = ""           # T142: client message id for in-place upsert
+    chain_id: str = ""          # T142: memory line isolation for msg_ref upsert
+    used_ids: str = ""          # T142: memory hit ids used in this turn
+    note: str = ""              # T142: board/turn note text
 
 class ForgetPreviewRequest(BaseModel):
     user_id: str = ""

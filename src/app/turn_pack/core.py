@@ -813,7 +813,7 @@ def _db(path):
 
 
 def _load_sess(db, user, session):
-    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None, "last_at": 0, "empty_recap_step": 0}
+    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None, "layer_base": None, "last_at": 0, "empty_recap_step": 0}
     if not db:
         return empty, False
     try:
@@ -845,6 +845,12 @@ def _load_sess(db, user, session):
             layer_shown = int(raw_seen.get("layer_shown"))
         except (TypeError, ValueError):
             layer_shown = None
+    layer_base = None
+    if isinstance(raw_seen, dict) and raw_seen.get("layer_base") is not None:
+        try:
+            layer_base = int(raw_seen.get("layer_base"))
+        except (TypeError, ValueError):
+            layer_base = None
     try:
         duty = json.loads(row[6] or "{}")
     except Exception:
@@ -860,6 +866,7 @@ def _load_sess(db, user, session):
         "turn": int(turn_no or 0),
         "duty": duty if isinstance(duty, dict) else {},
         "layer_shown": layer_shown,
+        "layer_base": layer_base,
         "last_at": float((raw_seen or {}).get("last_at") or 0) if isinstance(raw_seen, dict) else 0,
         "empty_recap_step": int((raw_seen or {}).get("empty_recap_step") or 0) if isinstance(raw_seen, dict) else 0,
     }, True
@@ -916,6 +923,8 @@ def _seen_blob(st):
                 "ids": [[ev, n] for ev, n in (st.get("seen_seq") or [])][-_SEEN_KEEP:]}
         if st.get("layer_shown") is not None:
             blob["layer_shown"] = int(st.get("layer_shown") or 0)
+        if st.get("layer_base") is not None:
+            blob["layer_base"] = int(st.get("layer_base") or 0)
         if st.get("last_at"):
             blob["last_at"] = float(st.get("last_at") or 0)
         if st.get("empty_recap_step"):
@@ -1550,6 +1559,25 @@ def _finish(resp, ctx):
     if ctx.get("closed"):
         closed.update(ctx["closed"])
     prev_duty_counts = dict(st.get("duty") or {})
+    slot = {}
+    try:
+        from app.turn_layer import cadence_slot, auto_step_one, defer_summary_on_heavy_slot
+        auto = auto_step_one(
+            st, recap=ctx.get("recap"), first=first, existed=existed,
+            now=ctx.get("now"),
+        )
+        step_one = first or compressed or bool(compressed_at) or auto
+        if step_one:
+            st["layer_base"] = turn_no
+        layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
+        slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
+        profile_due = bool(slot.get("profile"))
+        project_due = bool(slot.get("project"))
+        defer_summary_on_heavy_slot(resp, slot, step_one=step_one)
+    except Exception:
+        step_one = first or compressed or bool(compressed_at)
+        profile_due = step_one
+        project_due = step_one
     shaped, counts, core_sent, sd = shape_duties(
         resp.get("duties") or [],
         summary_due=resp.get("summary_due"),
@@ -1570,23 +1598,6 @@ def _finish(resp, ctx):
         _exclude_current_recap(resp)
     except Exception:
         pass
-    try:
-        from app.turn_layer import cadence_slot, auto_step_one
-        auto = auto_step_one(
-            st, recap=ctx.get("recap"), first=first, existed=existed,
-            now=ctx.get("now"),
-        )
-        step_one = first or compressed or bool(compressed_at) or auto
-        if step_one:
-            st["layer_base"] = turn_no
-        layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
-        slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
-        profile_due = bool(slot.get("profile"))
-        project_due = bool(slot.get("project"))
-    except Exception:
-        step_one = first or compressed or bool(compressed_at)
-        profile_due = step_one
-        project_due = step_one
     force_profile_echo = bool(profile_due) or bool(resp.get("profile_changed_by"))
     if profile_due:
         st["layer_shown"] = turn_no

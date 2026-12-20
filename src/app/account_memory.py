@@ -60,7 +60,27 @@ def _fts_insert(cur, event_id: str, dialogue: str):
     )
 
 
-def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response: str, source: str = "chat", topic: str = "", time_str: str = None, search_as: str = "", draft_summary: str = "", note_event_id: str = "") -> dict:
+def _ensure_turn_columns(conn):
+    """Add T142 msg_ref upsert columns to event_metadata if missing."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(event_metadata)")}
+    if not cols:
+        return
+    for col, ddl in (
+        ("actor_agent_id", "TEXT DEFAULT ''"),
+        ("msg_ref", "TEXT DEFAULT ''"),
+        ("chain_id", "TEXT DEFAULT ''"),
+        ("used_ids", "TEXT DEFAULT ''"),
+        ("turn_note", "TEXT DEFAULT ''"),
+    ):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE event_metadata ADD COLUMN {col} {ddl}")
+    try:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_event_metadata_msg_ref ON event_metadata(msg_ref)")
+    except sqlite3.OperationalError:
+        pass
+
+
+def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response: str, source: str = "chat", topic: str = "", time_str: str = None, search_as: str = "", draft_summary: str = "", note_event_id: str = "", msg_ref: str = "", chain_id: str = "", actor_id: str = "", used_ids: str = "", note: str = "") -> dict:
     name = account_db_name(user_id)
     if not name or not event_id:
         raise ValueError("user_id and event_id required")
@@ -106,6 +126,13 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
             embed_text = vector_text(essence, dialogue)
     except Exception as exc:
         print(f"[gloss_note] essence skipped: {type(exc).__name__}", flush=True)
+    ref_clean = str(msg_ref or "").strip()[:120]
+    chain_clean = str(chain_id or "").strip()[:120]
+    actor_clean = str(actor_id or "").strip()[:120]
+    used_clean = str(used_ids or "").strip()[:500]
+    note_clean = "" if str(note or "").strip() in ("", "-") else str(note).strip()[:500]
+    ts_val = time_str or time.strftime("%Y-%m-%d %H:%M")
+    updated = False
     with sqlite3.connect(path, timeout=30) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
@@ -120,12 +147,36 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
             _sh.ensure_columns(conn)
         except Exception as exc:
             print(f"[shelves] ensure skipped: {exc}", flush=True)
-        conn.execute(
-            """INSERT OR REPLACE INTO event_metadata
-               (event_id, time_str, essence, raw_dialogue, messages_count, links_json, topics_json, status)
-               VALUES (?,?,?,?,?,?,?,?)""",
-            (event_id, time_str or time.strftime("%Y-%m-%d %H:%M"), essence, dialogue, 2, "[]", json.dumps([source]), "pending_vector"),
-        )
+        _ensure_turn_columns(conn)
+        existing_row = None
+        if ref_clean:
+            existing_row = conn.execute(
+                """SELECT rowid, event_id FROM event_metadata
+                   WHERE msg_ref = ?
+                     AND COALESCE(chain_id, '') = ?
+                     AND COALESCE(actor_agent_id, '') = ?
+                   ORDER BY rowid DESC LIMIT 1""",
+                (ref_clean, chain_clean, actor_clean),
+            ).fetchone()
+        if existing_row:
+            existing_rowid, existing_eid = existing_row[0], existing_row[1]
+            event_id = existing_eid
+            updated = True
+            conn.execute(
+                """UPDATE event_metadata
+                   SET time_str = ?, essence = ?, raw_dialogue = ?, status = ?, used_ids = ?, turn_note = ?
+                   WHERE rowid = ?""",
+                (ts_val, essence, dialogue, "pending_vector", used_clean, note_clean, existing_rowid),
+            )
+        else:
+            conn.execute(
+                """INSERT OR REPLACE INTO event_metadata
+                   (event_id, time_str, essence, raw_dialogue, messages_count, links_json, topics_json, status,
+                    msg_ref, chain_id, actor_agent_id, used_ids, turn_note)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (event_id, ts_val, essence, dialogue, 2, "[]", json.dumps([source]), "pending_vector",
+                 ref_clean, chain_clean, actor_clean, used_clean, note_clean),
+            )
         try:
             from app import topics as _tp
             _tp.stamp_turn(conn, user_id, event_id, _tp_raw, query)
@@ -146,7 +197,7 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
         try:   # cheap regex auto-capture of names/dates/links/phones/emails/addresses (text is already vault-scrubbed)
             from app import critical_auto as _ca, memory_v2 as _m2
             if _m2.config().get("critical_auto", True):
-                _ca.capture(conn, event_id, time_str or time.strftime("%Y-%m-%d %H:%M"), dialogue)
+                _ca.capture(conn, event_id, ts_val, dialogue)
         except Exception as exc:
             print(f"[critical_auto] skipped: {exc}", flush=True)
         conn.commit()
@@ -162,7 +213,7 @@ def queue_turn(base_dir: str, user_id: str, event_id: str, query: str, response:
         except Exception as exc:
             print(f"[gloss_note] outcome skipped: {type(exc).__name__}", flush=True)
     _ensure_batch_thread(base_dir)
-    return {"status": "queued", "event_id": event_id, "account": name}
+    return {"status": "queued", "event_id": event_id, "account": name, "updated": updated}
 
 
 def build_pending_vectors(base_dir: str, hnsw_dir: str, user_filter: str = "") -> int:

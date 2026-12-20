@@ -133,10 +133,41 @@ async def remember(req: RememberRequest, request: Request = None):
         # a Critical item on its own (no turn text): store it as its own pinned record
         text_q = req.topic or "critical"
         text_a = _crit_txt
+    _actor, _akey = "", ""
+    try:
+        from app import cube_actor as _ca
+        if request is not None:
+            _akey = getattr(getattr(request, "state", None), "api_key", "") or ""
+        _actor = _ca.resolve_actor(_akey, getattr(req, "agent_token", "") or "", req.session_id or "")
+    except Exception:
+        _actor = ""
+    _actor_scope = _actor
+    if not _actor_scope and getattr(req, "agent_token", ""):
+        import hashlib as _hl
+        _actor_scope = "tok:" + _hl.sha256(str(req.agent_token).encode()).hexdigest()[:16]
+    _req_chain_early = getattr(req, "chain_id", "") or ""
+    if not _req_chain_early and request is not None:
+        _req_chain_early = getattr(getattr(request, "state", None), "chain_id", "") or ""
+    _updated = False
+    _saved_eid = ""
     if req.query or req.response or req.critical:
         eid = f"{req.user_id}::remember_{time.time_ns()}"
         _ts = _event_time_str(req.ts or req.occurred_at)
-        queue_turn("/data/skv/metadata_store", req.user_id, eid, text_q, text_a, source="agent", topic=req.topic, time_str=_ts, search_as=getattr(req, "search_as", "") or "", draft_summary=getattr(req, "draft_summary", "") or "", note_event_id=getattr(req, "note_event_id", "") or "")
+        _qres = queue_turn(
+            "/data/skv/metadata_store", req.user_id, eid, text_q, text_a,
+            source="agent", topic=req.topic, time_str=_ts,
+            search_as=getattr(req, "search_as", "") or "",
+            draft_summary=getattr(req, "draft_summary", "") or "",
+            note_event_id=getattr(req, "note_event_id", "") or "",
+            msg_ref=getattr(req, "msg_ref", "") or "",
+            chain_id=_req_chain_early,
+            actor_id=_actor_scope,
+            used_ids=getattr(req, "used_ids", "") or "",
+            note=getattr(req, "note", "") or "",
+        )
+        eid = (_qres or {}).get("event_id") or eid
+        _saved_eid = eid
+        _updated = bool((_qres or {}).get("updated"))
         if _sens:
             try:
                 import sqlite3 as _sq3
@@ -254,14 +285,6 @@ async def remember(req: RememberRequest, request: Request = None):
             except Exception as _e:
                 print(f"[source_links] agent sources skipped: {_e}", flush=True)
     _cube_info = None
-    _actor, _akey = "", ""
-    try:
-        from app import cube_actor as _ca
-        if request is not None:
-            _akey = getattr(getattr(request, "state", None), "api_key", "") or ""
-        _actor = _ca.resolve_actor(_akey, getattr(req, "agent_token", "") or "", req.session_id or "")
-    except Exception:
-        _actor = ""
     if req.cube_topic and req.cube_rules:
         import uuid
         from app import cube_guard as _cg
@@ -399,7 +422,9 @@ async def remember(req: RememberRequest, request: Request = None):
         _dc.commit(); _dc.close()
     except Exception as _e:
         print(f"[cubes_v2] remember duty skipped: {_e}", flush=True)
-    _out = {"status": "ok", "saved": saved}
+    _out = {"status": "ok", "saved": saved, "updated": _updated}
+    if _saved_eid:
+        _out["event_id"] = _saved_eid
     if _l1_error:
         _out["l1_error"] = _l1_error
     if _l2_error:

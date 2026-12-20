@@ -423,6 +423,19 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
     _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=compact)
     _res_t93 = _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
     _res_t93 = _topics_strip(_res_t93)   # chat mode: drop board/desk/duties/cube reminders (revised 13.12)
+    _ans_txt = str(answer or draft or "").strip()
+    if _ans_txt:
+        try:
+            from app.turn_layer import shape_second_turn as _shape_2nd
+            if isinstance(_res_t93, str):
+                _parsed = json.loads(_res_t93)
+                if isinstance(_parsed, dict):
+                    _shape_2nd(_parsed, user=_caller_id() or "", user_message=user_message or "", answer=_ans_txt, own_event_id=str(_parsed.get("event_id") or ""))
+                    _res_t93 = _dumps(_parsed)
+            elif isinstance(_res_t93, dict):
+                _shape_2nd(_res_t93, user=_caller_id() or "", user_message=user_message or "", answer=_ans_txt, own_event_id=str(_res_t93.get("event_id") or ""))
+        except Exception:
+            pass
     try:
         from app import turn_metrics as _tmx
         _tmx.record_turn(_caller_id() or "?", session_id, "mcp", compact, *_topics_last(),
@@ -666,15 +679,18 @@ def _turn_core_write(state):
         return _dumps(_with_gap({"verdict": "revise", "saved": False, "seal": None, "invalid_ids": invalid,
                        "fixes": ["[ev:%s] does not exist in your memory: remove it, cite a real id from facts, or say the fact is unknown" % x for x in invalid],
                        "facts": facts, "next": "nothing saved: fix the draft, call turn again with the same user_message"}))
-    if same and (t.get("last_final") == final):
-        saved = {"event_id": t["last_eid"], "note": "identical turn already saved: not saved again"}
+    _ref_clean = str(msg_ref or "").strip()
+    if same and (t.get("last_final") == final) and not _ref_clean:
+        saved = {"event_id": t["last_eid"], "note": "identical turn already saved: not saved again", "updated": False}
     else:
         body = _uid_body({"query": user_message, "response": final, "duty": duty, "duty_reason": duty_reason,
                           "task_done": bool(task_done), "critical": critical, "pin": bool(critical), "session_id": session_id or "mcp",
                           "self_check": True, "l1_summary": l1_summary or "", "l2_map": l2_summary or "",
                           "source_event_ids": [_sid(x.strip()) for x in re.split(r"[,\s]+", source_event_ids or "") if x.strip()],
                           "sensitive": [x.strip() for x in (sensitive or "").split("|") if x.strip()],
-                          "profile": profile or None, "profile_review": profile_review or None, "l1_task": l1_task or ""})
+                          "profile": profile or None, "profile_review": profile_review or None, "l1_task": l1_task or "",
+                          "msg_ref": _ref_clean, "agent_token": state.get("agent_token") or "",
+                          "note": state.get("note") or ""})
         try:
             from app.turn_context import remember_fields
             body.update(remember_fields(_topics_tag(search_as), draft_summary, t.get("last_eid") or ""))
@@ -683,7 +699,7 @@ def _turn_core_write(state):
         light = _is_low(user_message) and len(final) < 400 and not (critical or duty or l1_summary or l2_summary or sensitive)
         if light:
             body["topic"] = "lightweight"; body["query"] = "[lightweight] " + user_message
-        if same:
+        if same and not _ref_clean:
             body["query"] = "[revision of ev:%s] " % _sid(t["last_eid"]) + body["query"]
             body["supersedes"] = t["last_eid"]
         body["client_key"] = "t-" + uuid.uuid4().hex   # lets _req resend a lost /remember without a double save
@@ -802,6 +818,7 @@ def _turn_core_render(state):
     _sls = state["_sls"]
     _br = _board_relevant(user_message, clean, session_id)
     r = {**_slh, "verdict": t["verdict"], "saved": ok_saved, "event_id": (saved or {}).get("event_id") if isinstance(saved, dict) else None,
+         "updated": bool(saved.get("updated")) if isinstance(saved, dict) else False,
          "seal": seal if ok_saved else None, "cited_ok": cited, "facts": facts, **_nim, "cubes": cubes, "self_check": checklist,
          "duties": duties, **({"summary_due": saved.get("summary_due")} if isinstance(saved, dict) and saved.get("summary_due") else {}), **_br, **prof, "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server-issued seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else None,
          "supersedes": (saved or {}).get("supersedes") if isinstance(saved, dict) else None,

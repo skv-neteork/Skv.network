@@ -31,6 +31,7 @@ PROTECTED = (
     "project_changed_by", "project_changed_ids", "project_changed_summary",
     "profile_changed_by", "profile_changed_ids", "profile_changed_summary",
     "layer_tokens", "layer_mode", "step_one", "reminders", "focus", "deep_search_call",
+    "saved", "updated", "answer_check", "unsealed_gaps", "unsealed_gaps_total", "server_time",
 )
 
 _BDAY = re.compile(r"рожден|birthday|годовщин|anniversar|юбиле", re.I)
@@ -127,6 +128,263 @@ def layer_due_for(layer, turn_n, base_turn=0, step_one=False):
     """Return True if a specific layer ('profile'|'board'|'project') is due on this turn."""
     slot = cadence_slot(turn_n, base_turn=base_turn, step_one=step_one)
     return bool(slot.get(str(layer or "").strip().lower(), False))
+
+
+def is_heavy_cadence_slot(slot, step_one=False):
+    """True on periodic heavy-layer turns 8 (profile), 9 (board), 10 (project)."""
+    if step_one or not isinstance(slot, dict):
+        return False
+    return bool(slot.get("profile") or slot.get("board") or slot.get("project"))
+
+
+def summary_window_open(turn_n, base_turn=0, step_one=False):
+    """True when L1/L2 summary_due / l1_overdue may be attached (cycle turns 1..7, not 8..10)."""
+    slot = cadence_slot(turn_n, base_turn=base_turn, step_one=step_one)
+    return not is_heavy_cadence_slot(slot, step_one=step_one)
+
+
+def _is_summary_duty(item):
+    """True if a duty entry is an L1/L2 summary_due or l1_overdue prompt."""
+    if isinstance(item, dict):
+        did = str(item.get("id") or "").strip().lower()
+        kind = str(item.get("kind") or "").strip().lower()
+        if did in ("l1_overdue", "l2_overdue", "summary_due") or kind == "summary":
+            return True
+        if not did and any(k in item for k in ("l1", "l2", "l1_package", "l2_package", "l1_pending", "l2_pending")):
+            return True
+        return False
+    if isinstance(item, str):
+        s = item.strip().lower()
+        if not s:
+            return False
+        if s.startswith(("{'l1'", '{"l1"', "{'l2'", '{"l2"', "l1 due", "l2 due", "l1 overdue", "l2 overdue", "summary_due")):
+            return True
+        if "l1_overdue" in s or "l1_package" in s or "l2_package" in s or "l1_source_event_ids" in s:
+            return True
+    return False
+
+
+def defer_summary_on_heavy_slot(resp, slot, step_one=False):
+    """Part A (T140 follow-up): on turns 8, 9, 10 defer summary_due and l1_overdue/summary_due duties to turns 1..7."""
+    if not isinstance(resp, dict) or not is_heavy_cadence_slot(slot, step_one=step_one):
+        return False
+    changed = False
+    if "summary_due" in resp:
+        resp.pop("summary_due", None)
+        changed = True
+    duties = resp.get("duties")
+    if isinstance(duties, list) and duties:
+        kept = [d for d in duties if not _is_summary_duty(d)]
+        if len(kept) != len(duties):
+            resp["duties"] = kept
+            changed = True
+    return changed
+
+
+SECOND_TURN_STRIP_KEYS = (
+    "constitution_full",
+    "constitution_manifest",
+    "profile",
+    "profile_strict",
+    "profile_digest",
+    "project_profile",
+    "board",
+    "project_map",
+    "project_map_skeleton",
+    "memory",
+    "facts",
+    "facts_seen",
+    "facts_note",
+    "deep_search_call",
+    "cubes",
+    "self_check",
+    "recalled",
+    "while_away",
+    "search_options",
+)
+
+_SEAL_RE = re.compile(r"🔐?\s*SKV\s*\|\s*#[^\n]*")
+_EV_TAG_RE = re.compile(r"\[(?:ev|m\d+)[^\]]*\]", re.I)
+_TERM_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9_.:/-]{1,60}")
+_STOPWORDS = frozenset({
+    # English common
+    "about", "after", "again", "already", "always", "another", "answer", "because", "before",
+    "being", "between", "check", "checked", "clear", "could", "doing", "every", "first",
+    "found", "great", "hello", "maybe", "never", "other", "please", "ready", "really",
+    "right", "saved", "should", "since", "still", "thank", "thanks", "their", "there",
+    "these", "thing", "think", "those", "today", "under", "update", "updated", "using",
+    "where", "which", "while", "would", "write", "written", "works", "working", "fixed",
+    "added", "removed", "changed", "based", "current", "details", "looks", "needs",
+    # Russian common
+    "более", "будет", "будут", "было", "были", "время", "всего", "готово", "давай", "далее",
+    "делать", "если", "здесь", "когда", "может", "можно", "нужно", "обновил", "ответ",
+    "перед", "понял", "после", "проверил", "просто", "сделал", "сделано", "сейчас", "также",
+    "теперь", "только", "хорошо", "чтобы", "вопрос", "задача", "результат", "данные",
+})
+
+
+def extract_new_answer_terms(user_message, answer, max_terms=6):
+    """Extract distinctive terms/entities/IDs present in answer but absent from user_message."""
+    ans_clean = _EV_TAG_RE.sub(" ", _SEAL_RE.sub(" ", str(answer or ""))).strip()
+    if not ans_clean:
+        return []
+    um_clean = _EV_TAG_RE.sub(" ", _SEAL_RE.sub(" ", str(user_message or ""))).strip()
+    um_tokens = [t.strip("._:/-") for t in _TERM_RE.findall(um_clean)]
+    um_lower = {t.lower() for t in um_tokens if t}
+    um_stems = {t.lower()[:5] for t in um_tokens if len(t) >= 5}
+
+    high, normal = [], []
+    seen = set()
+    for raw in _TERM_RE.findall(ans_clean):
+        tok = raw.strip("._:/-")
+        if not tok or len(tok) < 2:
+            continue
+        low = tok.lower()
+        if low in seen or low in _STOPWORDS or low in um_lower:
+            continue
+        if len(low) >= 5 and low[:5] in um_stems:
+            continue
+        if tok.isdigit() and len(tok) < 4:
+            continue
+        has_digit = any(ch.isdigit() for ch in tok)
+        has_punct = any(ch in "_.:/-" for ch in tok)
+        is_camel_or_acr = (any(ch.isupper() for ch in tok[1:]) or (tok.isupper() and len(tok) >= 2 and tok.isalpha()))
+        is_cap_entity = tok[0].isupper() and len(tok) >= 4 and tok[1:].islower()
+        if (has_digit and (any(ch.isalpha() for ch in tok) or has_punct or len(tok) >= 4)) or has_punct or is_camel_or_acr:
+            seen.add(low)
+            high.append(tok)
+        elif is_cap_entity:
+            seen.add(low)
+            high.append(tok)
+        elif len(tok) >= 5 and tok.isalpha():
+            seen.add(low)
+            normal.append(tok)
+    return (high + normal)[:max_terms]
+
+
+def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, db_path=None):
+    """Fast local FTS/SQLite lookup returning 0..3 compact {ev, time, fact} hits for new entities in answer."""
+    terms = extract_new_answer_terms(user_message, answer)
+    if not terms:
+        return []
+    path = db_path
+    if not path:
+        if not user:
+            return []
+        try:
+            from app.account_memory import account_db_name
+            name = account_db_name(str(user))
+            if not name:
+                return []
+            path = os.path.join("/data/skv/metadata_store", name + ".db")
+        except Exception:
+            return []
+    if not path or not os.path.isfile(path):
+        return []
+
+    own_full = str(own_event_id or "").strip()
+    own_short = own_full.split("::")[-1] if own_full else ""
+
+    import sqlite3
+    rows = []
+    conn = None
+    try:
+        conn = sqlite3.connect(path, timeout=3)
+        has_fts = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events_fts'").fetchone())
+        if has_fts:
+            fts_q = " OR ".join('"' + t.replace('"', "") + '"' for t in terms if t.replace('"', ""))
+            if fts_q:
+                try:
+                    rows = conn.execute(
+                        """SELECT m.rowid, m.event_id, m.time_str, m.essence, m.raw_dialogue
+                           FROM events_fts f
+                           JOIN event_metadata m ON m.event_id = f.event_id
+                           WHERE events_fts MATCH ?
+                           ORDER BY m.rowid DESC
+                           LIMIT 25""",
+                        (fts_q,),
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = []
+        if not rows:
+            clauses = []
+            params = []
+            for t in terms:
+                clauses.append("(raw_dialogue LIKE ? OR essence LIKE ?)")
+                like = "%" + t + "%"
+                params.extend([like, like])
+            if clauses:
+                try:
+                    rows = conn.execute(
+                        "SELECT rowid, event_id, time_str, essence, raw_dialogue FROM event_metadata WHERE "
+                        + " OR ".join(clauses) + " ORDER BY rowid DESC LIMIT 25",
+                        params,
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = []
+    except Exception:
+        return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    terms_low = [t.lower() for t in terms]
+    scored = []
+    seen_eids = set()
+    for rowid, eid, time_str, essence, raw_dialogue in rows:
+        eid_s = str(eid or "")
+        if not eid_s or eid_s in seen_eids:
+            continue
+        short_id = eid_s.split("::")[-1]
+        if own_full and (eid_s == own_full or short_id == own_short):
+            continue
+        raw_s = str(raw_dialogue or "")
+        if raw_s.startswith(("[archived]", "[lightweight]")):
+            continue
+        blob = (str(essence or "") + " " + raw_s).lower()
+        hits_n = sum(1 for t in terms_low if t in blob)
+        if hits_n <= 0:
+            continue
+        seen_eids.add(eid_s)
+        snippet_src = _SEAL_RE.sub("", raw_s or str(essence or ""))
+        snippet = re.sub(r"\s+", " ", snippet_src).strip()
+        if len(snippet) > 200:
+            snippet = snippet[:197].rstrip() + "..."
+        scored.append((hits_n, int(rowid or 0), {
+            "ev": short_id,
+            "time": str(time_str or ""),
+            "fact": snippet,
+        }))
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [item for _sc, _rid, item in scored[:min(int(limit or 3), 3)]]
+
+
+def shape_second_turn(resp, user="", user_message="", answer="", own_event_id="", db_path=None):
+    """T142: Lightweight 2nd turn (when answer/draft is provided).
+    Strips duplicate heavy context layers, ensures essential control fields, and attaches 0..3 answer_check hits."""
+    if not isinstance(resp, dict) or not str(answer or "").strip():
+        return resp
+    for k in SECOND_TURN_STRIP_KEYS:
+        resp.pop(k, None)
+    resp["updated"] = bool(resp.get("updated", False))
+    if not resp.get("server_time"):
+        resp["server_time"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+    checks = compute_answer_check(
+        user=user,
+        user_message=user_message,
+        answer=answer,
+        own_event_id=own_event_id or str(resp.get("event_id") or ""),
+        limit=3,
+        db_path=db_path,
+    )
+    if checks:
+        resp["answer_check"] = checks
+    else:
+        resp.pop("answer_check", None)
+    return resp
 
 
 def pick_cubes(items, proven_n=CUBE_PROVEN, fresh_n=CUBE_FRESH, cap=CUBE_MAX):

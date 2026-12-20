@@ -5098,82 +5098,15 @@ def feedback_submit(
 
 # ─── Board ──────────────────────────────────────────────────────────
 
-@mcp.tool()
-def board_list(history: int = 0, status: str = "") -> str:
-    """Your task board: items with status todo|doing|blocked|done|parked, priority (1 high..3 low), parent_id (subtask of),
-    waiting_for (who blocks it; "user" = waiting for the user), result + result_event for done items.
-    status="todo,doing" filters; history=N adds the last N changes. Change items with board_act."""
-    params: dict[str, Any] = {}
-    if USER:
-        params["user_id"] = USER
-    if history:
-        params["history"] = int(history)
-    if status:
-        params["status"] = status
-    d = _req("GET", "/board", params=params or None)
-    try:
-        idx = {x["id"]: x for x in (_req("POST", "/memory/source", _uid_body({"query": "index", "query_text": "index"})) or {}).get("index") or []}
-        bl = {k: v for k, v in idx.items() if k.startswith("board:")}
-        if isinstance(d, dict):
-            d["source_links"] = {k: {"src": v.get("src"), "status": v.get("status")} for k, v in bl.items()}
-            d["links_note"] = "Each item id board:<item_id>: memory_search(query=board:<item_id>) returns its creation/closing events."
-    except Exception:
-        pass
-    return _dumps(d)
+import tools_board as _tools_board
+_tools_board.register(mcp)
+board_list = _tools_board.board_list
+board_act = _tools_board.board_act
+map_query = _tools_board.map_query
 
 
-@mcp.tool()
-def board_act(
-    action: str,
-    item_id: str = "",
-    text: str = "",
-    title: str = "",
-    kind: str = "",
-    priority: int = 0,
-    parent_id: str = "",
-    waiting_for: str = "",
-    result: str = "",
-    event_id: str = "",
-    key: str = "",
-    agent_token: str = "",
-    session_id: str = "",
-    expected_rev: int = -1,
-    project: str = "",
-) -> str:
-    """Change the task board. Actions:
-    add (title, text, kind=task|note|resource, priority 1..3, parent_id, waiting_for; item_id optional, auto T01..) ->
-      new item, status todo (blocked if waiting_for). Linked to the latest turn event.
-    add_subtask (parent_id required + same fields as add).
-    update (item_id + any of title, text, priority, parent_id, waiting_for ("-" clears)).
-    start (item_id) -> doing.   block (item_id, waiting_for="user"|<who/what>) -> blocked.
-    done (item_id, result="<what was achieved>") -> done; result is REQUIRED; stores the closing turn event (event_id or latest).
-    park (item_id) -> parked (kept, out of the way).   reopen (item_id) -> todo.   remove (item_id).
-    Old names still work: edit=update, progress=start, undo=reopen, important/unimportant (priority 1/2).
-    Use it when the user asks to track/change/close something, when you start or finish board work, and when turn
-    shows board_hint "looks done?". Secrets only as [vault:name].
-    key="<idempotency key, e.g. the source ev id>": add with a key that already exists returns the old item (idempotent:true), adds nothing.
-    claim(item_id, expected_rev) before doing when several agents share the key; pass agent_token. 409 if another agent holds it. release frees it.
-    Any identified agent on this memory line may done or cancel; pinned rows stay. kind=result when finished, kind=handoff if you stop midway.
-    project=<slug> puts a new card in that folder. kind=folder creates the folder (and only that call does)."""
-    _stopped = _room_block(agent_token, session_id)
-    if _stopped:
-        return _stopped
-    body = _uid_body({"id": item_id, "action": action, "text": text, "title": title, "kind": kind,
-                      "priority": int(priority) if priority else None, "parent_id": parent_id, "waiting_for": waiting_for,
-                      "result": result, "event_id": _full_eid(event_id) if event_id else "", "key": key,
-                      "agent_token": agent_token or "", "session_id": session_id or "",
-                      "expected_rev": None if expected_rev in (-1, None) else int(expected_rev),
-                      "project": project or ""})
-    return _dumps(_req("POST", "/board", body))
 
 
-@mcp.tool()
-def map_query(project: str = "", q: str = "", depth: int = 1, include_archived: bool = False) -> str:
-    """Project map: skeleton of active nodes, or match id/title/aliases and 1..2 hop neighbors. POST /map/query."""
-    params = {"project": project or "", "q": q or "", "depth": int(depth or 1), "include_archived": bool(include_archived)}
-    if USER:
-        params["user_id"] = USER
-    return _dumps(_req("GET", "/map/query", params=params))
 
 
 @mcp.tool()
@@ -6228,6 +6161,7 @@ for _hn, _hh in (_B19_SUGGEST or {}).items():
         _prev = TOOL_HELP.get(_hn) or ""
         TOOL_HELP[_hn] = (_prev.rstrip() + "\n" + _hh).strip() if _prev else _hh
 _tools_drive.bind(globals())
+_tools_board.bind(globals())
 _slim_tools()
 _apply_public_meta()
 _install_wrappers()
@@ -6329,7 +6263,7 @@ class _McpSkvModule(_types_mod.ModuleType):
 
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
-        for mod in (_transport, _common, _auth, _tools_drive):
+        for mod in (_transport, _common, _auth, _tools_drive, _tools_board):
             if name in mod.__dict__:
                 mod.__dict__[name] = value
 

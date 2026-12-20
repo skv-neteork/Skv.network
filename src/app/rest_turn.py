@@ -585,7 +585,7 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
     return result
 
 
-def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids=""):
+def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids="", msg_ref=""):
     """T84 pack after the watch. Pops the stashed account id so it never leaves the server."""
     if not isinstance(res, dict):
         return res
@@ -618,6 +618,7 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
             "used_fact_ids": used_fact_ids or "",
             "used_ids": used_ids or "",
             "answer": answer_text or "",
+            "msg_ref": msg_ref or "",
             "l1_just_saved": bool(str(l1_summary or "").strip()),
             "l1_summary": l1_summary or "",
             "l2_summary": l2_summary or "",
@@ -895,7 +896,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                 except Exception:
                     pass
             was_blocked = isinstance(res, dict) and bool(res.get("board_note_blocked"))
-            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids)
+            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref)
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
             res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer)
@@ -903,13 +904,16 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
             if _ans_txt and isinstance(res, dict):
                 try:
                     from app.turn_layer import shape_second_turn as _shape_2nd
-                    _u2 = gu or ((_lookup_ro(key) or {}).get("user_id") if key else "") or ""
+                    _info2 = (_lookup_ro(key) or {}) if key else {}
+                    _u2 = gu or _info2.get("user_id") or ""
+                    _ch2 = _info2.get("chain_id") or ""
                     res = _shape_2nd(
                         res,
                         user=_u2,
                         user_message=user_message or "",
                         answer=_ans_txt,
                         own_event_id=str(res.get("event_id") or ""),
+                        chain_id=_ch2,
                     )
                 except Exception as _exc:
                     print("[rest_turn] second turn shape skipped: %s" % type(_exc).__name__, flush=True)

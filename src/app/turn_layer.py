@@ -164,9 +164,10 @@ def _is_summary_duty(item):
     return False
 
 
-def defer_summary_on_heavy_slot(resp, slot, step_one=False):
-    """Part A (T140 follow-up): on turns 8, 9, 10 defer summary_due and l1_overdue/summary_due duties to turns 1..7."""
-    if not isinstance(resp, dict) or not is_heavy_cadence_slot(slot, step_one=step_one):
+def suppress_same_turn_summary_due(resp):
+    """T142 polish: if L1 was just submitted on the 1st turn of this same message,
+    do not immediately dump the next 15-turn summary_due package on the 2nd turn."""
+    if not isinstance(resp, dict):
         return False
     changed = False
     if "summary_due" in resp:
@@ -181,6 +182,13 @@ def defer_summary_on_heavy_slot(resp, slot, step_one=False):
     return changed
 
 
+def defer_summary_on_heavy_slot(resp, slot, step_one=False):
+    """Part A (T140 follow-up): on turns 8, 9, 10 defer summary_due and l1_overdue/summary_due duties to turns 1..7."""
+    if not isinstance(resp, dict) or not is_heavy_cadence_slot(slot, step_one=step_one):
+        return False
+    return suppress_same_turn_summary_due(resp)
+
+
 SECOND_TURN_STRIP_KEYS = (
     "constitution_full",
     "constitution_manifest",
@@ -192,6 +200,7 @@ SECOND_TURN_STRIP_KEYS = (
     "project_map",
     "project_map_skeleton",
     "memory",
+    "ctx",
     "facts",
     "facts_seen",
     "facts_note",
@@ -262,8 +271,24 @@ def extract_new_answer_terms(user_message, answer, max_terms=6):
     return (high + normal)[:max_terms]
 
 
-def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, db_path=None):
-    """Fast local FTS/SQLite lookup returning 0..3 compact {ev, time, fact} hits for new entities in answer."""
+def _compact_snippet(text, prefix="", max_len=200):
+    snippet_src = _SEAL_RE.sub("", str(text or ""))
+    snippet = re.sub(r"\s+", " ", snippet_src).strip()
+    if prefix:
+        snippet = prefix + snippet
+    if len(snippet) > max_len:
+        snippet = snippet[: max_len - 3].rstrip() + "..."
+    return snippet
+
+
+def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, db_path=None, chain_id=None):
+    """Fast local SQLite lookup returning 0..3 compact {ev, time, fact} hits for new entities in answer.
+
+    Priority tiers (highest first):
+      3 = active unexpired TTL notes (board_items kind='note' with expires_at)
+      2 = fresh L1 summaries (summary_l1 table or L1 rows in event_metadata)
+      1 = recent facts (events_fts / event_metadata)
+    """
     terms = extract_new_answer_terms(user_message, answer)
     if not terms:
         return []
@@ -276,7 +301,8 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
             name = account_db_name(str(user))
             if not name:
                 return []
-            path = os.path.join("/data/skv/metadata_store", name + ".db")
+            base_dir = os.environ.get("SKV_METADATA_DIR") or "/data/skv/metadata_store"
+            path = os.path.join(base_dir, name + ".db")
         except Exception:
             return []
     if not path or not os.path.isfile(path):
@@ -284,44 +310,160 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
 
     own_full = str(own_event_id or "").strip()
     own_short = own_full.split("::")[-1] if own_full else ""
+    terms_low = [t.lower() for t in terms]
 
     import sqlite3
-    rows = []
+    scored = []
+    seen_eids = set()
     conn = None
     try:
         conn = sqlite3.connect(path, timeout=3)
-        has_fts = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events_fts'").fetchone())
-        if has_fts:
-            fts_q = " OR ".join('"' + t.replace('"', "") + '"' for t in terms if t.replace('"', ""))
-            if fts_q:
-                try:
-                    rows = conn.execute(
-                        """SELECT m.rowid, m.event_id, m.time_str, m.essence, m.raw_dialogue
-                           FROM events_fts f
-                           JOIN event_metadata m ON m.event_id = f.event_id
-                           WHERE events_fts MATCH ?
-                           ORDER BY m.rowid DESC
-                           LIMIT 25""",
-                        (fts_q,),
+
+        # Tier 3: active unexpired TTL notes from board_items
+        try:
+            has_board = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='board_items'").fetchone())
+            if has_board:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(board_items)")}
+                if "expires_at" in cols:
+                    sel_chain = "coalesce(chain_id, '')" if "chain_id" in cols else "''"
+                    sel_pin = "coalesce(pinned, 0)" if "pinned" in cols else "0"
+                    brows = conn.execute(
+                        f"SELECT rowid, item_id, coalesce(title,''), coalesce(body,''), coalesce(updated_at,''), "
+                        f"coalesce(expires_at,''), {sel_chain} "
+                        f"FROM board_items "
+                        f"WHERE coalesce(removed,0)=0 AND kind='note' AND {sel_pin}=0 "
+                        f"AND coalesce(expires_at,'')!='' "
+                        f"AND lower(coalesce(status,'')) NOT IN ('done','parked','cancelled','expired') "
+                        f"ORDER BY rowid DESC LIMIT 40"
                     ).fetchall()
-                except sqlite3.OperationalError:
-                    rows = []
-        if not rows:
-            clauses = []
-            params = []
-            for t in terms:
-                clauses.append("(raw_dialogue LIKE ? OR essence LIKE ?)")
-                like = "%" + t + "%"
-                params.extend([like, like])
-            if clauses:
-                try:
-                    rows = conn.execute(
-                        "SELECT rowid, event_id, time_str, essence, raw_dialogue FROM event_metadata WHERE "
-                        + " OR ".join(clauses) + " ORDER BY rowid DESC LIMIT 25",
-                        params,
-                    ).fetchall()
-                except sqlite3.OperationalError:
-                    rows = []
+                    is_prim = False
+                    ch_clean = str(chain_id or "").strip()
+                    if ch_clean in ("session",):
+                        ch_clean = ""
+                    if ch_clean and user:
+                        try:
+                            from app.board import is_primary_chain as _is_prim
+                            is_prim = _is_prim(str(user), ch_clean)
+                        except Exception:
+                            is_prim = False
+                    try:
+                        from app.board import _is_expired as _ttl_expired
+                    except Exception:
+                        _ttl_expired = None
+                    for rowid, iid, title, body, upd, exp, item_ch in brows:
+                        if _ttl_expired and _ttl_expired(exp):
+                            continue
+                        if ch_clean:
+                            ich = str(item_ch or "").strip()
+                            if ich and ich != ch_clean:
+                                continue
+                            if not ich and not is_prim:
+                                continue
+                        blob = (title + " " + body).lower()
+                        hits_n = sum(1 for t in terms_low if t in blob)
+                        if hits_n <= 0:
+                            continue
+                        ev_key = str(iid or "")
+                        if not ev_key or ev_key in seen_eids:
+                            continue
+                        seen_eids.add(ev_key)
+                        text = (title + ": " + body).strip(": ") if title else body
+                        scored.append((3, hits_n, int(rowid or 0), {
+                            "ev": ev_key,
+                            "time": str(upd or exp or ""),
+                            "fact": _compact_snippet(text, prefix="[ttl_note] "),
+                        }))
+        except Exception:
+            pass
+
+        # Tier 2: fresh L1 summaries from summary_l1
+        try:
+            has_l1 = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='summary_l1'").fetchone())
+            if has_l1:
+                l1_rows = conn.execute(
+                    "SELECT rowid, coalesce(session_id,''), coalesce(topic,''), coalesce(summary_text,''), coalesce(created_at,'') "
+                    "FROM summary_l1 ORDER BY rowid DESC LIMIT 20"
+                ).fetchall()
+                for rowid, sid, topic, stext, created_at in l1_rows:
+                    blob = (topic + " " + stext).lower()
+                    hits_n = sum(1 for t in terms_low if t in blob)
+                    if hits_n <= 0:
+                        continue
+                    ev_key = "l1_%s" % rowid
+                    if ev_key in seen_eids:
+                        continue
+                    seen_eids.add(ev_key)
+                    src_txt = (topic + ": " + stext).strip(": ") if topic else stext
+                    scored.append((2, hits_n, int(rowid or 0), {
+                        "ev": ev_key,
+                        "time": str(created_at or ""),
+                        "fact": _compact_snippet(src_txt, prefix="[L1] "),
+                    }))
+        except Exception:
+            pass
+
+        # Tier 1: recent facts from events_fts / event_metadata (L1-kind rows promoted to tier 2)
+        rows = []
+        has_em = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_metadata'").fetchone())
+        if has_em:
+            em_cols = {r[1] for r in conn.execute("PRAGMA table_info(event_metadata)")}
+            kind_sel = "coalesce(m.kind,'')" if "kind" in em_cols else "''"
+            kind_sel_plain = "coalesce(kind,'')" if "kind" in em_cols else "''"
+            has_fts = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events_fts'").fetchone())
+            if has_fts:
+                fts_q = " OR ".join('"' + t.replace('"', "") + '"' for t in terms if t.replace('"', ""))
+                if fts_q:
+                    try:
+                        rows = conn.execute(
+                            f"""SELECT m.rowid, m.event_id, m.time_str, m.essence, m.raw_dialogue, {kind_sel}
+                               FROM events_fts f
+                               JOIN event_metadata m ON m.event_id = f.event_id
+                               WHERE events_fts MATCH ?
+                               ORDER BY m.rowid DESC
+                               LIMIT 25""",
+                            (fts_q,),
+                        ).fetchall()
+                    except sqlite3.OperationalError:
+                        rows = []
+            if not rows:
+                clauses = []
+                params = []
+                for t in terms:
+                    clauses.append("(raw_dialogue LIKE ? OR essence LIKE ?)")
+                    like = "%" + t + "%"
+                    params.extend([like, like])
+                if clauses:
+                    try:
+                        rows = conn.execute(
+                            f"SELECT rowid, event_id, time_str, essence, raw_dialogue, {kind_sel_plain} FROM event_metadata WHERE "
+                            + " OR ".join(clauses) + " ORDER BY rowid DESC LIMIT 25",
+                            params,
+                        ).fetchall()
+                    except sqlite3.OperationalError:
+                        rows = []
+        for rowid, eid, time_str, essence, raw_dialogue, row_kind in rows:
+            eid_s = str(eid or "")
+            if not eid_s or eid_s in seen_eids:
+                continue
+            short_id = eid_s.split("::")[-1]
+            if own_full and (eid_s == own_full or short_id == own_short):
+                continue
+            raw_s = str(raw_dialogue or "")
+            if raw_s.startswith(("[archived]", "[lightweight]")):
+                continue
+            blob = (str(essence or "") + " " + raw_s).lower()
+            hits_n = sum(1 for t in terms_low if t in blob)
+            if hits_n <= 0:
+                continue
+            seen_eids.add(eid_s)
+            rk = str(row_kind or "").strip().lower()
+            is_l1_ev = rk == "l1" or short_id.lower().startswith("l1") or str(essence or "").startswith("[L1]")
+            tier = 2 if is_l1_ev else 1
+            scored.append((tier, hits_n, int(rowid or 0), {
+                "ev": short_id,
+                "time": str(time_str or ""),
+                "fact": _compact_snippet(raw_s or str(essence or "")),
+            }))
     except Exception:
         return []
     finally:
@@ -331,38 +473,11 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
             except Exception:
                 pass
 
-    terms_low = [t.lower() for t in terms]
-    scored = []
-    seen_eids = set()
-    for rowid, eid, time_str, essence, raw_dialogue in rows:
-        eid_s = str(eid or "")
-        if not eid_s or eid_s in seen_eids:
-            continue
-        short_id = eid_s.split("::")[-1]
-        if own_full and (eid_s == own_full or short_id == own_short):
-            continue
-        raw_s = str(raw_dialogue or "")
-        if raw_s.startswith(("[archived]", "[lightweight]")):
-            continue
-        blob = (str(essence or "") + " " + raw_s).lower()
-        hits_n = sum(1 for t in terms_low if t in blob)
-        if hits_n <= 0:
-            continue
-        seen_eids.add(eid_s)
-        snippet_src = _SEAL_RE.sub("", raw_s or str(essence or ""))
-        snippet = re.sub(r"\s+", " ", snippet_src).strip()
-        if len(snippet) > 200:
-            snippet = snippet[:197].rstrip() + "..."
-        scored.append((hits_n, int(rowid or 0), {
-            "ev": short_id,
-            "time": str(time_str or ""),
-            "fact": snippet,
-        }))
-    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    return [item for _sc, _rid, item in scored[:min(int(limit or 3), 3)]]
+    scored.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    return [item for _tier, _sc, _rid, item in scored[:min(int(limit or 3), 3)]]
 
 
-def shape_second_turn(resp, user="", user_message="", answer="", own_event_id="", db_path=None):
+def shape_second_turn(resp, user="", user_message="", answer="", own_event_id="", db_path=None, chain_id=None):
     """T142: Lightweight 2nd turn (when answer/draft is provided).
     Strips duplicate heavy context layers, ensures essential control fields, and attaches 0..3 answer_check hits."""
     if not isinstance(resp, dict) or not str(answer or "").strip():
@@ -379,6 +494,7 @@ def shape_second_turn(resp, user="", user_message="", answer="", own_event_id=""
         own_event_id=own_event_id or str(resp.get("event_id") or ""),
         limit=3,
         db_path=db_path,
+        chain_id=chain_id,
     )
     if checks:
         resp["answer_check"] = checks

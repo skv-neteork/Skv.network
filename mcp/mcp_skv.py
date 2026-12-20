@@ -2200,7 +2200,31 @@ turn_stats = _tools_turn.turn_stats
 
 
 
-def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap="", note="-"):
+def _turn_user_and_chain():
+    """Resolve (memory_user_id, chain_id) for the active MCP turn."""
+    info = {}
+    try:
+        got = _tr().get("room_info") or {}
+        if isinstance(got, dict):
+            info = got
+    except Exception:
+        info = {}
+    chain = str(info.get("chain_id") or "").strip()
+    user = str(info.get("user_id") or "").strip()
+    if not user:
+        try:
+            caller = _caller_id() or ""
+        except Exception:
+            caller = ""
+        try:
+            from app.ctx_lists import memory_user
+            user = memory_user(_active_key(), fallback=caller) or caller
+        except Exception:
+            user = caller
+    return user, chain
+
+
+def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap="", note="-", msg_ref="", answer=""):
     """Fact diet, window, duties, desk and next_step. After _bl_add so the language rule is visible. Never fails the turn."""
     try:
         o = json.loads(res) if isinstance(res, str) else res
@@ -2214,6 +2238,8 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "user": _caller_id() or "",
             "session": session_id or "mcp",
             "message": user_message or "",
+            "msg_ref": msg_ref or "",
+            "answer": answer or "",
             "topic_query": str(o.pop("_topic_query", "") or "") or _topic_q.get(),
             "duty": duty or "",
             "duty_reason": duty_reason or "",
@@ -2289,6 +2315,14 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         pass
     if isinstance(o, dict):
         o.pop("_mem_v2_done", None)
+        if str(answer or "").strip():
+            try:
+                from app.turn_layer import SECOND_TURN_STRIP_KEYS as _ST_KEYS
+                for _k in _ST_KEYS:
+                    o.pop(_k, None)
+            except Exception:
+                o.pop("facts", None)
+                o.pop("memory", None)
     return _dumps(o)
 
 

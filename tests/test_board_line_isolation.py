@@ -255,6 +255,50 @@ class BoardLineIsolationTests(unittest.TestCase):
         res = board.act(self.uid, "", "add", "first tire task", "task", "First tire task", project="inbox", chain_id=self.secondary_chain)
         self.assertEqual(res["item"]["chain_id"], self.secondary_chain)
 
+    def test_active_project_recovers_from_empty_unpinned_inbox_preserving_isolation_and_pin(self):
+        # Seed 'skv' folder with open tasks & notes on primary_chain; leave 'inbox' with 0 open items
+        board.act(self.uid, "", "add", "SKV folder", "folder", "SKV Network", project="skv", chain_id=self.primary_chain)
+        board.act(self.uid, "", "add", "Polish live turn bugs", "task", "Polish live turn", project="skv", chain_id=self.primary_chain)
+        board.act(self.uid, "", "add", "Keep TTL notes fresh", "note", "TTL note", project="skv", ttl="24h", chain_id=self.primary_chain)
+
+        # Simulate stale persisted unpinned active_project='inbox' from before primary_chain_id fix
+        board._sess_save(self.uid, "s_stale", "inbox", "oldhash", 5, 1, layer_shown=1, pinned=0, layer_base=1, proj_h="p0")
+
+        # Turn with generic message (no project trigger) on primary_chain must recover to 'skv'
+        res_prim = board.apply_turn(
+            self.uid,
+            user_message="доброе утро, что делаем сегодня?",
+            note="-",
+            session_id="s_stale",
+            chain_id=self.primary_chain,
+        )
+        self.assertEqual(res_prim["active_project"], "skv")
+        self.assertIn("skv (", res_prim["project_folder"])
+        self.assertIn("open:1 tasks, 1 notes", res_prim["project_folder"])
+
+        # Isolated empty secondary chain (e.g. tire-shop) must STILL see 0 tasks and 'inbox'
+        res_sec = board.apply_turn(
+            self.uid,
+            user_message="доброе утро, что делаем сегодня?",
+            note="-",
+            session_id="s_sec_empty",
+            chain_id=self.secondary_chain,
+        )
+        self.assertEqual(res_sec["active_project"], "inbox")
+        self.assertIn("open:0 tasks, 0 notes", res_sec["project_folder"])
+
+        # Explicitly pinned 'inbox' on primary_chain must be preserved (never overridden)
+        board._sess_save(self.uid, "s_pinned_inbox", "inbox", "h1", 2, 1, layer_shown=1, pinned=1, layer_base=1, proj_h="p1")
+        res_pin = board.apply_turn(
+            self.uid,
+            user_message="доброе утро",
+            note="-",
+            session_id="s_pinned_inbox",
+            chain_id=self.primary_chain,
+        )
+        self.assertEqual(res_pin["active_project"], "inbox")
+        self.assertTrue(res_pin.get("pinned"))
+
 
 if __name__ == "__main__":
     unittest.main()

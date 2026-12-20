@@ -813,7 +813,7 @@ def _db(path):
 
 
 def _load_sess(db, user, session):
-    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None, "layer_base": None, "last_at": 0, "empty_recap_step": 0}
+    empty = {"desk_h": "", "dig_h": "", "lang_h": "", "prof_h": "", "core_sent": 0, "seen": [], "duty": {}, "layer_shown": None, "layer_base": None, "last_at": 0, "empty_recap_step": 0, "last_l1_msg_key": ""}
     if not db:
         return empty, False
     try:
@@ -869,6 +869,7 @@ def _load_sess(db, user, session):
         "layer_base": layer_base,
         "last_at": float((raw_seen or {}).get("last_at") or 0) if isinstance(raw_seen, dict) else 0,
         "empty_recap_step": int((raw_seen or {}).get("empty_recap_step") or 0) if isinstance(raw_seen, dict) else 0,
+        "last_l1_msg_key": str((raw_seen or {}).get("last_l1_msg_key") or "") if isinstance(raw_seen, dict) else "",
     }, True
 
 
@@ -929,6 +930,8 @@ def _seen_blob(st):
             blob["last_at"] = float(st.get("last_at") or 0)
         if st.get("empty_recap_step"):
             blob["empty_recap_step"] = 1
+        if st.get("last_l1_msg_key"):
+            blob["last_l1_msg_key"] = str(st.get("last_l1_msg_key") or "")[:180]
         return blob
     return list(st.get("seen") or [])[-_SEEN_CAP:]
 
@@ -1559,9 +1562,21 @@ def _finish(resp, ctx):
     if ctx.get("closed"):
         closed.update(ctx["closed"])
     prev_duty_counts = dict(st.get("duty") or {})
+    _ref_k = str(ctx.get("msg_ref") or "").strip()
+    _msg_k = re.sub(r"\s+", " ", str(ctx.get("message") or "").strip().lower())[:160]
+    _l1_msg_key = ("ref:" + _ref_k) if _ref_k else (("msg:" + _msg_k) if _msg_k else "")
+    _is_second_turn = bool(str(ctx.get("answer") or "").strip())
+    _l1_just_here = bool(
+        ctx.get("l1_just_saved")
+        or str(ctx.get("l1_summary") or "").strip()
+        or resp.get("_summary_posted")
+        or resp.get("l1_closed")
+    )
+    if _l1_just_here and _l1_msg_key:
+        st["last_l1_msg_key"] = _l1_msg_key
     slot = {}
     try:
-        from app.turn_layer import cadence_slot, auto_step_one, defer_summary_on_heavy_slot
+        from app.turn_layer import cadence_slot, auto_step_one, defer_summary_on_heavy_slot, suppress_same_turn_summary_due
         auto = auto_step_one(
             st, recap=ctx.get("recap"), first=first, existed=existed,
             now=ctx.get("now"),
@@ -1574,6 +1589,8 @@ def _finish(resp, ctx):
         profile_due = bool(slot.get("profile"))
         project_due = bool(slot.get("project"))
         defer_summary_on_heavy_slot(resp, slot, step_one=step_one)
+        if _is_second_turn and _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
+            suppress_same_turn_summary_due(resp)
     except Exception:
         step_one = first or compressed or bool(compressed_at)
         profile_due = step_one
@@ -1824,6 +1841,8 @@ def _finish(resp, ctx):
         pass
     if resp.get("l1_closed") or resp.get("l1_snoozed"):
         closed_now["l1"] = True
+        if _l1_msg_key and resp.get("l1_closed"):
+            st["last_l1_msg_key"] = _l1_msg_key
     if resp.get("l2_closed") or resp.get("l2_snoozed"):
         closed_now["l2"] = True
     if ctx.get("_profile_closed") or resp.get("profile_applied"):

@@ -1259,6 +1259,49 @@ def session_project(uid, session_id):
         return ""
 
 
+def _fallback_active_project(uid, chain_id=None, now=None):
+    """When unpinned active_project would land on an empty 'inbox', recover to the
+    most active visible project on this chain_id (preserving chain isolation)."""
+    try:
+        all_items = items(uid, True, chain_id=chain_id, now=now)
+    except Exception:
+        return "inbox"
+    stats = {}
+    for it in all_items:
+        slug = (it.get("project") or "inbox").strip().lower() or "inbox"
+        kind = it.get("kind") or ""
+        status = it.get("status") or ""
+        is_open_task = kind == "task" and status in OPEN
+        is_open_note = (
+            kind in ("note", "resource")
+            and not int(it.get("pinned") or 0)
+            and status not in _CLOSED
+            and not _is_expired(it.get("expires_at"), now=now)
+        )
+        if not is_open_task and not is_open_note:
+            continue
+        cur = stats.setdefault(slug, [0, 0, ""])
+        if is_open_task:
+            cur[0] += 1
+        else:
+            cur[1] += 1
+        upd = str(it.get("updated_at") or "")
+        if upd > cur[2]:
+            cur[2] = upd
+    inbox_s = stats.get("inbox")
+    if inbox_s and (inbox_s[0] + inbox_s[1]) > 0:
+        return "inbox"
+    candidates = [
+        (v[0] + v[1], v[0], v[2], slug)
+        for slug, v in stats.items()
+        if slug != "inbox" and (v[0] + v[1]) > 0
+    ]
+    if not candidates:
+        return "inbox"
+    candidates.sort(reverse=True)
+    return candidates[0][3]
+
+
 def detect_project(uid, message, search_as, note, prev_project, pinned=False, chain_id=None):
     parsed = note if isinstance(note, dict) else parse_note(coerce_note(note, ""))
     if parsed.get("op") == "switch" and _folder_exists(uid, parsed.get("project") or "", chain_id=chain_id):
@@ -1278,9 +1321,9 @@ def detect_project(uid, message, search_as, note, prev_project, pinned=False, ch
     guess = _trigger_project(uid, (message or "") + " " + (blob_sa or ""), chain_id=chain_id)
     if guess:
         return guess
-    if prev_project and _folder_exists(uid, prev_project, chain_id=chain_id):
+    if prev_project and prev_project != "inbox" and _folder_exists(uid, prev_project, chain_id=chain_id):
         return prev_project
-    return "inbox"
+    return _fallback_active_project(uid, chain_id=chain_id)
 
 
 def _block(reason, code=""):

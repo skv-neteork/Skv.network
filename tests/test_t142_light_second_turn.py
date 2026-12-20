@@ -495,5 +495,202 @@ class TestPartB2MsgRefUpsert(unittest.TestCase):
             self.assertNotIn("Draft release tag is v1.0.", stored[2])
 
 
+class TestT142PolishLiveFixes(unittest.TestCase):
+    """T142 live-production polish:
+    1) answer_check prioritizes TTL notes > fresh L1s > recent facts (skipping expired TTL notes).
+    2) MCP 2nd turn strips duplicate facts before _dumps and preserves answer_check.
+    3) No immediate 15-turn summary_due dump on 2nd turn when L1 was just accepted on 1st turn of same msg_ref.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "polish_user.db")
+        AM.ensure_user_db("polish_user", base_dir=self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_answer_check_prioritizes_ttl_notes_then_fresh_l1_then_recent_facts(self):
+        from app import board, shelves
+        old_base = shelves.BASE_DIR
+        shelves.BASE_DIR = self.tmp.name
+        shelves._ready.clear()
+        try:
+            # Seed active unexpired TTL note + expired TTL note on ZetaRouter99
+            board.act(
+                "polish_user", "", "add",
+                "ZetaRouter99 failover IP is 10.77.0.9 until maintenance ends",
+                "note", "ZetaRouter99 TTL",
+                ttl="24h",
+            )
+            c = sqlite3.connect(self.db_path)
+            try:
+                c.execute(
+                    "INSERT INTO board_items (item_id, kind, title, body, status, updated_at, removed, important, pinned, expires_at, project, chain_id) "
+                    "VALUES (?, 'note', ?, ?, 'todo', '2026-12-01T00:00:00Z', 0, 0, 0, '2020-01-01T00:00:00Z', 'skv', '')",
+                    ("N_EXP", "ZetaRouter99 expired", "ZetaRouter99 old expired note"),
+                )
+                c.execute(
+                    "INSERT INTO summary_l1 (session_id, user_id, topic, summary_text, summary_json, message_count, created_at) "
+                    "VALUES ('s1', 'polish_user', 'ZetaRouter99', 'Fresh L1: ZetaRouter99 firmware upgraded to v4.2', '{}', 10, '2026-12-20 20:00:00')"
+                )
+                c.commit()
+            finally:
+                c.close()
+
+            AM.queue_turn(
+                self.tmp.name, "polish_user", "polish_user::ev_fact_1",
+                "ZetaRouter99 status?", "ZetaRouter99 port 8443 active.",
+            )
+            AM.queue_turn(
+                self.tmp.name, "polish_user", "polish_user::ev_fact_2",
+                "ZetaRouter99 logs?", "ZetaRouter99 rotated logs.",
+            )
+
+            hits = L.compute_answer_check(
+                user="polish_user",
+                user_message="Check the gateway",
+                answer="Traffic now routes through ZetaRouter99.",
+                own_event_id="polish_user::ev_own",
+                limit=3,
+                db_path=self.db_path,
+            )
+            self.assertEqual(len(hits), 3)
+            self.assertTrue(hits[0]["fact"].startswith("[ttl_note] "), hits[0])
+            self.assertNotEqual(hits[0]["ev"], "N_EXP")
+            self.assertTrue(hits[1]["fact"].startswith("[L1] "), hits[1])
+            self.assertIn(hits[2]["ev"], ("ev_fact_1", "ev_fact_2"))
+        finally:
+            shelves.BASE_DIR = old_base
+            shelves._ready.clear()
+
+    def test_mcp_t84_pack_and_second_turn_strip_facts_and_keep_answer_check(self):
+        import json
+        mcp_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "mcp"))
+        if mcp_dir not in sys.path:
+            sys.path.insert(0, mcp_dir)
+        import mcp_skv
+
+        AM.queue_turn(
+            self.tmp.name, "polish_user", "polish_user::ev_ac_1",
+            "OrionGateway config?", "OrionGateway uses TLS 1.3 on port 9443.",
+        )
+
+        # Build a bulky 2nd-turn payload with 12 duplicate facts (>9000 chars if unstripped)
+        big_facts = [
+            {"ev": f"ev_old_{i}", "time": "2026-12-20", "fact": f"Duplicate old memory #{i} " + ("x" * 700)}
+            for i in range(12)
+        ]
+        raw_in = json.dumps({
+            "verdict": "pass",
+            "saved": True,
+            "updated": True,
+            "event_id": "polish_user::ev_now",
+            "seal": "🔐 SKV | #501·abcd | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]",
+            "facts": big_facts,
+            "memory": {"hits": [{"ev": "ev_old_0", "text": "dup"}]},
+            "board": {"project": "skv", "lines": ["T1"]},
+            "profile": [{"id": "p1", "text": "rule"}],
+        }, ensure_ascii=False)
+
+        pack_db = os.path.join(self.tmp.name, "mcp_pack.db")
+        with mock.patch.dict(os.environ, {"SKV_TURN_PACK_DB": pack_db, "SKV_METADATA_DIR": self.tmp.name}), \
+             mock.patch.object(mcp_skv, "_caller_id", return_value="polish_user"), \
+             mock.patch.object(mcp_skv, "_ctx_attach", side_effect=lambda o, *a, **kw: o.update({"facts": big_facts, "memory": {"hits": [{"ev": "ev_old_0"}]}})):
+            packed_str = mcp_skv._t84_pack(
+                raw_in, "Check gateway", "s_mcp", "", "", "", "", False, "", "",
+                msg_ref="t3091u", answer="Updated OrionGateway certificate.",
+            )
+            # Must remain valid JSON (not truncated by RESP_LIMIT) and have facts/memory stripped
+            parsed = json.loads(packed_str)
+            for k in ("facts", "memory", "board", "profile"):
+                self.assertNotIn(k, parsed, f"{k} leaked from _t84_pack on 2nd turn")
+
+            # Now run shape_second_turn as MCP wrapper does and verify answer_check survives
+            shaped = L.shape_second_turn(
+                parsed,
+                user="polish_user",
+                user_message="Check gateway",
+                answer="Updated OrionGateway certificate.",
+                own_event_id="polish_user::ev_now",
+                db_path=self.db_path,
+            )
+            final_str = mcp_skv._dumps(shaped)
+            final_obj = json.loads(final_str)
+            self.assertNotIn("facts", final_obj)
+            self.assertIn("answer_check", final_obj)
+            self.assertEqual(final_obj["answer_check"][0]["ev"], "ev_ac_1")
+
+    def test_no_immediate_summary_due_dump_on_second_turn_after_l1_on_same_msg_ref(self):
+        from app.turn_pack import core as tp_core
+        pack_db = os.path.join(self.tmp.name, "tp_l1_same_msg.db")
+
+        # 1st turn of msg_ref="t3091u": L1 summary submitted & accepted (no answer yet)
+        r1 = {
+            "mode": "context",
+            "verdict": "pass",
+            "saved": False,
+            "_summary_posted": True,
+            "l1_closed": True,
+            "facts": [],
+            "duties": [],
+        }
+        tp_core.finish(r1, {
+            "db": pack_db,
+            "user": "u_l1_same",
+            "session": "s_l1_same",
+            "message": "Ship the hotfix",
+            "msg_ref": "t3091u",
+            "l1_just_saved": True,
+            "l1_summary": "Covered previous 15 turns.",
+            "answer": "",
+        })
+
+        # 2nd turn of SAME msg_ref="t3091u" (with answer): backend tries to dump next 15-turn backlog
+        backlog_pkg = {
+            "l1": "Summarize next 15 turns",
+            "l1_source_event_ids": [f"ev_{i}" for i in range(15)],
+        }
+        r2 = {
+            "verdict": "pass",
+            "saved": True,
+            "event_id": "u_l1_same::ev_now",
+            "seal": "🔐 SKV | #12·aaaa | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]",
+            "summary_due": dict(backlog_pkg),
+            "duties": [{"id": "l1_overdue", "text": "Summarize next 15 turns"}],
+            "facts": [],
+        }
+        tp_core.finish(r2, {
+            "db": pack_db,
+            "user": "u_l1_same",
+            "session": "s_l1_same",
+            "message": "Ship the hotfix",
+            "msg_ref": "t3091u",
+            "answer": "Hotfix shipped cleanly.",
+        })
+        self.assertNotIn("summary_due", r2, "2nd turn of same msg_ref must not dump next summary_due right after L1")
+        for d in (r2.get("duties") or []):
+            self.assertFalse(L._is_summary_duty(d), f"summary duty leaked on 2nd turn: {d}")
+
+        # Next user message (msg_ref="t3092u"): backlog batch MUST arrive normally
+        r3 = {
+            "mode": "context",
+            "verdict": "pass",
+            "saved": False,
+            "summary_due": dict(backlog_pkg),
+            "duties": [],
+            "facts": [],
+        }
+        tp_core.finish(r3, {
+            "db": pack_db,
+            "user": "u_l1_same",
+            "session": "s_l1_same",
+            "message": "Now check metrics",
+            "msg_ref": "t3092u",
+            "answer": "",
+        })
+        self.assertIn("summary_due", r3, "next user message must receive the queued summary_due backlog")
+
+
 if __name__ == "__main__":
     unittest.main()

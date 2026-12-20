@@ -327,7 +327,7 @@ def court_cases():
         return "Court: error " + str(e)[:100]
     new = [r for r in rows if r[3] < 24]; old = [r for r in rows if r[3] >= 24]
     f = lambda r: "  #%s %s %sh %s" % (r[0], r[1], r[3], r[2])
-    return ("Court: %d open cases (%d new, %d older), queue %d. Page: https://skv.network/court\n" % (len(rows), len(new), len(old), q)
+    return ("Court: %d open cases (%d new, %d older), queue %d.\n" % (len(rows), len(new), len(old), q)
             + ("New:\n" + "\n".join(map(f, new)) + "\n" if new else "") + ("Older (oldest first):\n" + "\n".join(map(f, old[:30])) + "\n" if old else ""))
 
 

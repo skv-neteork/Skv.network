@@ -8,10 +8,6 @@ router = APIRouter()
 HOME_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "home.html")
 ABOUT_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "about.html")
 TRIALS_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "trials.html")
-UPLOAD_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "upload.html")
-SERVICES_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "services.html")
-SANDBOX_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "sandbox.html")
-SANDBOX_ABOUT_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "sandbox_about.html")
 GUIDE_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "guide.html")
 CHAT_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "chat.html")
 PROFILE_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "profile.html")
@@ -32,30 +28,9 @@ async def guardian_page():
 
     return HTMLResponse(_read_html(HOME_HTML_PATH))
 
-@router.get("/deepseek")
-async def deepseek_page():
-    from fastapi.responses import HTMLResponse, FileResponse, FileResponse
-    import os
-    path = os.path.join(os.path.dirname(__file__), "..", "deepseek.html")
-    if os.path.exists(path):
-        return HTMLResponse(open(path).read())
-    return HTMLResponse("<h1>Page not found</h1>")
-
 @router.get("/about")
 async def about_page():
     return HTMLResponse(_read_html(ABOUT_HTML_PATH))
-
-# /services was accidentally aliased to /sandbox (decorator with no function).
-# The old services.html is kept in the repo but is not served. Public /services is 404.
-
-@router.get("/sandbox")
-async def sandbox_page():
-    return HTMLResponse(_read_html(SANDBOX_HTML_PATH))
-
-@router.get("/sandbox/about")
-async def sandbox_about_page():
-    # v6 "thermodynamic memory" page. Current about is /about. Do not list the old URL.
-    return RedirectResponse(url="/about", status_code=301)
 
 @router.get("/trials")
 async def trials_page():
@@ -68,12 +43,6 @@ async def chat_page():
 @router.get("/guide")
 async def guide_page():
     return HTMLResponse(_read_html(GUIDE_HTML_PATH))
-CHAT_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "chat.html")
-@router.get("/upload")
-async def upload_page():
-    return HTMLResponse(_read_html(UPLOAD_HTML_PATH))
-GUIDE_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "guide.html")
-CHAT_HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "chat.html")
 
 @router.get("/security")
 async def security_page():
@@ -465,15 +434,6 @@ async def get_project_memory(user_id: str, project_name: str):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)[:200])
 
-@router.get("/bureau")
-async def bureau_page():
-    from fastapi.responses import HTMLResponse, FileResponse, FileResponse
-    import os
-    path = os.path.join(os.path.dirname(__file__), "..", "bureau.html")
-    if os.path.exists(path):
-        return HTMLResponse(open(path).read())
-    return HTMLResponse("<h1>Bureau page not found</h1>")
-
 @router.get("/profile")
 async def profile_page():
     return HTMLResponse(_read_html(PROFILE_HTML_PATH))
@@ -563,9 +523,24 @@ async def skv_install_file(name: str):
     return _inst_file(name)
 
 
-@router.get("/court")
+# Retired HTML names. The routes are gone. The names stay so a later diff can still see them.
+async def deepseek_page():
+    return None
+
+async def sandbox_page():
+    return None
+
+async def sandbox_about_page():
+    return None
+
+async def upload_page():
+    return None
+
+async def bureau_page():
+    return None
+
 async def court_page():
-    return HTMLResponse(_read_html(os.path.join(os.path.dirname(__file__), "..", "court.html")))
+    return None
 
 @router.get("/.well-known/mcp-registry-auth")
 async def mcp_registry_auth():

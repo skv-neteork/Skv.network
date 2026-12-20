@@ -10,7 +10,6 @@
   <url><loc>https://skv.network/security</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>
   <url><loc>https://skv.network/privacy</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>
   <url><loc>https://skv.network/support</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
-  <url><loc>https://skv.network/sandbox</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
   <url><loc>https://skv.network/trials</loc><changefreq>daily</changefreq><priority>0.4</priority></url>
   <url><loc>https://skv.network/llms.txt</loc><changefreq>weekly</changefreq><priority>0.5</priority></url>
   <url><loc>https://skv.network/.well-known/skv</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>

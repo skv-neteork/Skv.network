@@ -77,7 +77,8 @@ def test_sitemap_robots_llms_agree():
     main = _text(APP / "main.py")
     assert 'os.path.join(os.path.dirname(__file__), "downloads", "sitemap.xml")' in main
     pages = _text(APP / "routers" / "pages.py")
-    assert 'return RedirectResponse(url="/about", status_code=301)' in pages
+    for gone in ("/sandbox", "/sandbox/about", "/upload", "/bureau", "/deepseek", "/court"):
+        assert '@router.get("%s")' % gone not in pages, gone
 
 
 def test_files_served_with_200():

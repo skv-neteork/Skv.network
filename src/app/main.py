@@ -216,8 +216,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Disable caching for HTML pages
         if request.url.path.endswith('.html') or request.url.path in [
             "/", "/trials", "/evolver", "/guide", "/about", "/connect", "/features", "/integrations",
-            "/privacy", "/security", "/support", "/profile", "/sandbox",
-            "/chat", "/guardian", "/upload",
+            "/privacy", "/security", "/support", "/profile",
+            "/chat", "/guardian",
         ]:
             response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
             response.headers["Pragma"] = "no-cache"
@@ -227,8 +227,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             response.headers["Cache-Control"] = "no-store"
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         if request.url.path in {
-            "/chat", "/guardian", "/upload", "/bureau", "/deepseek",
-            "/evolver", "/court", "/services",
+            "/chat", "/guardian",
+            "/evolver", "/services",
         }:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         response.headers["Content-Security-Policy"] = "default-src 'self' https://chat.deepseek.com https://cdnjs.cloudflare.com; script-src 'self' 'unsafe-inline' cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' cdnjs.cloudflare.com fonts.googleapis.com fonts.gstatic.com; connect-src 'self' https://chat.deepseek.com; font-src 'self' fonts.gstatic.com cdnjs.cloudflare.com"

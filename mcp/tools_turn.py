@@ -122,7 +122,7 @@ def _turn_hits(user_message, query, search_as, lines, sensitive_list, compact=Fa
                         break
                 if best:
                     extra = tc.neighbours(conn, best, topic)
-            limit = tc.turn_rank_limit(compact) if hasattr(tc, "turn_rank_limit") else 5
+            limit = tc.PACK_RANK if (hasattr(tc, "pack_2400_enabled") and tc.pack_2400_enabled()) else 5
             hits = tc.rank(list(hits) + layers + extra, topic, echoes, multi, limit=limit)
             if plan.get("recency_h"):
                 hits = tc.rerank_recency(hits, q, plan["recency_h"])
@@ -292,6 +292,8 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
     compressed=true after step_zero or a context compress (server also auto-fires step_one after a long gap).
     Loop: check facts (search more if thin), close duty_now, put hits in used_ids, end with the seal.
     note: remind <when> <text> / remind done <id>. recap=[{ref,user,answer}]."""
+    # Backwards-compatible: accept and ignore legacy compact parameter.
+    compact = False
     _dn_tok = None
     try:
         from app import duty_now as _dn
@@ -336,6 +338,7 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
 
 
 def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reason, task_done, critical, lines, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, msg_ref, note, recap, verbose, search_as, agent_token, context_state, kind, l1_task, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, l1_ok, l1_edit, l2_ok, l2_edit, duty_status, l1_action, l2_action):
+    compact = False
     search_as, _t93_card = _topics_split(search_as, note)   # T93-TOPICS: strip the [mode #topic] header, remember the card
     if _room_local():
         _room_stopped = _room_block(agent_token, session_id, soft=True)
@@ -369,7 +372,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
             "minutes": _mins,
             "stateless": not str(agent_token or "").strip(),
             "verbose": bool(verbose),
-            "compact": bool(compact),
+            "compact": False,
             "token_hash": "",
         })
     except Exception as _exc:
@@ -536,10 +539,9 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                  "No fact outside the user's message, this turn's tool results, memory [ev:] or general knowledge."]
     # Ids stay on the cubes field. A changing id list made the checklist hash flip every turn.
     checklist.append("The answer follows the relevant cubes or says why not; then vote or duty=vote_nothing.")
+    # Compact mode removed: always return full readable facts/hits.
+    compact = False
     cg = None
-    if compact:
-        facts = _compact_facts(hits, own, message=user_message, kind=kind)
-        cg, cg_commit = _compact_gate(_caller_id() or "env", session_id or "mcp", cubes, checklist, COMPACT_DB)
     _nim = {} if facts or _is_low(user_message) else {"facts_note": _NOT_IN_MEMORY}
     try:
         _ft = " ".join(f.get("fact") or "" for f in facts)
@@ -549,17 +551,6 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
             _nim = {**_nim, **_recall_hint(q)}
     except Exception:
         pass
-    if not draft and compact:
-        _cres = _with_gap({"mode": "context", "compact": True, "facts": facts, **_nim, **cg, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, True), "next": "self-check, then turn(user_message, answer=<final>, compact=true)", **_rsx})
-        _cres = _fold_context_profile(_cres, profile, profile_review)
-        if _cres.get("verdict") != "revise":
-            cg_commit()
-        try:
-            _DIET.log_context(COMPACT_DB, _caller_id() or "env", session_id or "mcp", _cres, "context_seal" if _rsx else "context")
-        except Exception:
-            pass
-        _cres = _accept_summary_on_context(_cres, session_id, l1_summary, l2_summary, source_event_ids)
-        return _dumps(_cres)
     if not draft:
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
                        **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx})
@@ -576,7 +567,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         "agent_token": agent_token, "context_state": context_state, "kind": kind, "l1_task": l1_task,
         "_rc": _rc, "_with_gap": _with_gap, "_rsx": _rsx, "t": t, "same": same, "hits": hits,
         "facts": facts, "cubes": cubes, "checklist": checklist, "cg": cg, "_nim": _nim,
-        "cg_commit": cg_commit if compact else None,
+        "cg_commit": None,
     }
     return state
 
@@ -785,10 +776,8 @@ def _turn_core_pack(state):
     return state
 
 def _turn_core_render(state):
-    """Compact or full JSON. Same keys as the unsplit return."""
-    compact = state["compact"]
+    """Full turn JSON response (compact mode removed)."""
     ok_saved = state["ok_saved"]
-    cg_commit = state["cg_commit"]
     _slh = state["_slh"]
     t = state["t"]
     saved = state["saved"]
@@ -796,7 +785,6 @@ def _turn_core_render(state):
     cited = state["cited"]
     facts = state["facts"]
     _nim = state["_nim"]
-    cg = state["cg"]
     cubes = state["cubes"]
     checklist = state["checklist"]
     duties = state["duties"]
@@ -812,31 +800,6 @@ def _turn_core_render(state):
     _slq = state["_slq"]
     prof_extra = state["prof_extra"]
     _sls = state["_sls"]
-    if compact:
-        if ok_saved: cg_commit()
-        r = {**_slh, "verdict": t["verdict"], "saved": ok_saved, "compact": True, "event_id": (saved or {}).get("event_id") if isinstance(saved, dict) else None,
-             "seal": seal if ok_saved else None, "cited_ok": cited, "facts": facts, **_nim, **(cg if ok_saved else {"cubes": cubes, "self_check": checklist}), "duties": duties}
-        if isinstance(saved, dict) and saved.get("summary_due"): r["summary_due"] = saved.get("summary_due")
-        if drawn: r["seal_warning"] = "self-written seal in your answer ignored; only this seal field is valid"
-        if isinstance(saved, dict) and saved.get("supersedes"): r["supersedes"] = saved.get("supersedes")
-        if isinstance(saved, dict) and isinstance(saved.get("portfolio"), dict) and saved.get("portfolio"):
-            r["portfolio"] = saved["portfolio"]
-        if isinstance(saved, dict) and saved.get("rate_nudged_now"):
-            r["rate_nudged_now"] = saved["rate_nudged_now"]
-            try:
-                from app.duty_now import store_rate_nudged as _store_rate
-                _store_rate(saved["rate_nudged_now"])
-            except Exception:
-                pass
-        r.update(_board_relevant(user_message, clean, session_id)); r.update(prof)
-        if _rc is not None: r.update(_rc)
-        _recall_into(r, user_message, l1_summary)
-        try:
-            from app.turn_pack import copy_l1_error
-            r = copy_l1_error(r, saved)
-        except Exception:
-            pass
-        return _dumps(_diet(_with_gap(r), session_id, verbose, clean, checklist, _slq, prof_extra, facts, cited))
     _br = _board_relevant(user_message, clean, session_id)
     r = {**_slh, "verdict": t["verdict"], "saved": ok_saved, "event_id": (saved or {}).get("event_id") if isinstance(saved, dict) else None,
          "seal": seal if ok_saved else None, "cited_ok": cited, "facts": facts, **_nim, "cubes": cubes, "self_check": checklist,

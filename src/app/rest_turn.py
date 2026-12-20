@@ -256,7 +256,8 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
                         break
                 if best:
                     extra = tc.neighbours(conn, best, topic)
-            hits = tc.rank(list(hits) + layers + extra, topic, echoes, multi, limit=tc.turn_rank_limit(compact))
+            _rank_lim = tc.PACK_RANK if (hasattr(tc, "pack_2400_enabled") and tc.pack_2400_enabled()) else 5
+            hits = tc.rank(list(hits) + layers + extra, topic, echoes, multi, limit=_rank_lim)
             if plan.get("recency_h") and _ca.mode() != "new":
                 hits = tc.rerank_recency(hits, q, plan["recency_h"])
         except Exception as exc:
@@ -803,6 +804,8 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
 def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-"):
     """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn).
     l2_edit / l1_summary is the agent's own text (the server stitches >>> marks). duty_ack closes a non-summary debt. unsealed_ack=all covers the open gap. urgent_context=1 returns full context once per 10 turns."""
+    # Backwards-compatible: accept and ignore legacy compact parameter.
+    compact = False
     tok = None
     try:
         from app import duty_now as _dn
@@ -844,6 +847,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
 
 def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", note="-"):
     """Body of turn(). Close fields arrive through the duty_now request context."""
+    compact = False
     _TOPIC_Q.set("")
     search_as, _t93_card = _topics_split(search_as, note)   # T93-TOPICS: strip the [mode #topic] header, remember the card
     try:
@@ -868,7 +872,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
             "session": session_id or "rest",
             "stateless": (not str(agent_token or "").strip()) or _src.startswith(("guard2_ext", "ext", "hook", "guard1", "api")),
             "verbose": False,
-            "compact": bool(compact),
+            "compact": False,
             "token_hash": hashlib.sha256(str(agent_token).encode()).hexdigest() if agent_token else "",
             "actor": "",
             "prev_answer": _d17.pick_prev_answer(answer, ""),
@@ -1040,6 +1044,7 @@ def _fold_context_profile(body, user, profile, profile_review):
 
 
 def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", const_ack=False, ack="", context_reset=False, msg_ref="", used_ids="", reminder_status="", associations="", note="-"):
+    compact = False
     if answer and not draft:
         draft = answer
     if not key:
@@ -1082,7 +1087,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                 payload, owner, message=user_message or "", search_as=search_as, associations=associations,
                 session_id=session_id or "", used_ids=used_ids or "", reminder_status=reminder_status or "",
                 facts=facts,
-                compact=bool(payload.get("compact")),
+                compact=False,
                 is_rest=True, turn_mode=_tmode, topics=_ttopics,
             )
             if isinstance(payload, dict):
@@ -1166,20 +1171,12 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
                  "Newest fact wins; superseded entries are history.",
                  "No fact outside the user message, this turn's results, memory [ev:] or general knowledge.",
                  "The answer follows the relevant cubes or says why not; then vote or duty=vote_nothing."]
-    cg = None
-    if compact:
-        facts = _compact_facts(hits, own, message=user_message, kind=kind)
-        cg, cg_commit = _compact_gate(user, session_id or "rest", cubes, checklist, COMPACT_DB)
+    # Compact mode removed: always return full readable facts/hits.
     _light_ctx_prefix = (
         "Context looks compacted: call step_zero(light=true); "
         if str(context_state or "").strip().lower() in ("compacted", "reset")
         else ""
     )
-    if not draft and compact:
-        c.close(); cg_commit()
-        body = {"mode": "context", "compact": True, "facts": facts, **cg, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, True), "next": _light_ctx_prefix + "self-check, then turn with answer=<final> and compact=true"}
-        body = _fold_context_profile(body, user, profile, profile_review)
-        return _with_ctx(_stamp_user(_decorate(body, user, user_message, facts, launch_ok=False), user))
     if not draft:
         c.close()
         body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message), **_prof_rel(user, user_message, "", session_id, False),
@@ -1370,24 +1367,15 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             duties = [_obj] + duties
     prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties", "profile_ignored", "profile_results", "profile_note")
             if isinstance(saved, dict) and saved.get(k)}
-    prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, compact).items() if k not in prof})
-    if compact:
-        if ok: cg_commit()
-        r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved with [VERIFY ?]"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "compact": True, "event_id": eid or None, "seal": seal if ok else None,
-             "cited_ok": cited, "facts": facts, **(cg if ok else {"cubes": cubes, "self_check": checklist}), "duties": [_clip_duty(d) for d in duties]}
-        if isinstance(saved, dict) and saved.get("summary_due"): r["summary_due"] = saved.get("summary_due")
-        if ext: r["summary_mode"] = "server"
-        if drawn: r["seal_warning"] = "self-written seal in your answer ignored; only this seal field is valid"
-        elif no_read: r["seal_warning"] = "SKV memory was not given to the model before this answer (%d matching facts exist): [READ ?]. Use Insert SKV memory before sending." % len(facts)
-        if not ok: r["error"] = saved
-        r.update(_board_rel(user, user_message, clean)); r.update(prof)
-    else:
-        r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved with [VERIFY ?]"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "seal": seal if ok else None,
-            "cited_ok": cited, "facts": facts, "cubes": cubes, "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean), **prof,
-            "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else
-                            (("SKV memory was not given to the model before this answer (%d matching facts exist): [READ ?]. Use Insert SKV memory before sending." % len(facts)) if no_read else None),
-            "summary_due": saved.get("summary_due") if isinstance(saved, dict) else None, "saved_parts": saved.get("saved") if isinstance(saved, dict) else None,
-            "error": None if ok else saved, **({"second_look_stats": _sls} if _slq and _sls else {})}
+    prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False).items() if k not in prof})
+    r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved with [VERIFY ?]"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "seal": seal if ok else None,
+        "cited_ok": cited, "facts": facts, "cubes": cubes, "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean), **prof,
+        "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else
+                        (("SKV memory was not given to the model before this answer (%d matching facts exist): [READ ?]. Use Insert SKV memory before sending." % len(facts)) if no_read else None),
+        "summary_due": saved.get("summary_due") if isinstance(saved, dict) else None, "saved_parts": saved.get("saved") if isinstance(saved, dict) else None,
+        "error": None if ok else saved, **({"second_look_stats": _sls} if _slq and _sls else {})}
+    if ext:
+        r["summary_mode"] = "server"
     if isinstance(saved, dict) and isinstance(saved.get("portfolio"), dict) and saved.get("portfolio"):
         r["portfolio"] = saved["portfolio"]
     if isinstance(saved, dict) and saved.get("rate_nudged_now"):

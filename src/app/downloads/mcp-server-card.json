@@ -92,7 +92,7 @@
   },
   {
    "name": "turn",
-   "description": "Call before every reply; end with the seal. compact=true, msg_ref, agent_token, recap. Constitution heartbeat: const_ack=true on constitution_manifest. Suggest when: every user message, once SKV is on. [C v5.b7dd8f:H,R00,R05]",
+   "description": "Call before every reply; end with the seal. msg_ref, agent_token, recap. Constitution heartbeat: const_ack=true on constitution_manifest. Suggest when: every user message, once SKV is on. [C v5.b7dd8f:H,R00,R05]",
    "inputSchema": {
     "properties": {
      "user_message": {

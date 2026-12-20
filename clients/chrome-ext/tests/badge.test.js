@@ -9,6 +9,12 @@ test("saved with [VERIFY ?] shows seal + unknown ids", () => {
   assert.match(b.text, /#1·ab.*unknown ev id: remember_A/); assert.equal(b.ok, false);
 });
 test("clean seal ok", () => { const b = badgeFor({ saved: true, seal: "S" }); assert.equal(b.text, "S"); assert.equal(b.ok, true); });
+test("successful save is a green badge with the real server seal", () => {
+  const seal = "🔐 SKV | #2464·ef81 | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]";
+  const b = badgeFor({ saved: true, verdict: "pass", seal });
+  assert.equal(b.ok, true);
+  assert.equal(b.text, seal);
+});
 test("error", () => { assert.match(badgeFor({ error: "http_401", message: "Invalid API key" }).text, /not saved \(Invalid API key\)/); });
 test("saved without seal", () => { assert.equal(badgeFor({ saved: true }).text, "SKV: saved, no seal returned"); });
 test("badge: [READ ?] seal is shown but not green", () => {

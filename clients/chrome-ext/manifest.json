@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "SKV Guard 2",
-  "version": "0.1.8",
-  "description": "SKV memory + server seal for web chats without MCP (ChatGPT; Le Chat, Gemini, Claude unverified). Key stays in the extension.",
+  "name": "SKV for Web Chats",
+  "version": "0.1.9",
+  "description": "SKV memory and the server seal for web chats without MCP (Gemini, ChatGPT, DeepSeek, Copilot). The key stays in the extension.",
   "permissions": [
     "storage"
   ],
@@ -17,7 +17,7 @@
   },
   "options_page": "options.html",
   "action": {
-    "default_title": "SKV Guard 2",
+    "default_title": "SKV for Web Chats",
     "default_popup": "popup.html"
   },
   "content_scripts": [
@@ -29,19 +29,8 @@
       "js": [
         "mask.js",
         "seal.js",
+        "payload.js",
         "adapters/chatgpt.js",
-        "content.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://chat.mistral.ai/*"
-      ],
-      "js": [
-        "mask.js",
-        "seal.js",
-        "adapters/lechat.js",
         "content.js"
       ],
       "run_at": "document_idle"
@@ -53,19 +42,8 @@
       "js": [
         "mask.js",
         "seal.js",
+        "payload.js",
         "adapters/gemini.js",
-        "content.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://claude.ai/*"
-      ],
-      "js": [
-        "mask.js",
-        "seal.js",
-        "adapters/claude.js",
         "content.js"
       ],
       "run_at": "document_idle"

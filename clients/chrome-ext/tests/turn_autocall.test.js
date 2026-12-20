@@ -13,7 +13,7 @@ function page(failFirst) {
       : m.type === "diag" ? { version: "0.1.8" } : {}), 2);
   } }, storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } } };
   w.__fast = true;
-  for (const f of ["mask.js", "seal.js", "adapters/gemini.js", "content.js"]) w.eval(fs.readFileSync(path.join(root, f), "utf8"));
+  for (const f of ["mask.js", "seal.js", "payload.js", "adapters/gemini.js", "content.js"]) w.eval(fs.readFileSync(path.join(root, f), "utf8"));
   return { w, turns, dom };
 }
 const pair = (u, a) => '<div class="conversation-container"><user-query><div class="query-text"><p class="query-text-line">' + u + '</p></div></user-query>' +

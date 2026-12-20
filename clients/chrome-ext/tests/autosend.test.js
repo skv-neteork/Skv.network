@@ -10,7 +10,7 @@ function page(opts = {}) {
       : m.type === "context" ? { facts: [{ ev: "remember_1", fact: "Q: Remember: my test codeword is BLUE-HERON-42." }] } : m.type === "diag" ? { version: "0.1.7" } : {}), opts.delay || 5);
   } }, storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } } };
   w.document.execCommand = () => false;
-  for (const f of ["mask.js", "seal.js", "adapters/gemini.js", "content.js"]) w.eval(fs.readFileSync(path.join(root, f), "utf8"));
+  for (const f of ["mask.js", "seal.js", "payload.js", "adapters/gemini.js", "content.js"]) w.eval(fs.readFileSync(path.join(root, f), "utf8"));
   const btn = w.document.querySelector("button.send-button");
   if (!btn.querySelector("mat-icon")) btn.appendChild(w.document.createElement("mat-icon"));
   const sent = [];

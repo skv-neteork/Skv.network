@@ -51,4 +51,4 @@ Same public pages as https://skv.network/sitemap.xml. robots.txt disallows /chat
 - Security & data: https://skv.network/security
 - Privacy: https://skv.network/privacy
 - Home: https://skv.network
-- Chrome extension (Guard 2, beta, load unpacked): https://skv.network/downloads/skv-guard2-chrome.zip
+- SKV for Web Chats (Chrome extension, beta, load unpacked): https://skv.network/downloads/skv-guard2-chrome.zip

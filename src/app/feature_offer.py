@@ -16,12 +16,12 @@ TRY = {
     "constitution": "Is the SKV constitution installed? If not, explain what I would be agreeing to, and wait for my yes — do not install it yet.",
     "vault": "Save a test name, then tell your agent: Do not print that secret’s value.",
     "cubes": "Search shared cubes for MCP memory. If one looks relevant, tell me the id and ask before installing anything.",
-    "chrome": "Install, add your key in Options, send one ChatGPT message, confirm a server seal appears.",
+    "chrome": "Install SKV for Web Chats, add your key in Options, send one message in Gemini or ChatGPT Free/Go, and confirm a server seal appears.",
 }
 
 IMPORT_EXAMPLE = "User: We decided oat milk only.\nAssistant: Noted. Oat milk, nothing else."
 
-CHROME_NOTE = "Load unpacked. ChatGPT is the verified site. Other sites are unverified. This is not a Chrome Web Store listing."
+CHROME_NOTE = "Load unpacked. For Gemini, ChatGPT Free/Go, Copilot, and DeepSeek. This is not a Chrome Web Store listing."
 CHROME_URL = "https://skv.network/downloads/skv-guard2-chrome.zip"
 DEMO_URL = "https://skv.network/mcp/k/demo/"
 
@@ -29,8 +29,8 @@ DEMO_URL = "https://skv.network/mcp/k/demo/"
 FEATURES = (
     ("memory", "Memory across chats", "memory-across-chats",
      "A fact saved in one chat is searchable in another chat that uses the same key.", "memory", "copy"),
-    ("chrome", "Chrome extension (beta)", "chrome-extension",
-     "A beta extension can save a ChatGPT web chat into the same memory.", "chrome", "download"),
+    ("chrome", "SKV for Web Chats", "chrome-extension",
+     "Saves Gemini, ChatGPT Free/Go, Copilot, and DeepSeek chats into the same memory.", "chrome", "download"),
     ("import", "Import a past chat", "import-a-past-chat",
      "Paste an old transcript, or upload a ChatGPT or Claude export, so a new agent can use it.", "import", "import"),
     ("lines", "Search across memory lines", "search-across-memory-lines",

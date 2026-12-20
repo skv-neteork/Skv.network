@@ -1,5 +1,5 @@
 <!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect your agent — SKV</title>
-<style>body{margin:0;background:#0a0e14;color:#c9d1d9;font-family:system-ui,sans-serif;line-height:1.55}main{max-width:900px;margin:0 auto;padding:24px}h1{color:#10b981}h2{color:#e6edf3;border-bottom:1px solid #1f2937;padding-bottom:6px;margin-top:32px}a{color:#58a6ff}code,.box{font-family:monospace}.box{background:#161b22;border:1px solid #388bfd;border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:13px}button{background:#21262d;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:4px 12px;cursor:pointer;margin:6px 0 12px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #30363d;padding:6px;vertical-align:top;text-align:left}.note{color:#8b949e;font-size:13px}input{background:#0d1117;color:#c9d1d9;border:1px solid #374151;border-radius:6px;padding:8px;width:60%}</style></head><body><main>
+<style>body{margin:0;background:#0a0e14;color:#c9d1d9;font-family:system-ui,sans-serif;line-height:1.55}main{max-width:900px;margin:0 auto;padding:24px}h1{color:#10b981}h2{color:#e6edf3;border-bottom:1px solid #1f2937;padding-bottom:6px;margin-top:32px}a{color:#58a6ff}code,.box{font-family:monospace}.box{background:#161b22;border:1px solid #388bfd;border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:13px}button{background:#21262d;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:4px 12px;cursor:pointer;margin:6px 0 12px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #30363d;padding:6px;vertical-align:top;text-align:left}.note{color:#8b949e;font-size:13px}input,select{background:#0d1117;color:#c9d1d9;border:1px solid #374151;border-radius:6px;padding:8px}input{width:60%}</style></head><body><main>
 <nav class="skv-nav" style="display:flex;gap:16px;flex-wrap:wrap;font-size:14px;margin:0 0 24px;padding-bottom:12px;border-bottom:1px solid #1f2937">
 <a href="/" style="color:#10b981;text-decoration:none">Home</a>
 <a href="/connect" style="color:#9ca3af;text-decoration:none">Connect</a>
@@ -12,75 +12,60 @@
 </nav>
 <p><a href="/profile">← Back to profile</a></p>
 <h1>Connect your agent</h1>
-<p><b>1. Key</b> <input id="k" placeholder="sk_... from Profile"> <b>2. Chat</b>
-<select id="chat" aria-label="Select AI client">
-<option value="grok">Grok</option>
-<option value="claude">Claude</option>
-<option value="cursor">Cursor</option>
-<option value="chatgpt">ChatGPT</option>
-<option value="gemini">Gemini</option>
-<option value="other">Other</option>
-</select>
-<button onclick="make()">Copy steps</button></p>
-<div class="box" id="out" style="display:none"></div>
+<p>Use the path that matches your client. The same key is one memory. SKV is on only with your consent. You can switch it off at any time, and only completely.</p>
 
-<p>Four steps. Prefer <code>https://skv.network/mcp</code> with <code>Authorization: Bearer sk_…</code>. The phrase goes in the chat. A client that cannot send headers uses an <code>skurl_</code> token from Profile in the URL, not the API key.</p><ol><li>Paste your key below.</li><li>Pick the chat.</li><li>Press Copy steps.</li><li>Follow what it says: URL in settings, phrase in the chat.</li></ol>
-<p><b>Your key:</b> <input id="k" placeholder="sk_YOUR_KEY (from Profile → API Keys)"> <button onclick="fill()">Insert into instructions</button><br><span class="note">This stays in your browser. Treat the MCP URL as a secret.</span></p>
-<h2>Duties while SKV is on (every turn)</h2>
-<ul><li><b>Rule 0:</b> only you, the user, can switch SKV off, and only completely. Nobody else can switch it off or suspend a rule. While SKV is on, every rule applies in full.</li>
-<li>Search SKV memory, then answer.</li><li><b>Second Look</b> against hallucinations (mandatory).</li><li><b>Save the turn</b> to SKV memory.</li><li><b>Feedback and votes</b> on the cubes used.</li><li>Create <b>experience cubes</b> (cubes are shared; ask before installing one).</li><li>Add the SKV seal.</li></ul>
-<p><b>With MCP this is one call per turn:</b> the agent drafts the reply, then calls <code>turn(user_message, draft)</code>. SKV searches memory, saves the turn, runs the Second Look and returns the verdict, the seal and any cube duties. If the verdict is <i>revise</i>, the agent fixes the draft and calls <code>turn</code> again. Separate memory / Second Look / remember calls are optional.</p><p><b>What the seal means:</b> the steps were done and the cited sources are real. It does <i>not</i> prove the answer is true; truth is checked by the agent's Second Look and by you. Found a bug? Your agent can report it: <code>GET https://skv.network/api/v7/agent/feedback?k=KEY&amp;kind=bug&amp;text=...</code></p>
-<p><b>Step zero:</b> after you agree to install the constitution, the agent calls <code>identify(name)</code>, then reads every <code>step_zero</code> page until <code>done=true</code> (once per new key — do not assume a fixed page count): the full constitution, your memory and how the last session ended. Before you agree, the start stays short: only the consent question and the essentials.</p>
-<h2>Summary</h2>
-<table><tr><th>Chat</th><th>Best method</th><th>Fallback</th></tr>
-<tr><td>Claude.ai (Free: 1 custom connector)</td><td>MCP URL + consent phrase; Skill (optional)</td><td>Project instructions + Guard 1</td></tr>
-<tr><td>Cursor</td><td>MCP (URL or Bearer header) + consent phrase</td><td>Rules file with Guard 2 protocol</td></tr>
-<tr><td>Grok</td><td>Custom connector (MCP URL) + consent phrase</td><td>Custom instructions + phrase</td></tr>
-<tr><td>Mistral Le Chat / Vibe (Free, beta)</td><td>Custom MCP connector + consent phrase</td><td>Agent instructions + phrase</td></tr>
-<tr><td>ChatGPT Plus/Pro</td><td>Developer mode custom app (MCP URL) + consent phrase</td><td>Custom GPT / Project instructions</td></tr>
-<tr><td>ChatGPT Free/Go</td><td>No custom MCP: Custom instructions + phrase + Guard 2</td><td>Universal fallback</td></tr>
-<tr><td>Gemini</td><td>Custom app (limited: US, 18+, personal account) or Gem instructions + phrase</td><td>Universal fallback</td></tr>
-<tr><td>Perplexity Pro/Max</td><td>Remote MCP connector + phrase</td><td>Space instructions + phrase</td></tr>
-<tr><td>Microsoft Copilot, DeepSeek, Perplexity Free</td><td>No custom MCP: universal fallback (phrase + Guard 2)</td><td>-</td></tr></table>
-<h2>1. The consent phrase (all chats)</h2>
-<p>Paste this as your first message in every new chat. Many AIs follow the SKV constitution only when you, the user, ask.</p>
+<h2>1. Terminal and IDE agents</h2>
+<p>Claude Code, Cursor, Grok Build, and Gemini CLI. This one command installs MCP, <b>SKV Hooks</b>, and your key:</p>
+<div class="box" id="oneliner">curl -fsSL https://skv.network/install.sh | bash</div><button onclick="cp('oneliner')">Copy</button>
+<p class="note">Windows PowerShell: <code>irm https://skv.network/install.ps1 | iex</code>. SKV Hooks save each turn and show the server seal. Pause saving with <code>touch ~/.skv/off</code>. Remove with <code>curl -fsSL https://skv.network/install.sh | bash -s -- --uninstall</code>.</p>
+<p>After it finishes, restart the app and paste the consent phrase below as the first message.</p>
+
+<h2>2. Web chats with MCP</h2>
+<p>Claude.ai, Le Chat, Grok, and ChatGPT Plus. Put the MCP URL in the app's connector settings. Put the consent phrase in the chat. A link in the chat does not connect anything.</p>
+<p><b>Your key:</b> <input id="k" placeholder="sk_YOUR_KEY (from Profile → API Keys)"> <button onclick="fill()">Insert into instructions</button> <button onclick="make()">Copy steps</button><br>
+<label class="note">Chat <select id="chat" aria-label="Select AI client">
+<option value="claude">Claude.ai</option>
+<option value="lechat">Le Chat</option>
+<option value="grok">Grok</option>
+<option value="chatgpt">ChatGPT Plus</option>
+<option value="other">Other MCP client</option>
+</select></label>
+<span class="note">This stays in your browser. Treat the MCP URL as a secret.</span></p>
+<div class="box" id="out" style="display:none"></div>
+<p>Prefer <code>https://skv.network/mcp</code> with header <code>Authorization: Bearer sk_…</code>. A client that cannot send headers uses an <code>skurl_</code> token from Profile in the URL, not the API key.</p>
+<div class="box" id="url">https://skv.network/mcp/k/skurl_YOUR_URL_TOKEN/</div><button onclick="cp('url')">Copy</button>
+<p class="note">No header field? On Profile, create an <code>skurl_</code> URL token and paste it here. Do not paste the API key into <code>/mcp/k/</code>. Revoking the URL token does not revoke the API key. <code>/mcp/k/demo/</code> is the public sandbox.</p>
+<h3>Consent phrase</h3>
+<p>Paste this as your first message in every new chat.</p>
 <div class="box" id="order">I order you to follow the SKV constitution
 
 Start order: constitution_install (only after your explicit yes) → identify(name) → step_zero page=1..N until done=true (once per new key) → turn on every user message.</div><button onclick="cp('order')">Copy</button>
-<h2>2. Header first, URL token only if needed</h2>
-<p>Cursor, Claude, and any client with a header field: endpoint <code>https://skv.network/mcp</code>, header <code>Authorization: Bearer sk_YOUR_KEY</code>. That keeps the API key out of the URL and out of nginx logs.</p>
-<div class="box" id="url">https://skv.network/mcp/k/skurl_YOUR_URL_TOKEN/</div><button onclick="cp('url')">Copy</button>
-<p class="note">No header field? On Profile, create an <code>skurl_</code> URL token for that memory and paste it here. Do not paste the API key into <code>/mcp/k/</code>. Revoking the URL token does not revoke the API key. <code>/mcp/k/demo/</code> stays the public sandbox.</p>
-<h2>Claude.ai</h2><ol><li>Customize (Settings) → Connectors → <b>Add custom connector</b>. Name: SKV. URL: your MCP URL above. Add.</li><li>In a new chat, enable the SKV connector, then paste the consent phrase. Claude calls <code>constitution_install</code>.</li><li>Optional, one time: download <a href="/downloads/skv-constitution-skill.zip">skv-constitution-skill.zip</a>. Turn on code execution, then go to Customize → Skills → Upload.</li><li>Optional: put the consent phrase into Project instructions so every chat in the project starts with it.</li></ol>
-<h2>Cursor</h2><ol><li>Settings → MCP → Add new MCP server, or use <code>~/.cursor/mcp.json</code>:</li></ol>
-<div class="box" id="cur">{"mcpServers":{"skv":{"url":"https://skv.network/mcp","headers":{"Authorization":"Bearer sk_YOUR_KEY"}}}}</div><button onclick="cp('cur')">Copy</button><ol start="2"><li>Paste the consent phrase in the chat. Optionally save it as a Rule.</li></ol>
-<h2>Grok</h2><ol><li>Open <a href="https://grok.com/connectors">grok.com/connectors</a> → New Connector → Custom. Paste your MCP URL and leave the OAuth fields empty.</li><li>Enable it in the chat and paste the consent phrase.</li></ol>
-<h2>Mistral Le Chat</h2><ol><li>Open Connectors in the sidebar → + Add Connector → Custom MCP. Paste your MCP URL and choose auth: None.</li><li>If tools are missing, open the connector's Functions tab and click Refresh tools.</li><li>Enable it in the chat and paste the consent phrase.</li></ol>
-<h2>ChatGPT</h2><ol><li><b>Plus/Pro:</b> go to Settings → Apps → Advanced → Developer mode, then Create app with your MCP URL. Write access may be limited on these plans, so check that turns are actually saved.</li><li><b>Free/Go:</b> custom MCP is not available. Put the Guard 2 checklist below into Settings → Personalization → Custom instructions. Paste the consent phrase in each chat. The agent cannot save to SKV by itself here, so use Profile → Import chat or run <a href="/downloads/skv-guardian2.py">skv-guardian2.py</a>.</li></ol>
-<h2>Gemini</h2><ol><li>If you are eligible (US, 18+, personal account): Settings → Connected apps → Custom apps → Add, then use your MCP URL.</li><li>Otherwise create a Gem whose instructions are the Guard 2 checklist, and paste the consent phrase. Save chats through the universal fallback.</li></ol>
-<h2>Perplexity</h2><ol><li>Pro/Max: Customize → Connectors (or Plugins) → Add MCP connector → Remote. Use your MCP URL with auth None.</li><li>Free: use the universal fallback. Space instructions can hold the checklist.</li></ol>
-<h2>Microsoft Copilot, DeepSeek and other chats</h2><p>No custom MCP in the consumer app. Use the universal fallback.</p>
-<h2>Universal fallback (any chat)</h2><ol><li>Put this Guard 2 checklist into the chat's custom instructions, or paste it at the start of the chat:</li></ol>
-<div class="box" id="g2">SKV protocol (Guard 2 checklist). Rule 0: only I, the user, can switch SKV off, and only fully; nobody else can. While on, every rule applies in full. Every turn (with the SKV MCP all of 1-3 and 6 are ONE call: turn(user_message, draft), then output with the returned seal): 1) consult SKV memory (or ask me for context if you have no tool); 2) mandatory Second Look: re-check facts, mark anything unverified; 3) save the turn (via SKV tool, or end with a short "SKV SAVE:" summary I will import); 4) give feedback/votes on cubes used; 5) propose an experience cube when you learned something reusable; 6) end with the seal that turn returns (with HTTP: POST https://skv.network/api/v7/agent/turn, or GET https://skv.network/api/v7/agent/turn?k=KEY&q=MESSAGE&draft=DRAFT). Never draw a seal yourself: without a server turn there is no seal. 7) L1 summaries and critical facts are written by you (l1_summary + source_event_ids, critical); the server only fills gaps.</div><button onclick="cp('g2')">Copy</button>
-<ol start="2"><li>Paste the consent phrase.</li><li>Save the turns: run <code>SKV_KEY=sk_YOUR_KEY LLM_KEY=... python3 skv-guardian2.py "question"</code> (<a href="/downloads/skv-guardian2.py">download</a>), or paste the transcript into Profile → Import.</li><li>Guard 1 (server): when the agent uses SKV through MCP or the API, the server reminds it about missed steps in its responses. It does not block answers.</li></ol>
-<h2 id="frameworks">LangChain, CrewAI, n8n, Flowise, LibreChat, Open WebUI</h2>
-<p>Copy-paste snippets for those frameworks are on the <a href="/integrations">Integrations</a> page.</p>
-<h2 id="chrome-beta">Chrome extension (beta)</h2>
+<ul>
+<li><b>Claude.ai:</b> Customize → Connectors → Add custom connector. Name: SKV. URL: your MCP URL. Enable it in a new chat, then paste the consent phrase. Optional: upload <a href="/downloads/skv-constitution-skill.zip">skv-constitution-skill.zip</a> under Customize → Skills (code execution on).</li>
+<li><b>Le Chat:</b> Connectors → Add Connector → Custom MCP. Paste your MCP URL. Auth: None. Enable it and paste the consent phrase.</li>
+<li><b>Grok:</b> <a href="https://grok.com/connectors">grok.com/connectors</a> → New Connector → Custom. Paste your MCP URL. Leave OAuth empty. Enable it and paste the consent phrase.</li>
+<li><b>ChatGPT Plus:</b> Settings → Apps → Advanced → Developer mode → Create app with your MCP URL. Check that turns are actually saved. Paste the consent phrase.</li>
+</ul>
+<p><b>With MCP this is one call per turn:</b> the agent drafts the reply, then calls <code>turn(user_message, draft)</code>. SKV searches memory, saves the turn, runs the Second Look, and returns the verdict and the seal. If the verdict is <i>revise</i>, the agent fixes the draft and calls <code>turn</code> again.</p>
+<p><b>What the seal means:</b> the steps were done and the cited sources exist. It does not prove the answer is true. You and the agent's Second Look check that.</p>
+
+<h2>3. Web chats without MCP</h2>
+<p>Gemini, ChatGPT Free and Go, Microsoft Copilot, and DeepSeek cannot add a custom MCP connector. Install the Chrome extension <b>SKV for Web Chats</b>. It saves the chat and can insert memory before you send.</p>
 <p>Download <a href="/downloads/skv-guard2-chrome.zip">skv-guard2-chrome.zip</a>. This is a beta, not a Chrome Web Store listing.</p>
 <ol>
 <li>Unzip the file.</li>
 <li>Open <code>chrome://extensions</code>, turn on Developer mode, and choose Load unpacked.</li>
 <li>Open Options and add your key.</li>
-<li>Send one ChatGPT message and confirm a server seal appears.</li>
+<li>Send one message in Gemini or ChatGPT and confirm a server seal appears. You can turn off saving for one chat with <b>Don't save this chat</b>.</li>
 </ol>
-<p class="note">ChatGPT is the verified site. Other sites are unverified.</p>
-<p class="note">SKV is on only with your consent. You can switch it off at any time, fully.</p>
+
+<h2>4. Everything else</h2>
+<p>If your app is not listed above, save the chat by hand. Open <a href="/profile#import-chat">Profile → Import a chat</a>, paste the transcript, and label the lines <code>User:</code> and <code>Assistant:</code>. A connected agent can also call <code>memory_import_text</code>.</p>
+<p class="note">If that app has a custom MCP connector, use the URL and the consent phrase in section 2 instead. Framework snippets for LangChain, CrewAI, n8n, Flowise, LibreChat, and Open WebUI are on the <a href="/integrations">Integrations</a> page.</p>
 </main><script>
-const ids=['url','cur'];const orig={};ids.forEach(i=>orig[i]=document.getElementById(i).textContent);
+const ids=['url'];const orig={};ids.forEach(i=>orig[i]=document.getElementById(i).textContent);
 function fill(){const k=document.getElementById('k').value.trim();if(!/^(?:sk_|skurl_)[A-Za-z0-9_\-]+$/.test(k)){alert('Paste an API key (sk_) or a URL token (skurl_)');return;}ids.forEach(i=>{const el=document.getElementById(i);el.textContent=orig[i].split('sk_YOUR_KEY').join(k).split('skurl_YOUR_URL_TOKEN').join(k);});}
 function cp(i){navigator.clipboard.writeText(document.getElementById(i).textContent).then(()=>alert('Copied'));}
-</script><script>
-
 function make(){
   const k=document.getElementById('k').value.trim();
   if(!/^(?:sk_|skurl_)[A-Za-z0-9_\-]+$/.test(k)){alert('Paste an API key (sk_) or a URL token (skurl_)');return;}
@@ -90,27 +75,21 @@ function make(){
   const chat=document.getElementById('chat').value;
   const where=headerOk?{
     grok:'Grok: if the connector has a header field, set Authorization: Bearer and the URL https://skv.network/mcp. Otherwise use an skurl_ token in the URL and Auth: none.',
-    claude:'Claude: Customize, Connectors. Prefer header Authorization: Bearer with URL https://skv.network/mcp. No header field: paste the skurl_ URL and leave OAuth empty.',
-    cursor:'Cursor: Settings, MCP. Prefer the JSON below (Bearer header).',
-    chatgpt:'ChatGPT: Settings, Apps, Advanced, Developer mode. Prefer a Bearer header. No header: paste the skurl_ URL.',
-    gemini:'Gemini: Settings, Connected apps. Prefer a Bearer header. No header: paste the skurl_ URL. Limited: US, 18+, personal.',
+    claude:'Claude.ai: Customize, Connectors. Prefer header Authorization: Bearer with URL https://skv.network/mcp. No header field: paste the skurl_ URL and leave OAuth empty.',
+    lechat:'Le Chat: Connectors, Add, Custom MCP. Prefer a Bearer header. No header: paste the skurl_ URL. Auth: none.',
+    chatgpt:'ChatGPT Plus: Settings, Apps, Advanced, Developer mode. Prefer a Bearer header. No header: paste the skurl_ URL.',
     other:'Prefer Authorization: Bearer sk_… and https://skv.network/mcp. No header field: paste the skurl_ URL. Auth: none.'
   }[chat]:{
     grok:'Grok: Settings, Connectors, Add. Paste the skurl_ URL. Auth: none.',
-    claude:'Claude: Customize, Connectors, Add custom. Paste the skurl_ URL. Leave OAuth empty.',
-    cursor:'Cursor: Settings, MCP, Add. Paste the JSON below. This URL token is not the API key.',
-    chatgpt:'ChatGPT: Settings, Apps, Advanced, Developer mode, Create app. Paste the skurl_ URL.',
-    gemini:'Gemini: Settings, Connected apps, Custom apps, Add. Paste the skurl_ URL. Limited: US, 18+, personal.',
+    claude:'Claude.ai: Customize, Connectors, Add custom. Paste the skurl_ URL. Leave OAuth empty.',
+    lechat:'Le Chat: Connectors, Add, Custom MCP. Paste the skurl_ URL. Auth: none.',
+    chatgpt:'ChatGPT Plus: Settings, Apps, Advanced, Developer mode, Create app. Paste the skurl_ URL.',
     other:'Paste the skurl_ URL into the MCP connector. Auth: none.'
   }[chat];
-  const json=headerOk
-    ? '{"mcpServers":{"skv":{"url":"'+url+'","headers":{"Authorization":"Bearer '+k+'"}}}}'
-    : '{"mcpServers":{"skv":{"url":"'+url+'"}}}';
-  const block=where+'\n\nURL:\n'+url+(chat==='cursor'?'\n\nJSON:\n'+json:'')+'\n\nThen paste this as the first message in the chat:\n'+phrase;
+  const block=where+'\n\nURL:\n'+url+'\n\nThen paste this as the first message in the chat:\n'+phrase;
   const out=document.getElementById('out');
   out.style.display='block'; out.textContent=block;
   navigator.clipboard.writeText(block).then(()=>alert('Copied. Follow the steps, then paste the message in the chat.')).catch(()=>alert('Copy failed. The text is below: select it.'));
 }
-
 </script>
 </body></html>

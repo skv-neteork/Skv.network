@@ -1,7 +1,7 @@
 // Service worker: the only place that knows the SKV key and talks to the server.
-importScripts("mask.js");
-const DEFAULTS = { base: "https://skv.network", enabled: true, key: "", sealRemind: false, autoMemory: true };
-async function cfg() { return Object.assign({}, DEFAULTS, await chrome.storage.local.get(["base", "enabled", "key", "autoMemory", "sealRemind"])); }
+importScripts("mask.js", "payload.js");
+const DEFAULTS = { base: "https://skv.network", enabled: true, key: "", autoMemory: true };
+async function cfg() { return Object.assign({}, DEFAULTS, await chrome.storage.local.get(["base", "enabled", "key", "autoMemory"])); }
 
 let lastErr = null, lastOk = null;
 // Diagnostic timestamps in the user's zone (Moscow), labelled.
@@ -22,6 +22,15 @@ async function api(path, body) {
   return data;
 }
 const m = (s) => self.SKVMask.maskSecrets(String(s || "")).slice(0, 20000);
+function turnUser(raw) {
+  const stripped = self.SKVPayload && self.SKVPayload.stripSkvMemory ? self.SKVPayload.stripSkvMemory(raw) : String(raw || "");
+  return m(stripped);
+}
+function withSession(body, msg) {
+  const sid = String(msg && msg.session_id || "").trim();
+  if (sid) body.session_id = sid.slice(0, 200);
+  return body;
+}
 // Only fields the page needs. The key never goes back to the content script.
 function slim(d) {
   return {
@@ -38,13 +47,13 @@ function slim(d) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     const c = await cfg();
-    if (msg.type === "diag") return reply({ lastErr, lastOk, enabled: c.enabled, hasKey: !!c.key, autoMemory: c.autoMemory !== false, sealRemind: c.sealRemind === true, version: chrome.runtime.getManifest().version });
-    if (msg.type === "status") return reply({ enabled: c.enabled, hasKey: !!c.key, autoMemory: c.autoMemory !== false, sealRemind: c.sealRemind === true, version: chrome.runtime.getManifest().version });
+    if (msg.type === "diag") return reply({ lastErr, lastOk, enabled: c.enabled, hasKey: !!c.key, autoMemory: c.autoMemory !== false, version: chrome.runtime.getManifest().version });
+    if (msg.type === "status") return reply({ enabled: c.enabled, hasKey: !!c.key, autoMemory: c.autoMemory !== false, version: chrome.runtime.getManifest().version });
     if (!c.enabled) return reply({ error: "off" });
     if (msg.type === "turn")
-      return reply(slim(await api("/api/v7/agent/turn", { user_message: m(msg.user_message), draft: m(msg.draft), source: "guard2_ext:" + (msg.site || "") })));
+      return reply(slim(await api("/api/v7/agent/turn", withSession({ user_message: turnUser(msg.user_message), draft: m(msg.draft), source: "guard2_ext:" + (msg.site || "") }, msg))));
     if (msg.type === "context")
-      return reply(slim(await api("/api/v7/agent/turn", { user_message: m(msg.user_message), query: m(msg.user_message) })));
+      return reply(slim(await api("/api/v7/agent/turn", withSession({ user_message: turnUser(msg.user_message), query: turnUser(msg.user_message) }, msg))));
     if (msg.type === "install") {
       if (msg.user_confirmed !== true) return reply({ error: "consent_required" });
       const d = await api("/api/v7/constitution/install", { user_confirmed: true });

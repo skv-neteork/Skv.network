@@ -320,10 +320,13 @@ async def remember(req: RememberRequest, request: Request = None):
                         if _rr and _rr[0]:
                             _same.append(_rr[0])
                     _pack = ""
+                    from app.turn_pack.core import _chain_sess as _tp_chain_sess, _l1_freeze_save
+                    from app.turn_pack import pack_db_for_server
+                    _pack = pack_db_for_server()
+                    _freeze_sess = _tp_chain_sess(req.user_id, req.session_id or "", _req_chain_early or "")
                     if not req.source_event_ids:
-                        from app.turn_pack import l1_cover_rowids, load_frozen_ids, pack_db_for_server
-                        _pack = pack_db_for_server()
-                        _frozen = load_frozen_ids(_pack, req.user_id, req.session_id or "") if _pack else []
+                        from app.turn_pack import l1_cover_rowids, load_frozen_ids
+                        _frozen = load_frozen_ids(_pack, req.user_id, _freeze_sess) if _pack else []
                         _rows = l1_cover_rowids(
                             _sc, [], req.user_id, _frozen,
                             chain_id=_req_chain_early or None,
@@ -342,10 +345,9 @@ async def remember(req: RememberRequest, request: Request = None):
                                 pass
                     from app.turn_pack import apply_l1_cover
                     _l1_cover = apply_l1_cover(_sc, req.l1_summary, _rows, _same, _l1_sid, head=_head)
-                    if (_l1_cover or {}).get("ok") and not req.source_event_ids and _pack:
+                    if (_l1_cover or {}).get("ok") and _pack:
                         try:
-                            from app.turn_pack.core import _l1_freeze_save
-                            _l1_freeze_save(_pack, req.user_id, req.session_id or "", [])
+                            _l1_freeze_save(_pack, req.user_id, _freeze_sess, [])
                         except Exception:
                             pass
                     if not (_l1_cover or {}).get("ok"):
@@ -557,18 +559,20 @@ async def remember(req: RememberRequest, request: Request = None):
             _l1_pending = len(_uncov_rows)
             if _l1_pending >= L1_MIN_TURNS:
                 _l1_pkg = build_l1_package(_sc, chain_id=_req_chain or None, user_id=req.user_id)
+                _pkg_ids = list((_l1_pkg or {}).get("source_event_ids") or [])
                 # When caught up, skip re-emitting on the same turn L1 was just saved;
                 # when a FIFO backlog still has >= L1_MIN_TURNS uncovered, emit the next oldest batch immediately.
-                if _l1_pkg and (not _l1_just_ok or _l1_pending >= L1_MIN_TURNS):
+                if _l1_pkg and _pkg_ids and (not _l1_just_ok or _l1_pending >= L1_MIN_TURNS):
                     _due["l1"] = l1_due_line(_l1_pending, overdue=(_l1_pending >= 20))
                     _due["l1_package"] = _l1_pkg
-                    _due["l1_source_event_ids"] = ",".join(_l1_pkg.get("source_event_ids") or [])
+                    _due["l1_source_event_ids"] = ",".join(_pkg_ids)
                     _due["l1_pending"] = _l1_pending
                 elif not _l1_just_ok:
-                    _due["l1"] = l1_due_line(_l1_pending, overdue=(_l1_pending >= 20))
-                    _ids = [r[1].split("::")[-1] for r in _uncov_rows[:15]]
-                    _due["l1_source_event_ids"] = ",".join(_ids)
-                    _due["l1_pending"] = _l1_pending
+                    _ids = [r[1].split("::")[-1] for r in _uncov_rows[:15] if r[1] and str(r[1]).split("::")[-1].strip()]
+                    if _ids:
+                        _due["l1"] = l1_due_line(_l1_pending, overdue=(_l1_pending >= 20))
+                        _due["l1_source_event_ids"] = ",".join(_ids)
+                        _due["l1_pending"] = _l1_pending
             _due_scope = None
             if _req_chain and _req_chain != "session":
                 try:

@@ -209,6 +209,9 @@ def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MA
         if sid:
             source_ids.append(sid)
 
+    if not source_ids:
+        return None
+
     prev_l1 = None
     try:
         scope = _scope_for(conn, user_id=user_id, chain_id=chain_id, shared_conn=shared_conn)

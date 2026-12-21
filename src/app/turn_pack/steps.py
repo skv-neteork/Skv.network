@@ -52,7 +52,7 @@ def _step_duty_kind(duty):
     if m:
         return m.group(1).lower()
     low = s.lower()
-    if low.startswith("rule ") or low.startswith("duty_rules_unchanged") or "cube nudge:" in low:
+    if low.startswith(("rule ", "duty_rules_unchanged", "{'id': 'duty_rules'", '{"id": "duty_rules"')) or "cube nudge:" in low:
         return "other"
     if "unsealed_gap" in low or "without seal: send recap" in low or low.startswith("unsealed:"):
         return "unsealed"
@@ -309,6 +309,31 @@ _VIOLATION_LABELS = {
 }
 
 
+def _l1_has_empty_sources(resp, item):
+    """True when an L1 candidate explicitly carries empty source_event_ids or lacks any real summary_due."""
+    def _nonempty(raw):
+        if isinstance(raw, (list, tuple)):
+            return any(str(x or "").strip() for x in raw)
+        return bool(str(raw or "").strip())
+
+    sd = resp.get("summary_due") if isinstance(resp, dict) and isinstance(resp.get("summary_due"), dict) else {}
+    pkg = sd.get("l1_package") if isinstance(sd.get("l1_package"), dict) else None
+    if pkg is not None and not _nonempty(pkg.get("source_event_ids")):
+        return True
+    if "l1_source_event_ids" in sd and not _nonempty(sd.get("l1_source_event_ids")) and not (pkg and _nonempty(pkg.get("source_event_ids"))):
+        return True
+    if isinstance(item, dict):
+        if "source_event_ids" in item and not _nonempty(item.get("source_event_ids")):
+            return True
+        if "l1_source_event_ids" in item and not _nonempty(item.get("l1_source_event_ids")):
+            return True
+    if not (sd.get("l1") or sd.get("l1_pending") or pkg):
+        if isinstance(item, dict) and _nonempty(item.get("source_event_ids")):
+            return False
+        return True
+    return False
+
+
 def detect_seal_violations(
     resp,
     closed_duty=None,
@@ -334,6 +359,8 @@ def detect_seal_violations(
     rule_counts = _rule_overdue_counts(resp)
     by_badge = {}
     for ck, rk, item in candidates:
+        if ck == "l1" and _l1_has_empty_sources(resp, item):
+            continue
         badge = VIOLATION_BADGES.get(ck)
         if not badge:
             continue

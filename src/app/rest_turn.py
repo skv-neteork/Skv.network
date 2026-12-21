@@ -49,7 +49,9 @@ def _db():
 
 
 def _clip_duty(d, cap=300):
-    """Short duty lines stay capped. An author-cube CORE block on a cube reminder stays whole."""
+    """Short duty lines stay capped. Dict duties (e.g. duty_rules, summary_due) stay structured."""
+    if isinstance(d, dict):
+        return d
     s = d if isinstance(d, str) else str(d)
     if "AUTHOR CUBE CORE (" in s:
         return s
@@ -686,8 +688,15 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
             verbose = bool((_diet_meta() or {}).get("verbose"))
         except Exception:
             verbose = False
+        _pack_db = ""
+        try:
+            from app.turn_pack import pack_db_for_server as _tp_db
+            _pack_db = _tp_db()
+        except Exception:
+            _pack_db = ""
         res = _duty_apply(res, {
             "state_db": COMPACT_DB,
+            "pack_db": _pack_db,
             "user": user,
             "chain": chain_id or "",
             "session": session or "rest",

@@ -253,7 +253,7 @@ def signals(req_fields, ctx):
     if ctx.get("rate_hint"): events.add("vote")
     if ctx.get("profile_open"): events.add("profile")
     app = {
-        "l1": int(ctx.get("l1_pending") or 0) >= 8,
+        "l1": int(ctx.get("l1_pending") or 0) >= 10,
         "l2": int(ctx.get("nl1") or 0) >= 10,
         "cube": bool(f.get("task_done") or f.get("l1_end") or f.get("l2_map") or ctx.get("cube_hint")),
         "vote": bool(ctx.get("rate_hint")),
@@ -272,7 +272,7 @@ def on_turn(user, scope, done=(), dismissed=None, events=(), applicable=None, no
     done, dismissed, events, applicable = set(done), dict(dismissed or {}), set(events), dict(applicable or {})
     n_esc, per_turn, snooze, max_pin = int(cfg("escalate_after")), int(cfg("per_turn")), int(cfg("snooze_turns")), int(cfg("max_pinned"))
     pause = int(cfg("close_pause"))
-    scope = (scope or "")[:40]
+    scope = (scope or "")[:80]
     c = None
     try:
         c = _db(db)
@@ -302,7 +302,7 @@ def on_turn(user, scope, done=(), dismissed=None, events=(), applicable=None, no
                     cool = cube_duty_cooldown()
                     s["snooze_until"] = turn_n + cool
                     _zero_other_scopes(c, user, scope, cool)
-                elif d in ("l2", "profile"):
+                elif d in ("l1", "l2", "profile"):
                     s["snooze_until"] = turn_n + pause
             elif d in dismissed:
                 s.update(ignored=0, pinned=0, pending=0, snooze_until=turn_n + snooze)   # "does not apply" is not a done
@@ -372,7 +372,7 @@ def note_closed(user, scope, duty, db=None, turn_no=None):
     This mirrors the done branch of on_turn without requiring that turn's request fields.
     Never raises; returns False on error.
     """
-    scope = (scope or "")[:40]
+    scope = (scope or "")[:80]
     if not user or duty not in DUTIES or not enabled():
         return False
     c = None
@@ -387,7 +387,7 @@ def note_closed(user, scope, duty, db=None, turn_no=None):
         # No scope row means we still create the duty row at turn 0; harmless and matches on_turn behavior.
         if duty == "cube":
             cool = cube_duty_cooldown()
-        elif duty in ("l2", "profile"):
+        elif duty in ("l1", "l2", "profile"):
             cool = int(cfg("close_pause"))
         else:
             cool = 0

@@ -875,7 +875,11 @@ def _blob(duty):
 
 
 def _is_l1(duty):
-    b = _blob(duty).lower()
+    if isinstance(duty, dict) and str(duty.get("id") or "").strip().lower() in ("duty_rules", "duties_more"):
+        return False
+    b = _blob(duty).lower().strip()
+    if b.startswith(("rule ", "duty_rules_unchanged", "{'id': 'duty_rules'", '{"id": "duty_rules"')):
+        return False
     if "l2" in b and "l1" not in b:
         return False
     return "l1" in b or "summary_due" in b or (isinstance(duty, dict) and duty.get("id") == "l1_overdue")
@@ -1001,9 +1005,28 @@ def _l2_due(resp):
 def _l1_due(resp):
     due = resp.get("summary_due") if isinstance(resp, dict) else None
     if isinstance(due, dict) and (due.get("l1") or due.get("l1_pending")):
+        pkg = due.get("l1_package") if isinstance(due.get("l1_package"), dict) else None
+        if pkg is not None and not [x for x in (pkg.get("source_event_ids") or []) if str(x or "").strip()]:
+            return False
+        if "l1_source_event_ids" in due:
+            raw_ids = due.get("l1_source_event_ids")
+            if isinstance(raw_ids, (list, tuple)):
+                has_ids = any(str(x or "").strip() for x in raw_ids)
+            else:
+                has_ids = bool(str(raw_ids or "").strip())
+            if not has_ids and not (pkg and pkg.get("source_event_ids")):
+                return False
         return True
     for d in (resp.get("duties") or []) if isinstance(resp, dict) else []:
         if _is_l1(d):
+            if isinstance(d, dict) and "source_event_ids" in d:
+                raw_ids = d.get("source_event_ids")
+                if isinstance(raw_ids, (list, tuple)):
+                    has_ids = any(str(x or "").strip() for x in raw_ids)
+                else:
+                    has_ids = bool(str(raw_ids or "").strip())
+                if not has_ids:
+                    continue
             return True
     return False
 
@@ -1341,6 +1364,24 @@ def _settle(resp, ctx, db, user, session, turn_no):
             resp["next_step"] = "L1 accepted."
         _seal_mark(resp, False)
         return _present(resp, ctx)
+    # T147: When /remember accepted l1_summary on this turn, reset tp_duty_nag for this chain
+    # and clear [L1 ✗] so subsequent turns start fresh instead of carrying over stale miss counts.
+    _built_chk = resp.get("summary_build") if isinstance(resp.get("summary_build"), dict) else None
+    _l1_saved_ok = bool(
+        ctx.get("l1_just_saved")
+        and not resp.get("l1_error")
+        and not (_built_chk is not None and not _built_chk.get("ok"))
+    )
+    if _l1_saved_ok:
+        if row.get("ignored") or row.get("auto") or row.get("last_shown"):
+            row["ignored"] = 0
+            row["auto"] = 0
+            row["last_shown"] = 0
+            _save(db, user, sess, "l1", row)
+        _seal_mark(resp, False)
+        if not _l1_due(resp):
+            resp["l1_closed"] = True
+            return _present(resp, ctx)
     if not _l1_due(resp):
         if _l2_due(resp) and not resp.get("l2_closed"):
             return _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, scope=scope)

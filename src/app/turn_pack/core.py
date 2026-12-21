@@ -1918,6 +1918,17 @@ def _finish(resp, ctx):
             _net(resp, user, message, l1_new=bool(ctx.get("l1_just_saved")), session_ids=_ids)
         except Exception:
             pass
+    _built_fin = resp.get("summary_build") if isinstance(resp.get("summary_build"), dict) else None
+    _l1_accepted_now = bool(
+        ctx.get("l1_just_saved")
+        and not resp.get("l1_error")
+        and not (_built_fin is not None and not _built_fin.get("ok"))
+    )
+    if _l1_accepted_now:
+        prev_duty_counts.pop("l1", None)
+        _sd_fin = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
+        if not (_sd_fin.get("l1") or _sd_fin.get("l1_package")):
+            closed_now["l1"] = True
     pre_settle_candidates = _collect_step_duties(resp, closed_duty=closed_now)
     pre_settle_kinds = {ck for ck, _rk, _it in pre_settle_candidates}
     nag = {}
@@ -1929,6 +1940,7 @@ def _finish(resp, ctx):
         pass
     if resp.get("l1_closed") or resp.get("l1_snoozed"):
         closed_now["l1"] = True
+        prev_duty_counts.pop("l1", None)
         if _l1_msg_key and resp.get("l1_closed"):
             st["last_l1_msg_key"] = _l1_msg_key
     if resp.get("l2_closed") or resp.get("l2_snoozed"):

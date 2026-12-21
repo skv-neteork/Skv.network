@@ -339,9 +339,13 @@ def _blob(duty):
 def _kind_of(duty):
     if isinstance(duty, dict):
         did = str(duty.get("id") or duty.get("kind") or "").strip().lower()
+        if did in ("duty_rules", "duties_more"):
+            return "other"
     else:
         did = ""
-    blob = (_blob(duty) + " " + did).lower()
+    blob = (_blob(duty) + " " + did).lower().strip()
+    if blob.startswith(("rule ", "duty_rules_unchanged", "{'id': 'duty_rules'", '{"id": "duty_rules"')):
+        return "other"
     if did in ("missed_turns", "unsealed_gap") or "unsealed" in blob or "missed_turns" in blob:
         return "unsealed"
     if "profile" in blob:
@@ -420,12 +424,19 @@ def collect(resp, state):
     marks = list(built.get("marks") or [])
     ideas = list(built.get("key_ideas") or [])
     ids = _ids_of(due.get("l1_source_event_ids") or built.get("source_event_ids") or "")
-    l1_sig = ",".join(ids)
     l1_pkg = due.get("l1_package") if isinstance(due.get("l1_package"), dict) else None
-    if (due.get("l1") or due.get("l1_pending") or l1_pkg) and not _window_suppressed(state, "l1", l1_sig):
+    l1_ids = list(l1_pkg.get("source_event_ids") or []) if l1_pkg else ids
+    l1_sig = ",".join(l1_ids)
+    try:
+        from app.summary_package import L1_MIN_TURNS as _L1_MIN
+    except Exception:
+        _L1_MIN = 10
+    _l1_pend = due.get("l1_pending")
+    _l1_below = _l1_pend is not None and int(_l1_pend or 0) < int(_L1_MIN)
+    if (due.get("l1") or due.get("l1_pending") or l1_pkg) and l1_ids and not _l1_below and not _window_suppressed(state, "l1", l1_sig):
         l1_item = {
             "kind": "l1", "id": "l1", "marks": marks, "key_ideas": ideas,
-            "source_event_ids": list(l1_pkg.get("source_event_ids") or []) if l1_pkg else ids,
+            "source_event_ids": l1_ids,
             "how": _how(1),
             "do": (l1_pkg.get("instruction") if l1_pkg and l1_pkg.get("instruction")
                    else "turn(l1_summary=\"<your stages>\") — the server stitches every >>> mark"),
@@ -478,6 +489,10 @@ def collect(resp, state):
             "how": ["Say whether the cube you just used was right."],
         })
     for duty in resp.get("duties") or []:
+        if isinstance(duty, dict) and str(duty.get("id") or "").strip().lower() in ("duty_rules", "duties_more"):
+            continue
+        if isinstance(duty, str) and duty.strip().lower().startswith(("rule ", "duty_rules_unchanged", "{'id': 'duty_rules'", '{"id": "duty_rules"')):
+            continue
         kind = _kind_of(duty)
         if kind == "vote" and cube.get("cube_id"):
             continue
@@ -516,6 +531,15 @@ def collect(resp, state):
             item["author_cube"] = ""
         if str(item.get("id") or "") == "duty_rules":
             continue
+        if kind == "l1":
+            if any(it.get("kind") == "l1" for it in items):
+                continue
+            d_ids = _ids_of((duty.get("source_event_ids") if isinstance(duty, dict) else "") or "")
+            if not d_ids:
+                d_ids = l1_ids
+            if not d_ids or _l1_below:
+                continue
+            item["source_event_ids"] = d_ids
         if not str(item.get("do") or "").strip() and kind != "cube":
             continue
         items.append(item)
@@ -1021,12 +1045,21 @@ def apply(resp, ctx=None):
                 nu[kind] = {"until": int(state.get("turn") or 0) + 6, "sig": sig}
                 try:
                     from app import duty_close as _dc
-                    nag_db = os.environ.get("SKV_TURN_PACK_DB") or ctx.get("pack_db") or ctx.get("state_db") or ""
+                    nag_db = os.environ.get("SKV_TURN_PACK_DB") or ctx.get("pack_db") or ""
+                    if not nag_db:
+                        try:
+                            from app.turn_pack import pack_db_for_server as _tp_db
+                            nag_db = _tp_db()
+                        except Exception:
+                            nag_db = ""
+                    if not nag_db:
+                        nag_db = ctx.get("state_db") or ""
                     if nag_db:
                         nag_row = _dc._load(nag_db, ctx.get("user") or "", _state_sess, kind)
-                        if nag_row.get("ignored") or nag_row.get("auto"):
+                        if nag_row.get("ignored") or nag_row.get("auto") or nag_row.get("last_shown"):
                             nag_row["ignored"] = 0
                             nag_row["auto"] = 0
+                            nag_row["last_shown"] = 0
                             _dc._save(nag_db, ctx.get("user") or "", _state_sess, kind, nag_row)
                 except Exception:
                     pass

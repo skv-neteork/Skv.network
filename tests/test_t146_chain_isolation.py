@@ -1,0 +1,380 @@
+"""T146: Strict chain_id isolation across step_zero, turn, memory, L1/L2, board, profile, and seals.
+
+Verifies that:
+- A renamed primary chain (name='Грок', not 'main') still resolves as primary and keeps 100%
+  backward compatibility with legacy untagged rows and existing seal counter (#2653 -> #2654).
+- A brand-new API key bound to a non-primary chain_id sees ZERO primary chain events, L1, L2,
+  critical facts, board items, profile rules/duties, or seal numbers.
+- Secondary chain starts at seal #1, writes only to its own chain, does not bundle primary
+  turns into L1/L2 packages, and primary chain sees ZERO secondary chain turns/rules/board items.
+"""
+import os
+import sqlite3
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+
+
+@pytest.fixture()
+def isolated_env(tmp_path, monkeypatch):
+    uid = "alice@example.com"
+    acct = "aliceexamplecom"
+    store_dir = tmp_path / "metadata_store"
+    store_dir.mkdir()
+    shared_db = str(store_dir / "shared_master.db")
+    user_db = str(store_dir / f"{acct}.db")
+    seal_db = str(store_dir / "seal_counter.db")
+
+    from app import api_keys as ak
+    from app import board as bd
+    from app import memory_lines as ml
+    from app import memory_pack888 as mp
+    from app import profile as prof
+    from app import rest_turn as rt
+    from app import shelves as sh
+    from app import step_zero_lite as szl
+
+    primary_chain = "ch_primary_001"
+    secondary_chain = "ch_secondary_002"
+    primary_key = "sk_primary_test_key_0000000001"
+    secondary_key = "sk_secondary_test_key_00000002"
+
+    # Build shared_master.db with a RENAMED primary line ('Грок', not 'main') + new secondary line
+    sc = sqlite3.connect(shared_db)
+    sc.executescript(
+        """
+        CREATE TABLE user_api_keys (
+            user_id TEXT, api_key TEXT, is_active INTEGER, created_at TEXT,
+            expires_at TEXT, key_prefix TEXT, label TEXT, chain_id TEXT, kind TEXT, name TEXT
+        );
+        CREATE TABLE event_lines (
+            event_id TEXT PRIMARY KEY, user_id TEXT, chain_id TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE summary_lines (
+            user_id TEXT, tbl TEXT, skey TEXT, chain_id TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, tbl, skey)
+        );
+        CREATE TABLE profile_flags (
+            user_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, updated_at TEXT
+        );
+        """
+    )
+    sc.execute(
+        "INSERT INTO user_api_keys VALUES (?,?,1,'2026-10-19 11:00:00',NULL,'sk_prim','Грок',?,'agent','Грок')",
+        (uid, ak.hash_key(primary_key), primary_chain),
+    )
+    sc.execute(
+        "INSERT INTO user_api_keys VALUES (?,?,1,'2026-12-21 16:45:00',NULL,'sk_960c','Грок-шиномонтаж',?,'agent','Грок-шиномонтаж')",
+        (uid, ak.hash_key(secondary_key), secondary_chain),
+    )
+    sc.execute("INSERT INTO profile_flags VALUES (?, 1, '2026-12-21 00:00:00')", (uid,))
+
+    # Build user account DB with rich primary chain history (legacy empty chain_id + tagged)
+    uc = sqlite3.connect(user_db)
+    uc.executescript(
+        """
+        CREATE TABLE event_metadata (
+            event_id TEXT PRIMARY KEY, time_str TEXT, essence TEXT, raw_dialogue TEXT,
+            kind TEXT DEFAULT 'dialogue', chain_id TEXT DEFAULT ''
+        );
+        CREATE TABLE critical_auto (
+            key TEXT PRIMARY KEY, kind TEXT, value TEXT, context TEXT,
+            event_id TEXT, time_str TEXT, hits INTEGER DEFAULT 1
+        );
+        CREATE TABLE summary_l1 (
+            session_id TEXT PRIMARY KEY, user_id TEXT, topic TEXT, summary_text TEXT,
+            summary_json TEXT, message_count INTEGER, created_at TEXT, from_rowid INTEGER, to_rowid INTEGER
+        );
+        CREATE TABLE summary_l2_blocks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, period_key TEXT,
+            period_from TEXT, period_to TEXT, from_rowid INTEGER, to_rowid INTEGER,
+            text TEXT, created_at TEXT
+        );
+        CREATE TABLE board_items (
+            item_id TEXT PRIMARY KEY, kind TEXT, title TEXT, body TEXT, status TEXT,
+            updated_at TEXT, removed INTEGER DEFAULT 0, priority INTEGER DEFAULT 2,
+            parent_id TEXT, waiting_for TEXT, result TEXT, created_at TEXT, chain_id TEXT DEFAULT ''
+        );
+        """
+    )
+    prof.ensure(uc)
+
+    # 12 primary turns (rows 1..12): legacy chain_id='', seals up to #2653
+    for i in range(1, 13):
+        eid = f"{uid}::remember_179780000{i:02d}"
+        seal_n = 2641 + i  # 2642..2653
+        raw = (
+            f"Q: Primary discussion topic number {i} about SKV architecture\n"
+            f"A: Primary answer {i} with secret primary detail PRIM_FACT_{i}\n"
+            f">>> PRIM_CRIT_{i}: primary critical decision {i}\n"
+            f"🔐 SKV | #{seal_n} · abcd | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
+        )
+        uc.execute(
+            "INSERT INTO event_metadata (event_id, time_str, essence, raw_dialogue, kind, chain_id) VALUES (?,?,?,?,?,?)",
+            (eid, f"2026-12-20 10:{i:02d}:00", f"Primary essence {i}", raw, "dialogue", ""),
+        )
+        if i >= 7:
+            sc.execute("INSERT INTO event_lines (event_id, user_id, chain_id) VALUES (?,?,?)", (eid, uid, primary_chain))
+
+    # Critical auto linked to primary event 1
+    uc.execute(
+        "INSERT INTO critical_auto VALUES ('k1','rule','PRIM_AUTO_KEY','Primary auto context',?,'2026-12-20 10:01:00',3)",
+        (f"{uid}::remember_17978000001",),
+    )
+    # Primary L1 covering rows 1..5 and primary L2 covering rows 1..3
+    uc.execute(
+        "INSERT INTO summary_l1 VALUES ('l1_prim_1', ?, 'skv', 'Primary L1 summary covering SKV rollout', '{}', 5, '2026-12-20 12:00:00', 1, 5)",
+        (uid,),
+    )
+    uc.execute(
+        "INSERT INTO summary_l2_blocks (source, period_key, period_from, period_to, from_rowid, to_rowid, text, created_at) "
+        "VALUES ('agent', '2026-12-01..2026-12-19', '2026-12-01', '2026-12-19', 1, 3, 'Primary L2 milestone summary from Oct-Dec', '2026-12-19 23:00:00')"
+    )
+    # Primary board items (one legacy chain_id='', one explicit primary chain_id)
+    uc.execute(
+        "INSERT INTO board_items (item_id, kind, title, body, status, updated_at, removed, priority, created_at, chain_id) "
+        "VALUES ('b_prim_legacy', 'task', 'Primary SKV board task legacy', 'Primary body', 'doing', '2026-12-21 10:00:00', 0, 1, '2026-12-20 10:00:00', '')"
+    )
+    uc.execute(
+        "INSERT INTO board_items (item_id, kind, title, body, status, updated_at, removed, priority, created_at, chain_id) "
+        "VALUES ('b_prim_tagged', 'task', 'Primary SKV board task tagged', 'Primary body 2', 'open', '2026-12-21 11:00:00', 0, 2, '2026-12-20 11:00:00', ?)",
+        (primary_chain,),
+    )
+    # Primary profile rules (legacy chain_id='') and an open duty
+    uc.execute(
+        "INSERT INTO profile_rows (id, kind, text, scope, status, source_event_ids, author, confidence, priority, created_at, updated_at, chain_id) "
+        "VALUES ('p_prim_1', 'rule', 'Always deploy SKV only after Deniz approves', 'global', 'active', '[\"unlinked\"]', 'agent', 0.9, 1, '2026-12-01 00:00:00', '2026-12-01 00:00:00', '')"
+    )
+    uc.execute(
+        "INSERT INTO profile_duties (id, kind, event_id, signal, ref_ids, opened_turn, status, chain_id) "
+        "VALUES ('pd_prim_1', 'profile_candidate', ?, 'rule', NULL, 1, 'open', '')",
+        (f"{uid}::remember_17978000001",),
+    )
+    uc.commit()
+    uc.close()
+    sc.commit()
+    sc.close()
+
+    # Seed seal_counter.db with primary user at 2653
+    cc = sqlite3.connect(seal_db)
+    cc.execute("CREATE TABLE ctr (user TEXT PRIMARY KEY, n INTEGER)")
+    cc.execute("INSERT INTO ctr VALUES (?, 2653)", (uid,))
+    cc.commit()
+    cc.close()
+
+    # Point all modules at our temp directory (never touching /data/skv)
+    monkeypatch.setattr(ak, "MASTER_DB", shared_db)
+    monkeypatch.setattr(ml, "MASTER", shared_db)
+    monkeypatch.setattr(ml, "STORE", str(store_dir) + "/")
+    monkeypatch.setattr(mp, "SHARED_DB", shared_db)
+    monkeypatch.setattr(mp, "USER_DB_DIR", str(store_dir))
+    monkeypatch.setattr(prof, "SHARED_DB", shared_db)
+    monkeypatch.setattr(sh, "BASE_DIR", str(store_dir))
+    monkeypatch.setattr(rt, "SEAL_CTR_DB", seal_db)
+    monkeypatch.setattr(szl, "_udb_for", lambda u: sqlite3.connect(f"file:{user_db}?mode=ro", uri=True, timeout=5) if u == uid else None)
+
+    return {
+        "uid": uid,
+        "shared_db": shared_db,
+        "user_db": user_db,
+        "seal_db": seal_db,
+        "primary_chain": primary_chain,
+        "secondary_chain": secondary_chain,
+        "primary_key": primary_key,
+        "secondary_key": secondary_key,
+    }
+
+
+def test_key_info_and_read_paths_renamed_primary(isolated_env):
+    from app import memory_lines as ml
+
+    assert "/api/v7/session/step_zero" in ml.READ_PATHS
+    assert "/api/v7/agent/step_zero" in ml.READ_PATHS
+
+    ki_prim = ml.key_info(isolated_env["primary_key"])
+    ki_sec = ml.key_info(isolated_env["secondary_key"])
+    assert ki_prim["chain_id"] == isolated_env["primary_chain"]
+    assert ki_prim["main_chain"] == isolated_env["primary_chain"]
+    assert ki_sec["chain_id"] == isolated_env["secondary_chain"]
+    assert ki_sec["main_chain"] == isolated_env["primary_chain"]
+
+
+def test_memory_pack888_and_step_zero_rest_strict_isolation(isolated_env):
+    from app import memory_pack888 as mp
+    from app import step_zero_rest as szr
+
+    uid = isolated_env["uid"]
+    udb = isolated_env["user_db"]
+    sdb = isolated_env["shared_db"]
+
+    # Secondary chain sees ZERO primary data
+    sec_pack = mp.load_pack(uid, user_db=udb, shared_db=sdb, chain_id=isolated_env["secondary_chain"])
+    assert sec_pack["layers"]["raw"]["included"] == []
+    assert sec_pack["layers"]["l1"]["included"] == []
+    assert sec_pack["layers"]["l2"]["included"] == []
+    assert sec_pack["critical"] == []
+    assert sec_pack["open_items"] == []
+    assert sec_pack["profile"] == []
+
+    sec_pages = szr.build_pages(uid, user_db=udb, shared_db=sdb, chain_id=isolated_env["secondary_chain"])
+    assert sec_pages["ok"] is True
+    joined_sec = "\n".join(sec_pages["pages"])
+    assert "PRIM_FACT_" not in joined_sec
+    assert "Primary L1 summary" not in joined_sec
+    assert "Primary L2 milestone" not in joined_sec
+    assert "Primary SKV board task" not in joined_sec
+    assert "Always deploy SKV only after Deniz approves" not in joined_sec
+
+    # Primary chain remains 100% intact
+    prim_pack = mp.load_pack(uid, user_db=udb, shared_db=sdb, chain_id=isolated_env["primary_chain"])
+    assert len(prim_pack["layers"]["raw"]["included"]) == 12
+    assert len(prim_pack["critical"]) >= 1
+    assert len(prim_pack["open_items"]) == 2
+    assert len(prim_pack["profile"]) == 1
+
+
+def test_step_zero_lite_and_light_and_step_one_strict_isolation(isolated_env):
+    from app import step_one_pack as s1
+    from app import step_zero_light as szlight
+    from app import step_zero_lite as szl
+
+    uid = isolated_env["uid"]
+    prim_ch = isolated_env["primary_chain"]
+    sec_ch = isolated_env["secondary_chain"]
+
+    # step_zero_lite
+    sec_lite = szl.build(uid, chain_id=sec_ch)
+    assert sec_lite["seal"] == 0
+    assert sec_lite["items"] == []
+    assert "PRIM_FACT_" not in sec_lite["memory"]
+    assert "Always deploy SKV" not in sec_lite["profile"]
+    assert "(0 active)" in sec_lite["profile"]
+
+    prim_lite = szl.build(uid, chain_id=prim_ch)
+    assert prim_lite["seal"] == 2653
+    assert len(prim_lite["items"]) > 0
+    assert "Always deploy SKV" in prim_lite["profile"]
+
+    # step_zero_light
+    uc = sqlite3.connect(isolated_env["user_db"])
+    try:
+        sec_light = szlight.build_light_pack(uc, uid=uid, chain_id=sec_ch)
+        assert "(0 active)" in sec_light["text"]
+        assert "Always deploy SKV" not in sec_light["text"]
+        assert "Primary L1 summary" not in sec_light["text"]
+        assert "Primary L2 milestone" not in sec_light["text"]
+        assert "Primary SKV board task" not in sec_light["text"]
+        assert "pd_prim_1" not in sec_light["text"]
+
+        prim_light = szlight.build_light_pack(uc, uid=uid, chain_id=prim_ch)
+        assert "Always deploy SKV" in prim_light["text"]
+        assert "Primary SKV board task" in prim_light["text"]
+    finally:
+        uc.close()
+
+    # step_one_pack
+    sec_s1 = s1.build_step_one_package(uid, chain_id=sec_ch, events_db=isolated_env["user_db"])
+    assert sec_s1["raw_turns"] == []
+    assert sec_s1["l1_summaries"] == []
+    assert sec_s1["l2_summaries"] == []
+    assert sec_s1["profile"] == []
+
+    prim_s1 = s1.build_step_one_package(uid, chain_id=prim_ch, events_db=isolated_env["user_db"])
+    assert len(prim_s1["raw_turns"]) == 10
+    assert len(prim_s1["profile"]) == 1
+
+
+def test_seal_counter_isolated_per_chain(isolated_env, monkeypatch):
+    from app import rest_turn as rt
+
+    uid = isolated_env["uid"]
+    prim_k = isolated_env["primary_key"]
+    sec_k = isolated_env["secondary_key"]
+
+    # Stub _last_seal to avoid HTTP call during unit test (returns 2653 for primary, 0 for secondary)
+    monkeypatch.setattr(rt, "_last_seal", lambda k: 2653 if k == prim_k else 0)
+
+    # Secondary starts at #1, then #2
+    assert rt._next_seal(sec_k, uid, same=False) == 1
+    assert rt._next_seal(sec_k, uid, same=False) == 2
+
+    # Primary stays untouched and continues 2654 -> 2655
+    assert rt._next_seal(prim_k, uid, same=False) == 2654
+    assert rt._next_seal(prim_k, uid, same=False) == 2655
+
+
+def test_profile_and_l1_l2_and_bidirectional_turn_isolation(isolated_env):
+    from app import memory_pack888 as mp
+    from app import profile as prof
+    from app import summary_package as sp
+
+    uid = isolated_env["uid"]
+    prim_ch = isolated_env["primary_chain"]
+    sec_ch = isolated_env["secondary_chain"]
+    udb = isolated_env["user_db"]
+    sdb = isolated_env["shared_db"]
+
+    # Secondary adds its own profile rule
+    res = prof.apply(
+        uid,
+        f"{uid}::remember_sec_1",
+        user_msg="Always quote tire mounting prices in RUB",
+        answer="Got it",
+        ops=[{"op": "add", "kind": "rule", "text": "Always quote tire mounting prices in RUB", "ev": ["unlinked"], "unlinked_reason": "Standing tire shop pricing rule"}],
+        chain_id=sec_ch,
+    )
+    assert len(res.get("profile_applied") or []) == 1
+
+    # Secondary sees ONLY its own rule, ZERO primary rules or primary duties
+    sec_rel = prof.relevant(uid, q="tire prices SKV Deniz", session="s_sec", chain_id=sec_ch)
+    assert any("tire mounting prices" in x for x in (sec_rel.get("profile") or []))
+    assert not any("Deniz" in x for x in (sec_rel.get("profile") or []))
+    assert not any(d.get("id") == "pd_prim_1" for d in (sec_rel.get("profile_duties") or []))
+
+    # Primary sees ONLY primary rules, ZERO secondary rules
+    prim_lines = prof.all_active_lines(uid, chain_id=prim_ch)
+    assert any("Deniz" in x for x in prim_lines)
+    assert not any("tire mounting prices" in x for x in prim_lines)
+
+    # Secondary writes 2 turns into event_metadata with its own chain_id
+    uc = sqlite3.connect(udb)
+    sc = sqlite3.connect(sdb)
+    for j in (1, 2):
+        eid = f"{uid}::remember_179790000{j:02d}"
+        raw = f"Q: Tire shop client question {j}\nA: Tire shop reply {j} SEC_ONLY_{j}\n🔐 SKV | #{j:03d} · 1111 | [READ ✓] [VERIFY ✓] [CORRECT ✓] [OUTPUT ✓]"
+        uc.execute(
+            "INSERT INTO event_metadata (event_id, time_str, essence, raw_dialogue, kind, chain_id) VALUES (?,?,?,?,?,?)",
+            (eid, f"2026-12-21 19:5{j}:00", f"Tire shop {j}", raw, "dialogue", sec_ch),
+        )
+        sc.execute("INSERT INTO event_lines (event_id, user_id, chain_id) VALUES (?,?,?)", (eid, uid, sec_ch))
+    uc.commit()
+    sc.commit()
+
+    # L1/L2 packages: secondary has only 2 uncovered turns -> NO L1/L2 package (never bundles primary!)
+    sec_uncov = sp.find_uncovered_l1_rows(uc, chain_id=sec_ch, user_id=uid, shared_conn=sc)
+    assert len(sec_uncov) == 2
+    assert all("remember_179790000" in r[1] for r in sec_uncov)
+    assert sp.build_l1_package(uc, chain_id=sec_ch, user_id=uid, shared_conn=sc) is None
+    assert sp.build_l2_package(uc, chain_id=sec_ch, user_id=uid, shared_conn=sc) is None
+
+    # Primary uncovered L1 rows contain ZERO secondary turns
+    prim_uncov = sp.find_uncovered_l1_rows(uc, chain_id=prim_ch, user_id=uid, shared_conn=sc)
+    assert len(prim_uncov) == 7  # rows 6..12 (rows 1..5 covered by l1_prim_1)
+    assert not any("remember_179790000" in r[1] for r in prim_uncov)
+    uc.close()
+    sc.close()
+
+    # Bidirectional pack check: primary sees ZERO secondary turns, secondary sees ONLY its 2 turns
+    prim_pack = mp.load_pack(uid, user_db=udb, shared_db=sdb, chain_id=prim_ch)
+    prim_ids = [r["id"] for r in prim_pack["layers"]["raw"]["included"]]
+    assert not any("remember_179790000" in x for x in prim_ids)
+
+    sec_pack = mp.load_pack(uid, user_db=udb, shared_db=sdb, chain_id=sec_ch)
+    sec_ids = [r["id"] for r in sec_pack["layers"]["raw"]["included"]]
+    assert len(sec_ids) == 2
+    assert all("remember_179790000" in x for x in sec_ids)

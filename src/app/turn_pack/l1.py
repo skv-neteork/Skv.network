@@ -92,7 +92,7 @@ def l1_cover_rowids(conn, explicit_ids, user_id, frozen_ids, chain_id=None, excl
         return found
     try:
         from app.summary_package import L1_MAX_TURNS, find_uncovered_l1_rows
-        uncovered = find_uncovered_l1_rows(conn, chain_id=chain_id)
+        uncovered = find_uncovered_l1_rows(conn, chain_id=chain_id, user_id=user_id)
         if uncovered:
             return [int(r[0]) for r in uncovered[: int(L1_MAX_TURNS)]]
     except Exception:

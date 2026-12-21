@@ -184,6 +184,16 @@ def build_non_overlapping_tiers(conn, user="", chain_id="", raw_limit=10, l1_lim
     if conn is None:
         return [], [], [], bounds
 
+    scope = None
+    ch = str(chain_id or "").strip()
+    if ch and ch != "session":
+        try:
+            from app import memory_lines as _ml
+            scope = _ml.chain_scope(conn, None, user, ch)
+        except Exception:
+            scope = None
+    allowed_rids = scope["allowed_rowids"] if scope is not None else None
+
     # ── Tier 1: Last `raw_limit` raw turns on this chain ──
     raw_turns = []
     ev_cols = _table_cols(conn, "event_metadata")
@@ -192,13 +202,21 @@ def build_non_overlapping_tiers(conn, user="", chain_id="", raw_limit=10, l1_lim
         ess_col = "essence" if "essence" in ev_cols else "''"
         ts_col = "time_str" if "time_str" in ev_cols else "''"
         raw_col = "raw_dialogue" if "raw_dialogue" in ev_cols else "''"
-        ch_sql, ch_params = _chain_filter_sql(ev_cols, chain_id, user=user)
-        sql = (
-            f"SELECT rowid, event_id, {ts_col}, {raw_col}, {kind_col}, {ess_col} "
-            f"FROM event_metadata WHERE ({raw_col} IS NOT NULL AND {raw_col} != '')"
-            f"{ch_sql} ORDER BY rowid DESC LIMIT ?"
-        )
-        rows = conn.execute(sql, (*ch_params, max(raw_limit * 4, 40))).fetchall()
+        if allowed_rids is not None:
+            sql = (
+                f"SELECT rowid, event_id, {ts_col}, {raw_col}, {kind_col}, {ess_col} "
+                f"FROM event_metadata WHERE ({raw_col} IS NOT NULL AND {raw_col} != '') "
+                f"ORDER BY rowid DESC"
+            )
+            rows = [r for r in conn.execute(sql).fetchall() if int(r[0]) in allowed_rids][: max(raw_limit * 4, 40)]
+        else:
+            ch_sql, ch_params = _chain_filter_sql(ev_cols, chain_id, user=user)
+            sql = (
+                f"SELECT rowid, event_id, {ts_col}, {raw_col}, {kind_col}, {ess_col} "
+                f"FROM event_metadata WHERE ({raw_col} IS NOT NULL AND {raw_col} != '')"
+                f"{ch_sql} ORDER BY rowid DESC LIMIT ?"
+            )
+            rows = conn.execute(sql, (*ch_params, max(raw_limit * 4, 40))).fetchall()
         picked = []
         for rid, eid, ts, raw, kind, ess in rows:
             if (kind or "dialogue").strip().lower() in _EXCLUDED_KINDS:
@@ -242,16 +260,19 @@ def build_non_overlapping_tiers(conn, user="", chain_id="", raw_limit=10, l1_lim
         sj_col = "summary_json" if "summary_json" in l1_cols else "NULL"
         cr_col = "created_at" if "created_at" in l1_cols else "''"
         top_col = "topic" if "topic" in l1_cols else "''"
+        l1_ch_col = "chain_id" if "chain_id" in l1_cols else "''"
         l1_rows = conn.execute(
-            f"SELECT rowid, session_id, {top_col}, summary_text, {sj_col}, {fr_col}, {to_col}, {cr_col} "
-            f"FROM summary_l1 ORDER BY COALESCE({to_col}, 0) DESC, {cr_col} DESC, rowid DESC LIMIT 120"
+            f"SELECT rowid, session_id, {top_col}, summary_text, {sj_col}, {fr_col}, {to_col}, {cr_col}, {l1_ch_col} "
+            f"FROM summary_l1 ORDER BY COALESCE({to_col}, 0) DESC, {cr_col} DESC, rowid DESC LIMIT 200"
         ).fetchall()
 
         # Pre-resolve source_event_ids for rows lacking to_rowid
         missing_src_ids = []
         parsed_rows = []
         for row in l1_rows:
-            l1_rid, sid, topic, text, sjson, fr, to, created = row
+            l1_rid, sid, topic, text, sjson, fr, to, created, rch = row
+            if scope is not None and not scope["summary_visible"]("l1", sid, fr, to, rch):
+                continue
             src_ids = _extract_source_ids(sjson)
             if to is None and src_ids:
                 missing_src_ids.extend(src_ids)
@@ -363,15 +384,19 @@ def build_non_overlapping_tiers(conn, user="", chain_id="", raw_limit=10, l1_lim
         to_col = "to_rowid" if "to_rowid" in l2_cols else "NULL"
         src_col = "source" if "source" in l2_cols else "'agent'"
         cr_col = "created_at" if "created_at" in l2_cols else "''"
+        pk_col = "period_key" if "period_key" in l2_cols else "''"
+        l2_ch_col = "chain_id" if "chain_id" in l2_cols else "''"
         l2_rows = conn.execute(
-            f"SELECT id, {src_col}, {pf_col}, {pt_col}, {fr_col}, {to_col}, text, {cr_col} "
+            f"SELECT id, {src_col}, {pf_col}, {pt_col}, {fr_col}, {to_col}, text, {cr_col}, {pk_col}, {l2_ch_col} "
             f"FROM summary_l2_blocks "
             f"WHERE {src_col} != 'legacy_summary_l2' "
-            f"ORDER BY COALESCE({to_col}, 0) DESC, {pt_col} DESC, id DESC LIMIT 60"
+            f"ORDER BY COALESCE({to_col}, 0) DESC, {pt_col} DESC, id DESC LIMIT 120"
         ).fetchall()
 
         picked_l2 = []
-        for bid, src, pf, pt, fr, to, text, created in l2_rows:
+        for bid, src, pf, pt, fr, to, text, created, pkey, rch in l2_rows:
+            if scope is not None and not scope["summary_visible"]("l2", f"{src or ''}:{pkey or ''}", fr, to, rch):
+                continue
             if not str(text or "").strip():
                 continue
             eff_fr = int(fr) if fr is not None else None
@@ -518,7 +543,7 @@ def build_step_one_package(user, resp=None, chain_id="", active_project="", even
     if not raw_profile and user:
         try:
             from app import profile as _pf
-            raw_profile = _pf.all_active_lines(user, proj)
+            raw_profile = _pf.all_active_lines(user, proj, chain_id=chain_id)
         except Exception:
             raw_profile = []
     cleaned_profile = clean_profile_lines(raw_profile if isinstance(raw_profile, list) else [])
@@ -548,7 +573,7 @@ def build_step_one_package(user, resp=None, chain_id="", active_project="", even
         if not proj_profile:
             try:
                 from app import profile as _pf
-                proj_profile = _pf.project_lines(user, proj) or []
+                proj_profile = _pf.project_lines(user, proj, chain_id=chain_id) or []
             except Exception:
                 pass
 

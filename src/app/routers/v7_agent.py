@@ -688,10 +688,11 @@ async def session_step_zero(req: StepZeroRequest, request: Request,
         token = str(req.key).strip()
     info = _ak.chain_for_token(token) if token else None
     uid = (info[0] if info else "") or _request_user(request)
+    chain_id = (info[1] if info and len(info) >= 4 and info[3] == "agent" and info[1] else "")
     if not uid:
         raise HTTPException(401, "API key required")
     import asyncio as _asyncio
-    d = await _asyncio.to_thread(_sz.build, uid)
+    d = await _asyncio.to_thread(_sz.build, uid, chain_id=chain_id)
     d["ok"] = True
     from app import session_bootstrap as _sbz
     d["step_zero"] = {"call": 1, "of": 2, "this": "memory", "next_call": _sbz.BOARD_CALL}
@@ -779,7 +780,7 @@ async def session_bootstrap(req: SessionBootstrapRequest, request: Request,
     )
     try:   # profile layer: the user's lasting rules (empty when the account flag is off)
         from app import profile as _prof
-        pb = await _asyncio.to_thread(_prof.block, uid)
+        pb = await _asyncio.to_thread(_prof.block, uid, chain_id=(chain_id if key_kind == "agent" else ""))
         if pb and isinstance(pkg, dict):
             pkg["profile"] = pb
     except Exception as _e:

@@ -39,18 +39,33 @@ def _seals_in(text: str) -> list:
 def _sid(eid: str) -> str:
     return (eid or "").split("::")[-1]
 
-def _sz_memory(n_tail: int = 4, an: int = 700) -> tuple:
+def _sz_memory(n_tail: int = 4, an: int = 700, uid: str = "", chain_id: str = "") -> tuple:
     """Memory part of step_zero; every item carries [ev:id]. Returns (text, items) for turn's citation check."""
-    c = _udb()
+    u = uid or _UID["u"]
+    c = _udb_for(u)
     if c is None:
         return "=== MEMORY ===\n(no saved memory yet)", []
+    scope = None
+    ch = str(chain_id or "").strip()
+    if ch and ch != "session":
+        try:
+            from app import memory_lines as _ml
+            scope = _ml.chain_scope(c, None, u, ch)
+        except Exception:
+            scope = None
+    allowed_rids = scope["allowed_rowids"] if scope is not None else None
+    allowed_eids = scope["allowed_event_ids"] if scope is not None else None
+    is_prim = bool(scope.get("is_primary")) if scope is not None else True
     items, parts = [], []
     def qa(raw, qn, an):
         raw = _norm_seal(re.sub(r"\n?🔐 SKV \|[^\n]*", "", raw or ""))
         q, _, a = raw.partition("\nA:")
         q = re.sub(r"^Q:\s*", "", q).strip()
         return "Q: " + _trim_words(q, qn) + " A: " + _trim_words(a.strip(), an)
-    rows0 = c.execute("SELECT rowid, event_id, raw_dialogue FROM event_metadata WHERE raw_dialogue NOT LIKE '%[lightweight]%' ORDER BY rowid DESC LIMIT 40").fetchall()
+    rows0 = c.execute("SELECT rowid, event_id, raw_dialogue FROM event_metadata WHERE raw_dialogue NOT LIKE '%[lightweight]%' ORDER BY rowid DESC LIMIT 200").fetchall()
+    if allowed_rids is not None:
+        rows0 = [r for r in rows0 if int(r[0]) in allowed_rids]
+    rows0 = rows0[:40]
     rows, qseen = [], set()
     for r in rows0:
         q = re.sub(r"^Q:\s*", "", (r[2] or "").partition("\nA:")[0]).strip()
@@ -65,7 +80,7 @@ def _sz_memory(n_tail: int = 4, an: int = 700) -> tuple:
         qseen.add(k); rows.append(r)
         if len(rows) > n_tail:
             break
-    ids = {r[0]: r[1] for r in c.execute("SELECT rowid, event_id FROM event_metadata").fetchall()}
+    ids = {r[0]: r[1] for r in c.execute("SELECT rowid, event_id FROM event_metadata").fetchall() if allowed_rids is None or int(r[0]) in allowed_rids}
     if rows:
         r = rows[0]; txt = qa(r[2], 600, 1500)
         parts.append("=== HOW THE LAST SESSION ENDED ===\n[ev:%s] %s %s" % (_sid(r[1]), _ev_time(r[1]), txt)); items.append((r[1], txt))
@@ -80,28 +95,53 @@ def _sz_memory(n_tail: int = 4, an: int = 700) -> tuple:
     except Exception:
         _tabs = set()
     try:
-        for t, frm, to in ([] if "summary_l2_blocks" not in _tabs else c.execute("SELECT text, from_rowid, to_rowid FROM summary_l2_blocks ORDER BY id DESC LIMIT 1").fetchall()):
-            e = ids.get(int(to or 0)) or ids.get(max([k for k in ids if k <= int(to or 0)] or [0]), "")
-            if e:
-                txt = _trim_words(t or "", 700); lay.append("L2 [ev:%s] (covers events %s-%s) %s" % (_sid(e), frm, to, txt)); items.append((e, txt))
-        for t, frm, to in ([] if "summary_l1" not in _tabs else c.execute("SELECT summary_text, from_rowid, to_rowid FROM summary_l1 ORDER BY to_rowid DESC LIMIT 1").fetchall()):
-            e = ids.get(int(to or 0)) or ids.get(max([k for k in ids if k <= int(to or 0)] or [0]), "")
-            if e:
-                t = re.sub(r"(?s)^.*?\"summary\":\s*", "", t or ""); txt = _trim_words(re.sub(r"\s+", " ", t), 900)
-                lay.append("L1 [ev:%s] (covers events %s-%s) %s" % (_sid(e), frm, to, txt)); items.append((e, txt))
+        if "summary_l2_blocks" in _tabs:
+            _l2c = {r[1] for r in c.execute("PRAGMA table_info(summary_l2_blocks)")}
+            _l2_pk = "period_key" if "period_key" in _l2c else "''"
+            _l2_ch = "chain_id" if "chain_id" in _l2c else "''"
+            for t, frm, to, src, pkey, rch in c.execute(f"SELECT text, from_rowid, to_rowid, source, {_l2_pk}, {_l2_ch} FROM summary_l2_blocks ORDER BY id DESC").fetchall():
+                if scope is not None and not scope["summary_visible"]("l2", f"{src or ''}:{pkey or ''}", frm, to, rch):
+                    continue
+                e = ids.get(int(to or 0)) or ids.get(max([k for k in ids if k <= int(to or 0)] or [0]), "")
+                if e:
+                    txt = _trim_words(t or "", 700); lay.append("L2 [ev:%s] (covers events %s-%s) %s" % (_sid(e), frm, to, txt)); items.append((e, txt))
+                    break
+        if "summary_l1" in _tabs:
+            _l1c = {r[1] for r in c.execute("PRAGMA table_info(summary_l1)")}
+            _l1_ch = "chain_id" if "chain_id" in _l1c else "''"
+            for sid, t, frm, to, rch in c.execute(f"SELECT session_id, summary_text, from_rowid, to_rowid, {_l1_ch} FROM summary_l1 ORDER BY to_rowid DESC").fetchall():
+                if scope is not None and not scope["summary_visible"]("l1", sid, frm, to, rch):
+                    continue
+                e = ids.get(int(to or 0)) or ids.get(max([k for k in ids if k <= int(to or 0)] or [0]), "")
+                if e:
+                    t = re.sub(r"(?s)^.*?\"summary\":\s*", "", t or ""); txt = _trim_words(re.sub(r"\s+", " ", t), 900)
+                    lay.append("L1 [ev:%s] (covers events %s-%s) %s" % (_sid(e), frm, to, txt)); items.append((e, txt))
+                    break
     except Exception as ex:
         print("[step_zero] layers skipped: %s" % ex, flush=True)
     if lay:
         parts.append("=== MEMORY LAYERS (L2 map, L1 stages; id = last event of the range) ===\n" + "\n".join(lay))
     cr, seen = [], set()
-    for e, raw in c.execute("SELECT event_id, raw_dialogue FROM event_metadata WHERE raw_dialogue LIKE '%>>>%' ORDER BY rowid DESC LIMIT 6").fetchall():
+    for e, raw in c.execute("SELECT event_id, raw_dialogue FROM event_metadata WHERE raw_dialogue LIKE '%>>>%' ORDER BY rowid DESC LIMIT 40").fetchall():
+        if allowed_eids is not None and str(e) not in allowed_eids:
+            continue
         for ln in re.findall(r">>> ([^\n]+)", raw or ""):
             if ln not in seen:
                 seen.add(ln); cr.append("[ev:%s] %s %s" % (_sid(e), _ev_time(e), _trim_words(ln, 200))); items.append((e, ln))
+        if len(cr) >= 6:
+            break
     try:
-        for v, ctx, e in c.execute("SELECT value, context, event_id FROM critical_auto ORDER BY time_str DESC LIMIT 6").fetchall():
+        for v, ctx, e in c.execute("SELECT value, context, event_id FROM critical_auto ORDER BY time_str DESC LIMIT 40").fetchall():
+            if allowed_eids is not None:
+                if e:
+                    if str(e) not in allowed_eids:
+                        continue
+                elif not is_prim:
+                    continue
             if e and v not in seen:
                 seen.add(v); txt = "%s: %s" % (v, _sentence_ctx(c, e, v, ctx)); cr.append("[ev:%s] (auto) %s" % (_sid(e), txt)); items.append((e, txt))
+            if len(cr) >= 12:
+                break
     except Exception:
         pass
     parts.append("=== CRITICAL FACTS ===\n" + ("\n".join(cr) or "(none)"))
@@ -146,12 +186,24 @@ _UID = {"u": ""}
 def _udb():
     return _udb_for(_UID["u"])
 
-def last_seal(uid):
+def last_seal(uid, chain_id=""):
     c = _udb_for(uid)
     if c is None:
         return 0
     try:
-        for (raw,) in c.execute("SELECT raw_dialogue FROM event_metadata ORDER BY rowid DESC LIMIT 60"):
+        allowed_rids = None
+        ch = str(chain_id or "").strip()
+        if ch and ch != "session":
+            try:
+                from app import memory_lines as _ml
+                scope = _ml.chain_scope(c, None, uid, ch)
+                if scope is not None:
+                    allowed_rids = scope["allowed_rowids"]
+            except Exception:
+                allowed_rids = None
+        for rid, raw in c.execute("SELECT rowid, raw_dialogue FROM event_metadata ORDER BY rowid DESC LIMIT 200"):
+            if allowed_rids is not None and int(rid) not in allowed_rids:
+                continue
             ss = _seals_in(_norm_seal(raw or ""))
             if ss:
                 return max(ss)
@@ -159,21 +211,21 @@ def last_seal(uid):
         c.close()
     return 0
 
-def build(uid, n_tail=4, an=700, budget=7300):
+def build(uid, n_tail=4, an=700, budget=7300, chain_id=""):
     _UID["u"] = uid
     for nt, a in ((n_tail, an), (4, 500), (3, 450), (2, 400), (1, 300)):
-        mem, items = _sz_memory(nt, a)
+        mem, items = _sz_memory(nt, a, uid=uid, chain_id=chain_id)
         if len(mem) <= budget:
             break
     try:
         from app import profile as _prof
-        pb = _prof.block(uid)
+        pb = _prof.block(uid, chain_id=chain_id)
     except Exception:
         pb = ""
     try:
         tz = _prof.get_tz(uid)
     except Exception:
         tz = "UTC"
-    return {"seal": last_seal(uid), "memory": mem, "profile": pb, "tz": tz,
+    return {"seal": last_seal(uid, chain_id=chain_id), "memory": mem, "profile": pb, "tz": tz,
             "items": [[e, (x or "")[:300]] for e, x in items]}
 

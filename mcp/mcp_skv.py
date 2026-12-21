@@ -2941,7 +2941,15 @@ def _memory_pack_pages():
         sys.path.insert(0, src)
     try:
         from app.memory_pack888 import leak_names, load_pack, render_document, split_document
-        pack = load_pack(uid)
+        _ch = ""
+        try:
+            from app.api_keys import chain_for_token as _cft
+            _ci = _cft(_active_key()) if _active_key() else None
+            if _ci and len(_ci) >= 4 and _ci[3] == "agent" and _ci[1]:
+                _ch = str(_ci[1]).strip()
+        except Exception:
+            _ch = ""
+        pack = load_pack(uid, chain_id=_ch)
         pack["service_accesses"] = _service_access_records(uid)
         doc = render_document(pack)
         leaks = leak_names(doc)

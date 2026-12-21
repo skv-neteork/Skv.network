@@ -275,18 +275,49 @@ def _turn_hits(key, user, user_message, query, search_as, sensitive, compact=Fal
 
 
 SEAL_CTR_DB = "/data/skv/metadata_store/seal_counter.db"
+
+
+def _seal_counter_key(key, user):
+    """Return the seal counter key: `user` for primary/session/legacy (backward-compatible),
+    or `f"{user}::{chain_id}"` for any non-primary agent chain so each secondary chain starts at #1."""
+    ch = ""
+    try:
+        from app import api_keys as _ak
+        info = _ak.chain_for_token(key) if key else None
+        if info and len(info) >= 4 and info[3] == "agent" and info[1]:
+            ch = str(info[1]).strip()
+    except Exception:
+        ch = ""
+    if not ch:
+        try:
+            lr = _lookup_ro(key) if key else None
+            ch = str((lr or {}).get("chain_id") or "").strip()
+        except Exception:
+            ch = ""
+    if not ch or ch == "session":
+        return user
+    try:
+        from app import board as _bd
+        if _bd.is_primary_chain(user, ch):
+            return user
+    except Exception:
+        pass
+    return f"{user}::{ch}"
+
+
 def _next_seal(key, user, same=False):
-    """Monotonic per-account seal number: max(stored counter, bootstrap) (+1 unless retry of same turn); reserved atomically."""
+    """Monotonic per-chain seal number: max(stored counter, bootstrap) (+1 unless retry of same turn); reserved atomically."""
+    ckey = _seal_counter_key(key, user)
     c = sqlite3.connect(SEAL_CTR_DB, timeout=15, isolation_level=None)
     try:
         c.execute("create table if not exists ctr(user text primary key, n integer)")
         c.execute("begin immediate")
-        row = c.execute("select n from ctr where user=?", (user,)).fetchone()
+        row = c.execute("select n from ctr where user=?", (ckey,)).fetchone()
         stored = row[0] if row else 0
         try: boot = _last_seal(key)
         except Exception: boot = 0
         n = max(stored, boot) + (0 if (same and stored) else 1)
-        c.execute("insert or replace into ctr values(?,?)", (user, n)); c.execute("commit")
+        c.execute("insert or replace into ctr values(?,?)", (ckey, n)); c.execute("commit")
         return n
     finally:
         c.close()
@@ -367,7 +398,7 @@ def _board_rel(user, msg, answer="", chain_id=None):
         return {}
 
 
-def _prof_rel(user, msg, answer, session_id, compact, actor_id=""):
+def _prof_rel(user, msg, answer, session_id, compact, actor_id="", chain_id=""):
     """Relevant profile rows + duties (in-process; empty when the layer is off). Never fails the turn."""
     try:
         from app import profile as _prof
@@ -377,7 +408,7 @@ def _prof_rel(user, msg, answer, session_id, compact, actor_id=""):
             proj = _b.session_project(user, session_id or "rest") or ""
         except Exception:
             proj = ""
-        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact), active_project=proj, actor_id=actor_id or "") or {}
+        return _prof.relevant(user, (msg or "")[:2000], (answer or "")[:4000], session_id or "rest", bool(compact), active_project=proj, actor_id=actor_id or "", chain_id=chain_id or "") or {}
     except Exception:
         return {}
 
@@ -1217,7 +1248,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     _bchain = (_lookup_ro(key) or {}).get("chain_id") or None
     if not draft:
         c.close()
-        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or ""),
+        body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or ""),
                 "next": _light_ctx_prefix + "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}
         body = _fold_context_profile(body, user, profile, profile_review, actor_id=agent_token or session_id or "", session_id=session_id or "")
         return _with_ctx(_stamp_user(_decorate(body, user, user_message, facts, launch_ok=False), user))
@@ -1408,7 +1439,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             duties = [_obj] + duties
     prof = {k: saved[k] for k in ("profile_applied", "profile_version", "profile_warnings", "profile_errors", "profile_mark", "profile_fallback_started", "profile_duties", "profile_ignored", "profile_results", "profile_note")
             if isinstance(saved, dict) and saved.get(k)}
-    prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False, actor_id=agent_token or session_id or "").items() if k not in prof})
+    prof.update({k: v for k, v in _prof_rel(user, user_message, clean, session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or "").items() if k not in prof})
     r = {**_slh, **({"unknown_ids": unverified, "verify": "unknown ev ids in reply (not in memory); saved with [VERIFY ?]"} if unverified else {}), "verdict": "pass" if ok else "revise", "saved": ok, "event_id": eid or None, "updated": bool(saved.get("updated")) if isinstance(saved, dict) else False, "seal": seal if ok else None,
         "cited_ok": cited, "facts": facts, "cubes": cubes, "self_check": checklist, "duties": [_clip_duty(d) for d in duties], **_board_rel(user, user_message, clean, chain_id=_bchain), **prof,
         "seal_warning": ("your draft contained a seal you wrote yourself (%s); only the server seal from this field is valid. A seal without a turn call is a violation." % drawn[0][:60]) if drawn else

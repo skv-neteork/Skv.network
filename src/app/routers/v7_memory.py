@@ -407,46 +407,50 @@ class ProfilePrecheck(BaseModel):
 
 
 @router.post("/profile/precheck")
-def profile_precheck(req: ProfilePrecheck):
+def profile_precheck(req: ProfilePrecheck, request: Request):
     """Validate profile ops / profile_review before the wrapper reserves a seal. Writes nothing."""
     from app import profile as _prof
-    if not req.user_id:
+    uid, chain = _key_line(request, req.user_id)
+    if not uid:
         raise HTTPException(401, "API key required")
-    return _prof.precheck(req.user_id, req.profile, req.profile_review, req.has_l2)
+    return _prof.precheck(uid, req.profile, req.profile_review, req.has_l2, chain_id=chain)
 
 
 @router.get("/profile/relevant")
-def profile_relevant(user_id: str = "", q: str = "", answer: str = "", session: str = "", compact: str = "", diet: str = "", active_project: str = ""):
+def profile_relevant(request: Request, user_id: str = "", q: str = "", answer: str = "", session: str = "", compact: str = "", diet: str = "", active_project: str = ""):
     """Profile rows relevant to this turn (<=5 rows / 800 B), open profile duties, advisory profile_warning."""
     from app import profile as _prof
-    if not user_id:
+    uid, chain = _key_line(request, user_id)
+    if not uid:
         raise HTTPException(401, "API key required")
     proj = (active_project or "").strip()
     if not proj and session:
         try:
             from app import board as _b
-            proj = _b.session_project(user_id, session[:80]) or ""
+            proj = _b.session_project(uid, session[:80]) or ""
         except Exception:
             proj = ""
-    return _prof.relevant(user_id, q[:2000], answer[:4000], session[:80], bool(compact), bool(diet), active_project=proj)
+    return _prof.relevant(uid, q[:2000], answer[:4000], session[:80], bool(compact), bool(diet), active_project=proj, chain_id=chain)
 
 
 @router.get("/profile/block")
-def profile_block(user_id: str = ""):
+def profile_block(request: Request, user_id: str = ""):
     """step_zero page 1 PROFILE block (<=1.5 KB)."""
     from app import profile as _prof
-    if not user_id:
+    uid, chain = _key_line(request, user_id)
+    if not uid:
         raise HTTPException(401, "API key required")
-    return {"block": _prof.block(user_id), "enabled": _prof.enabled(user_id)}
+    return {"block": _prof.block(uid, chain_id=chain), "enabled": _prof.enabled(uid)}
 
 
 @router.get("/profile/export")
-def profile_export(user_id: str = ""):
+def profile_export(request: Request, user_id: str = ""):
     """All profile rows (any status) + change log of this account."""
     from app import profile as _prof, memory_v2 as _mv2
-    if not user_id:
+    uid, chain = _key_line(request, user_id)
+    if not uid:
         raise HTTPException(401, "API key required")
-    return _mv2.mask_obj(_prof.export(user_id))
+    return _mv2.mask_obj(_prof.export(uid, chain_id=chain))
 
 @router.post("/technical")
 async def technical(req: TechnicalRequest):

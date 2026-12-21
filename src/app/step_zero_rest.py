@@ -81,13 +81,13 @@ def constitution_pages(shared_db="", owners=None):
     return _chunks(text) or [header + "CONSTITUTION ABSENT: empty constitution text.\n"]
 
 
-def build_pages(user_id, user_db="", shared_db=""):
+def build_pages(user_id, user_db="", shared_db="", chain_id=""):
     """Full step_zero page list for one account. Does not open a live key by itself."""
     from app.memory_pack888 import (
         assemble_step_zero, leak_names, load_pack, render_document, split_document,
     )
     try:
-        pack = load_pack(user_id, user_db or "", shared_db or "")
+        pack = load_pack(user_id, user_db or "", shared_db or "", chain_id=chain_id or "")
         doc = render_document(pack)
         leaks = leak_names(doc)
         if leaks:

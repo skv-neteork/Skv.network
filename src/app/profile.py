@@ -101,12 +101,18 @@ def ensure(c):
     CREATE TABLE IF NOT EXISTS profile_vec (id TEXT PRIMARY KEY, h TEXT, v BLOB);
     """)
     cols = {r[1] for r in c.execute("PRAGMA table_info(profile_rows)").fetchall()}
-    for col in ("orig_scope", "split_batch"):
+    for col in ("orig_scope", "split_batch", "chain_id"):
         if col not in cols:
             try:
-                c.execute("ALTER TABLE profile_rows ADD COLUMN %s TEXT" % col)
+                c.execute("ALTER TABLE profile_rows ADD COLUMN %s TEXT DEFAULT ''" % col)
             except sqlite3.OperationalError:
                 pass
+    dcols = {r[1] for r in c.execute("PRAGMA table_info(profile_duties)").fetchall()}
+    if "chain_id" not in dcols:
+        try:
+            c.execute("ALTER TABLE profile_duties ADD COLUMN chain_id TEXT DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
 
 
 # ─── per-account time zone (display only; storage stays UTC) ───
@@ -197,14 +203,54 @@ def _row(c, pid):
     return dict(zip([d[0] for d in c.execute("SELECT * FROM profile_rows LIMIT 0").description], r))
 
 
-def _active(c, project=""):
-    """Active rows: global always; project:<name> only when that project is active."""
+def _is_primary(uid="", chain_id=""):
+    ch = str(chain_id or "").strip()
+    if not ch or ch == "session":
+        return True
+    try:
+        from app import board as _bd
+        prim = _bd.primary_chain_id(uid)
+        if prim:
+            return ch == prim
+        return ch in ("main", "основная")
+    except Exception:
+        return ch in ("main", "основная")
+
+
+def _chain_visible(row_chain, uid="", chain_id=""):
+    ch = str(chain_id or "").strip()
+    if not ch or ch == "session":
+        return True
+    rc = str(row_chain or "").strip()
+    if rc:
+        return rc == ch
+    return _is_primary(uid, ch)
+
+
+def _is_non_primary(uid="", chain_id=""):
+    ch = str(chain_id or "").strip()
+    if not ch or ch == "session":
+        return False
+    return not _is_primary(uid, ch)
+
+
+def _st_key(k, uid="", chain_id=""):
+    ch = str(chain_id or "").strip()
+    if _is_non_primary(uid, ch):
+        return f"{k}@{ch}"
+    return k
+
+
+def _active(c, project="", uid="", chain_id=""):
+    """Active rows: global always; project:<name> only when that project is active. Scoped by chain_id."""
     cur = c.execute("SELECT * FROM profile_rows WHERE status='active'")
     cols = [d[0] for d in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
     ap = (project or "").strip().lower()
     out = []
     for r in rows:
+        if not _chain_visible(r.get("chain_id") or "", uid=uid, chain_id=chain_id):
+            continue
         sc = r.get("scope") or "global"
         if sc == "global":
             out.append(r)
@@ -216,9 +262,12 @@ def _active(c, project=""):
     return out
 
 
-def version(c):
-    rows = c.execute("SELECT id, updated_at FROM profile_rows WHERE status='active' ORDER BY id").fetchall()
-    rev = str(_st(c, "profile_rev", "") or "")
+def version(c, uid="", chain_id=""):
+    cols = {r[1] for r in c.execute("PRAGMA table_info(profile_rows)").fetchall()}
+    ch_expr = "chain_id" if "chain_id" in cols else "''"
+    raw_rows = c.execute(f"SELECT id, updated_at, {ch_expr} FROM profile_rows WHERE status='active' ORDER BY id").fetchall()
+    rows = [(r[0], r[1]) for r in raw_rows if _chain_visible(r[2], uid=uid, chain_id=chain_id)]
+    rev = str(_st(c, _st_key("profile_rev", uid, chain_id), "") or "")
     payload = rows if not rev or rev == "0" else {"rows": rows, "rev": rev}
     return hashlib.sha1(json.dumps(payload).encode()).hexdigest()[:8]
 
@@ -929,7 +978,7 @@ def _off_ignored(ops):
         return [{"op_index": 0, "reason": "invalid_json"}]
 
 
-def precheck(uid, ops=None, review=None, has_l2=False, profile=None, profile_review=None):
+def precheck(uid, ops=None, review=None, has_l2=False, profile=None, profile_review=None, chain_id=""):
     """Called by the wrappers BEFORE the seal is reserved and by /remember before anything is stored.
 
     profile= and profile_review= are aliases. A list passed as profile_review is ops, not an L2 review.
@@ -976,14 +1025,17 @@ def _links(c, pid, evs, method):
     _sl._put(c, "prof:" + pid, "profile", evs, method, force=True)
 
 
-def _new_row(c, n, eid, author, agent_name, conf, supersedes=None):
+def _new_row(c, n, eid, author, agent_name, conf, supersedes=None, chain_id=""):
     pid = "p_" + uuid.uuid4().hex[:8]
     now = _now()
     evs = [eid if e == "__current__" else e for e in n.get("ev") or []]
-    c.execute("INSERT INTO profile_rows (id, kind, text, scope, status, supersedes_id, source_event_ids, author, agent_name, confidence, priority, keywords, reason, created_at, updated_at) "
-              "VALUES (?,?,?,?,'active',?,?,?,?,?,?,?,?,?,?)",
+    ch = str(chain_id or "").strip()
+    if ch == "session":
+        ch = ""
+    c.execute("INSERT INTO profile_rows (id, kind, text, scope, status, supersedes_id, source_event_ids, author, agent_name, confidence, priority, keywords, reason, created_at, updated_at, chain_id) "
+              "VALUES (?,?,?,?,'active',?,?,?,?,?,?,?,?,?,?,?)",
               (pid, n["kind"], n["text"], n["scope"], supersedes, json.dumps(evs or ["unlinked"]), author, agent_name, conf, n["priority"],
-               n.get("keywords") or "", n.get("reason") or n.get("unlinked_reason") or "", now, now))
+               n.get("keywords") or "", n.get("reason") or n.get("unlinked_reason") or "", now, now, ch))
     _links(c, pid, evs, author if author != "agent" else "agent")
     return pid, evs
 
@@ -1038,7 +1090,7 @@ def _close_row_duties(c, pid):
             )
 
 
-def _apply_ops(c, ops, eid, author, agent_name):
+def _apply_ops(c, ops, eid, author, agent_name, chain_id=""):
     applied = []
     conf = 0.9 if author in ("agent", "user") else (0.8 if author == "import" else 0.55)
     for n in ops:
@@ -1063,13 +1115,13 @@ def _apply_ops(c, ops, eid, author, agent_name):
             c.execute("UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? WHERE id=?", ("dismissed: " + n["reason"], _now(), n["duty_id"]))
             applied.append(_stamp_applied({"op": op, "duty_id": n["duty_id"]}, n)); continue
         if op == "add":
-            pid, evs = _new_row(c, n, eid, author, agent_name, conf)
+            pid, evs = _new_row(c, n, eid, author, agent_name, conf, chain_id=chain_id)
             _log(c, pid, "add", None, _row(c, pid), eid, author)
             applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + pid}, n)))
         elif op == "supersede":
             tid = _norm_pid(n["id"])
             old = _row(c, tid)
-            pid, evs = _new_row(c, n, eid, author, agent_name, conf, supersedes=tid)
+            pid, evs = _new_row(c, n, eid, author, agent_name, conf, supersedes=tid, chain_id=chain_id)
             c.execute("UPDATE profile_rows SET status='superseded', superseded_by=?, reason=?, updated_at=? WHERE id=?", (pid, n["reason"], _now(), tid))
             _log(c, tid, "supersede", old, _row(c, pid), eid, author)
             applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + pid, "supersedes": "prof:" + tid}, n)))
@@ -1146,10 +1198,13 @@ def _conflicts(c, new_ids):
     return out
 
 
-def _open_duty(c, kind, eid, signal, ref_ids=None, turn_n=0):
+def _open_duty(c, kind, eid, signal, ref_ids=None, turn_n=0, chain_id=""):
     did = "pd_" + uuid.uuid4().hex[:8]
-    c.execute("INSERT INTO profile_duties (id, kind, event_id, signal, ref_ids, opened_turn, status) VALUES (?,?,?,?,?,?,'open')",
-              (did, kind, eid, signal[:200], ref_ids, turn_n))
+    ch = str(chain_id or "").strip()
+    if ch == "session":
+        ch = ""
+    c.execute("INSERT INTO profile_duties (id, kind, event_id, signal, ref_ids, opened_turn, status, chain_id) VALUES (?,?,?,?,?,?,'open',?)",
+              (did, kind, eid, signal[:200], ref_ids, turn_n, ch))
     return did
 
 
@@ -1167,7 +1222,7 @@ def _refresh_duties(c):
             c.execute("UPDATE profile_duties SET status='resolved', resolution='rows changed', resolved_at=? WHERE id=?", (_now(), did))
 
 
-def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False, author="agent", agent_name="", actor_id="", session_id=""):
+def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False, author="agent", agent_name="", actor_id="", session_id="", chain_id=""):
     """After the turn event is stored: apply ops (one transaction), L2 counters, candidate/conflict duties, aging, fallback."""
     try:
         if user_msg and author in ("agent", "user"):
@@ -1210,21 +1265,22 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
                 out["portfolio"] = pf
             return out
         mark = _due_mark(c, nops + nrops)
-        tn = int(_st(c, "turn_n", 0) or 0) + (1 if eid else 0)
-        _st_set(c, "turn_n", tn)
+        tn_k = _st_key("turn_n", uid, chain_id)
+        tn = int(_st(c, tn_k, 0) or 0) + (1 if eid else 0)
+        _st_set(c, tn_k, tn)
         for n in nops:
             n["origin"] = "profile"
         for n in nrops:
             n["origin"] = "review"
-        applied = _apply_ops(c, nops + nrops, eid, author, agent_name)
+        applied = _apply_ops(c, nops + nrops, eid, author, agent_name, chain_id=chain_id)
         mutated = [a for a in applied if a.get("op") in ("add", "supersede", "retract", "confirm") and a.get("result") != "ACCEPTED_NOOP"]
         if mutated:
             editor = (actor_id or agent_name or session_id or author or "").strip()
             cids = [str(a.get("id") or "") for a in mutated if a.get("id")]
             csum = ", ".join("%s %s" % (a.get("op") or "", a.get("id") or "") for a in mutated[:4]).strip()
-            _st_set(c, "last_edited_by", editor)
-            _st_set(c, "last_changed_ids", json.dumps(cids[-10:], ensure_ascii=False))
-            _st_set(c, "last_changed_summary", csum[:160])
+            _st_set(c, _st_key("last_edited_by", uid, chain_id), editor)
+            _st_set(c, _st_key("last_changed_ids", uid, chain_id), json.dumps(cids[-10:], ensure_ascii=False))
+            _st_set(c, _st_key("last_changed_summary", uid, chain_id), csum[:160])
             for a in mutated:
                 sc = str(a.get("scope") or "")
                 if sc.startswith("project:"):
@@ -1246,33 +1302,38 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
                 _st_set(c, "l2_warned", max(int(_st(c, "l2_warned", 0) or 0), 0))
         new_ids = [_norm_pid(a["id"]) for a in applied if a.get("op") in ("add", "supersede") and a.get("result") != "ACCEPTED_NOOP"]
         for key in _conflicts(c, new_ids):
-            _open_duty(c, "profile_conflict", eid, "rows contradict: " + key, key, tn)
+            _open_duty(c, "profile_conflict", eid, "rows contradict: " + key, key, tn, chain_id=chain_id)
         sig = ""
         if eid and user_msg and author == "agent" and not agent_authored_message(user_msg):
             sig = detect_signal(user_msg)
         handled = any(eid in (n.get("ev") or []) or "__current__" in (n.get("ev") or []) for n in nops + nrops if n["op"] in ("add", "supersede", "confirm", "retract", "noop"))
         if sig and not handled and _candidate_ok(c, sig, user_msg):
-            _open_duty(c, "profile_candidate", eid, sig, None, tn)
+            _open_duty(c, "profile_candidate", eid, sig, None, tn, chain_id=chain_id)
         _refresh_duties(c)
         expired = []
         if eid:
-            for did, dev, opened, signal in c.execute("SELECT id, event_id, opened_turn, signal FROM profile_duties WHERE status='open' AND kind='profile_candidate'").fetchall():
+            dcols_ex = {r[1] for r in c.execute("PRAGMA table_info(profile_duties)").fetchall()}
+            dch_ex = "chain_id" if "chain_id" in dcols_ex else "''"
+            for did, dev, opened, signal, dch in c.execute(f"SELECT id, event_id, opened_turn, signal, {dch_ex} FROM profile_duties WHERE status='open' AND kind='profile_candidate'").fetchall():
+                if not _chain_visible(dch, uid=uid, chain_id=chain_id):
+                    continue
                 if tn - int(opened or 0) >= cfg("profile_fallback_grace_turns"):
                     c.execute("UPDATE profile_duties SET status='fallback', resolution=?, resolved_at=? WHERE id=?", ("agent ignored it %d turns" % (tn - int(opened or 0)), _now(), did))
                     expired.append((did, dev, signal))
-        if has_l2 and int(_st(c, "l2_skip_streak", 0) or 0) >= 2:
-            _st_set(c, "l2_skip_streak", 0)
+        if has_l2 and int(_st(c, _st_key("l2_skip_streak", uid, chain_id), 0) or 0) >= 2:
+            _st_set(c, _st_key("l2_skip_streak", uid, chain_id), 0)
             expired.append(("l2", None, "profile_review skipped for 2 L2 windows"))
         if applied:
-            rev = int(_st(c, "profile_rev", "0") or 0) + 1
-            _st_set(c, "profile_rev", rev)
+            rev_k = _st_key("profile_rev", uid, chain_id)
+            rev = int(_st(c, rev_k, "0") or 0) + 1
+            _st_set(c, rev_k, rev)
         c.commit()
         visible = [dict(a) for a in applied if a.get("origin") != "review"]
         for a in applied:
             a.pop("origin", None)
         for a in visible:
             a.pop("origin", None)
-        ver = version(c)
+        ver = version(c, uid=uid, chain_id=chain_id)
         res = {"profile_applied": applied, "profile_version": ver, "profile_results": profile_results(ops, [], visible, done=True)}
         if applied:
             noop = all(a.get("result") == "ACCEPTED_NOOP" for a in applied)
@@ -1288,7 +1349,7 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
         if expired:
             threading.Thread(target=_fallback_run, args=(uid, expired), daemon=True).start()
             res["profile_fallback_started"] = [d for d, _, _ in expired]
-        res["profile_duties"] = duties(c, tn)
+        res["profile_duties"] = duties(c, tn, uid=uid, chain_id=chain_id)
         if pf:
             res["portfolio"] = pf
     except Exception:
@@ -1302,11 +1363,15 @@ def apply(uid, eid, user_msg="", answer="", ops=None, review=None, has_l2=False,
     return res
 
 
-def duties(c, tn=None):
-    tn = int(_st(c, "turn_n", 0) or 0) if tn is None else tn
+def duties(c, tn=None, uid="", chain_id=""):
+    tn = int(_st(c, _st_key("turn_n", uid, chain_id), 0) or 0) if tn is None else tn
     out = []
     orphaned = []
-    for did, kind, ev, sig, ref, opened in c.execute("SELECT id, kind, event_id, signal, ref_ids, opened_turn FROM profile_duties WHERE status='open' ORDER BY opened_turn").fetchall():
+    dcols = {r[1] for r in c.execute("PRAGMA table_info(profile_duties)").fetchall()}
+    ch_expr = "chain_id" if "chain_id" in dcols else "''"
+    for did, kind, ev, sig, ref, opened, dch in c.execute(f"SELECT id, kind, event_id, signal, ref_ids, opened_turn, {ch_expr} FROM profile_duties WHERE status='open' ORDER BY opened_turn").fetchall():
+        if not _chain_visible(dch, uid=uid, chain_id=chain_id):
+            continue
         ev_short = (ev or "").split("::")[-1] or None
         d = {"id": did, "kind": kind, "event_id": ev_short, "signal": sig}
         age = tn - int(opened or 0)
@@ -1487,13 +1552,17 @@ def _scope_hit(r, words, project=""):
     return any(t in words for t in _toks(name))
 
 
-def relevant_rows(c, q, answer="", project=""):
+def relevant_rows(c, q, answer="", project="", uid="", chain_id=""):
     words = _toks((q or "") + " " + (answer or ""))
     duty_ids = set()
-    for (ref,) in c.execute("SELECT ref_ids FROM profile_duties WHERE status='open' AND ref_ids IS NOT NULL").fetchall():
+    dcols = {r[1] for r in c.execute("PRAGMA table_info(profile_duties)").fetchall()}
+    ch_expr = "chain_id" if "chain_id" in dcols else "''"
+    for ref, dch in c.execute(f"SELECT ref_ids, {ch_expr} FROM profile_duties WHERE status='open' AND ref_ids IS NOT NULL").fetchall():
+        if not _chain_visible(dch, uid=uid, chain_id=chain_id):
+            continue
         duty_ids |= set(json.loads(ref or "[]"))
     scored = []
-    act = _active(c, project)
+    act = _active(c, project, uid=uid, chain_id=chain_id)
     sem = _sem_scores(c, act, ((q or "") + " " + (answer or "")[:300]).strip())
     best = max(sem.values()) if sem else 0.0
     sem = {i: v for i, v in sem.items() if v >= SEM_MIN and v >= best - SEM_BAND}
@@ -1559,9 +1628,9 @@ def diet_cfg(k, default):
     return _DIET_CFG["v"].get(k, default)
 
 
-def digest(c, chars=320):
+def digest(c, chars=320, uid="", chain_id=""):
     """~80-token capsule of the active profile: prohibitions and top-priority rows first, no ids."""
-    act = sorted(_active(c), key=lambda r: (_KORD.get(r["kind"], 9), r["priority"], r["author"] == "server_fallback"))
+    act = sorted(_active(c, uid=uid, chain_id=chain_id), key=lambda r: (_KORD.get(r["kind"], 9), r["priority"], r["author"] == "server_fallback"))
     parts, n = [], 0
     for r in act:
         t = re.sub(r"\s+", " ", r["text"]).strip()
@@ -1575,24 +1644,24 @@ def digest(c, chars=320):
     return "; ".join(parts) + (" (+%d more)" % more if more > 0 else "")
 
 
-def _active_sorted(c, active_project=""):
-    act = _active(c, active_project)
+def _active_sorted(c, active_project="", uid="", chain_id=""):
+    act = _active(c, active_project, uid=uid, chain_id=chain_id)
     act.sort(key=lambda r: (_KORD.get(r["kind"], 9), r["priority"], r["author"] == "server_fallback", r["updated_at"]))
     return act
 
 
-def all_active_lines(uid, active_project=""):
+def all_active_lines(uid, active_project="", chain_id=""):
     """All active profile lines (global + optional active_project), for Turn 8 full profile cadence."""
     if not uid or not enabled(uid):
         return []
     c = _db(uid)
     try:
-        return [_line(r) for r in _active_sorted(c, (active_project or "").strip().lower())]
+        return [_line(r) for r in _active_sorted(c, (active_project or "").strip().lower(), uid=uid, chain_id=chain_id)]
     finally:
         c.close()
 
 
-def relevant(uid, q="", answer="", session="", compact=False, diet=False, active_project="", actor_id="", step_one=False):
+def relevant(uid, q="", answer="", session="", compact=False, diet=False, active_project="", actor_id="", step_one=False, chain_id=""):
     """turn read path: staggered 10-turn cadence (Turn 8 = full profile, step_one = full profile,
     external-actor edit = out-of-turn push with changed_by/changed_ids, self-edit = wait for Turn 8,
     normal turns 1..7/9/10 = lean topical rows <=4)."""
@@ -1601,12 +1670,12 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
     ap = (active_project or "").strip().lower()
     c = _db(uid)
     try:
-        v = version(c)
-        rows = relevant_rows(c, q, answer, project=ap)
+        v = version(c, uid=uid, chain_id=chain_id)
+        rows = relevant_rows(c, q, answer, project=ap, uid=uid, chain_id=chain_id)
         out = {"profile_version": v}
         sess_key = (session or actor_id or "").strip()
         if sess_key:
-            k = "cs:" + sess_key
+            k = _st_key("cs:" + sess_key, uid, chain_id)
             prev = json.loads(_st(c, k, "{}") or "{}")
             n = int(prev.get("n") or 0) + 1
             is_step_one = bool(step_one) or (not prev)
@@ -1617,28 +1686,28 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
             except Exception:
                 slot = {"profile": is_step_one or (n % 10 == 8), "cycle_turn": n % 10}
             caller = (actor_id or session or "").strip()
-            last_editor = (_st(c, "last_edited_by", "") or "").strip()
+            last_editor = (_st(c, _st_key("last_edited_by", uid, chain_id), "") or "").strip()
             version_changed = bool(prev) and (prev.get("v") != v)
             same_actor = bool(caller and last_editor and caller.lower() == last_editor.lower())
             external_change = version_changed and not same_actor
             proj_changed = bool(prev) and (prev.get("proj", "") != ap)
 
             if slot.get("profile"):
-                all_rows = _active_sorted(c, ap)
+                all_rows = _active_sorted(c, ap, uid=uid, chain_id=chain_id)
                 out["profile"] = [_line(r) for r in all_rows]
                 out["profile_full"] = True
                 seen = {r["id"] for r in all_rows}
             elif external_change:
-                all_rows = _active_sorted(c, ap)
+                all_rows = _active_sorted(c, ap, uid=uid, chain_id=chain_id)
                 out["profile"] = [_line(r) for r in all_rows]
                 out["profile_changed_by"] = last_editor or "other"
                 try:
-                    cids = json.loads(_st(c, "last_changed_ids", "[]") or "[]")
+                    cids = json.loads(_st(c, _st_key("last_changed_ids", uid, chain_id), "[]") or "[]")
                 except Exception:
                     cids = []
                 if cids:
                     out["profile_changed_ids"] = cids
-                csum = _st(c, "last_changed_summary", "") or ""
+                csum = _st(c, _st_key("last_changed_summary", uid, chain_id), "") or ""
                 if csum:
                     out["profile_changed_summary"] = csum
                 seen = {r["id"] for r in all_rows}
@@ -1659,7 +1728,7 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
             _st_set(c, k, json.dumps({"v": v, "ids": sorted(seen)[-60:], "n": n, "base": base, "proj": ap}))
         else:
             out["profile"] = [r["line"] for r in rows[:4]]
-        ds = duties(c)
+        ds = duties(c, uid=uid, chain_id=chain_id)
         if ds:
             out["profile_duties"] = ds
         w = _warnings(rows, answer)
@@ -1669,7 +1738,7 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
             out["profile_check"] = SELF_CHECK_ITEM % ", ".join(r["id"] for r in rows)
         if diet:   # extra keys for the MCP compact path only; the default response is unchanged
             out["profile_strict"] = [r["line"] for r in rows if r.get("_m")]
-            dg = digest(c, int(diet_cfg("profile_digest_chars", 320)))
+            dg = digest(c, int(diet_cfg("profile_digest_chars", 320)), uid=uid, chain_id=chain_id)
             if dg:
                 out["profile_digest"] = dg
         c.commit()
@@ -1678,30 +1747,31 @@ def relevant(uid, q="", answer="", session="", compact=False, diet=False, active
         c.close()
 
 
-def block(uid):
+def block(uid, chain_id=""):
     """step_zero page 1: PROFILE v<hash> (N active), <=1.5 KB / <=12 rows, prohibitions first.
     The portfolio (user facts, not rules) rides with it at session start."""
     pf = ""
-    try:
-        import os
-        from app import shelves as _sh
-        path = os.path.join(_sh.BASE_DIR, _sh._name(uid) + ".db")
-        if uid and os.path.isfile(path):
-            c0 = _db(uid)
-            try:
-                from app import t89_rules as _t89
-                pf = _t89.portfolio_text(c0)
-            finally:
-                c0.close()
-    except Exception:
-        pf = ""
+    if not _is_non_primary(uid, chain_id):
+        try:
+            import os
+            from app import shelves as _sh
+            path = os.path.join(_sh.BASE_DIR, _sh._name(uid) + ".db")
+            if uid and os.path.isfile(path):
+                c0 = _db(uid)
+                try:
+                    from app import t89_rules as _t89
+                    pf = _t89.portfolio_text(c0)
+                finally:
+                    c0.close()
+        except Exception:
+            pf = ""
     if not enabled(uid):
         return pf
     c = _db(uid)
     try:
-        act = _active(c)  # global only; project-scoped rows ride on the active project layer
+        act = _active(c, uid=uid, chain_id=chain_id)  # global only; project-scoped rows ride on the active project layer
         act.sort(key=lambda r: (_KORD.get(r["kind"], 9), r["priority"], r["author"] == "server_fallback", r["updated_at"]))
-        head = "=== PROFILE v%s (%d active): how to work with this user; cite rows as prof:<id> ===" % (version(c), len(act))
+        head = "=== PROFILE v%s (%d active): how to work with this user; cite rows as prof:<id> ===" % (version(c, uid=uid, chain_id=chain_id), len(act))
         lines, size = [], len(head.encode())
         for r in act:
             ln = _line(r)
@@ -1711,7 +1781,9 @@ def block(uid):
         tail = []
         if len(lines) < len(act):
             tail.append("+%d more: memory_dig(focus_id=prof:list)" % (len(act) - len(lines)))
-        nd = c.execute("SELECT count(*) FROM profile_duties WHERE status='open'").fetchone()[0]
+        dcols = {r[1] for r in c.execute("PRAGMA table_info(profile_duties)").fetchall()}
+        dch_expr = "chain_id" if "chain_id" in dcols else "''"
+        nd = sum(1 for (dch,) in c.execute(f"SELECT {dch_expr} FROM profile_duties WHERE status='open'").fetchall() if _chain_visible(dch, uid=uid, chain_id=chain_id))
         if nd:
             tail.append("%d open profile duties: resolve them in your next turn" % nd)
         if not act:
@@ -1722,33 +1794,33 @@ def block(uid):
         c.close()
 
 
-def project_lines(uid, project, cap=8):
+def project_lines(uid, project, cap=8, chain_id=""):
     """Active project-scoped profile rows for the board/project layer. Empty when project is blank."""
     ap = (project or "").strip()
     if not ap or not enabled(uid):
         return []
     c = _db(uid)
     try:
-        rows = [r for r in _active(c, ap) if (r.get("scope") or "").startswith("project:")]
+        rows = [r for r in _active(c, ap, uid=uid, chain_id=chain_id) if (r.get("scope") or "").startswith("project:")]
         rows.sort(key=lambda r: (_KORD.get(r["kind"], 9), r["priority"], r["updated_at"]))
         return [_line(r) for r in rows[:cap]]
     finally:
         c.close()
 
 
-def dig(uid, q):
+def dig(uid, q, chain_id=""):
     c = _db(uid)
     try:
         q = (q or "").strip()
         if q == "prof:list":
-            rows = sorted(_active(c), key=lambda r: (_KORD.get(r["kind"], 9), r["priority"]))
-            return {"id": q, "kind": "profile", "version": version(c), "n": len(rows), "rows": [_line(r) for r in rows]}
+            rows = sorted(_active(c, uid=uid, chain_id=chain_id), key=lambda r: (_KORD.get(r["kind"], 9), r["priority"]))
+            return {"id": q, "kind": "profile", "version": version(c, uid=uid, chain_id=chain_id), "n": len(rows), "rows": [_line(r) for r in rows]}
         if q == "prof:history":
             log = c.execute("SELECT seq, profile_id, op, turn_event_id, author, at FROM profile_log ORDER BY seq DESC LIMIT 100").fetchall()
             return {"id": q, "kind": "profile_history", "log": [{"seq": a, "id": "prof:" + (b or ""), "op": o, "ev": (e or "").split("::")[-1], "author": au, "at": t} for a, b, o, e, au, t in log]}
         pid = q[5:] if q.startswith("prof:") else q
         r = _row(c, pid)
-        if not r:
+        if not r or not _chain_visible(r.get("chain_id") or "", uid=uid, chain_id=chain_id):
             return {"error": "unknown id", "id": q}
         chain, p = [], r.get("supersedes_id")
         while p and len(chain) < 20:
@@ -1771,14 +1843,17 @@ def dig(uid, q):
         c.close()
 
 
-def export(uid):
+def export(uid, chain_id=""):
     c = _db(uid)
     try:
         cur = c.execute("SELECT * FROM profile_rows ORDER BY created_at")
         cols = [d[0] for d in cur.description]
-        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall() if _chain_visible(dict(zip(cols, r)).get("chain_id") or "", uid=uid, chain_id=chain_id)]
+        allowed_pids = {r["id"] for r in rows}
         log = c.execute("SELECT seq, profile_id, op, turn_event_id, author, at FROM profile_log ORDER BY seq").fetchall()
-        return {"user_id": uid, "version": version(c), "enabled": enabled(uid), "rows": rows,
+        if str(chain_id or "").strip() and str(chain_id or "").strip() != "session":
+            log = [x for x in log if x[1] in allowed_pids]
+        return {"user_id": uid, "version": version(c, uid=uid, chain_id=chain_id), "enabled": enabled(uid), "rows": rows,
                 "log": [dict(zip(("seq", "profile_id", "op", "turn_event_id", "author", "at"), x)) for x in log]}
     finally:
         c.close()

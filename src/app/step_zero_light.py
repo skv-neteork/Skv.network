@@ -72,18 +72,24 @@ def _ensure_state(conn) -> None:
     )
 
 
-def _profile_meta(conn) -> tuple[str, int, int]:
+def _profile_meta(conn, uid: str = "", chain_id: str = "", scope: dict | None = None) -> tuple[str, int, int]:
     tabs = _tables(conn)
     ver, active_n, max_seq = "", 0, 0
     if "profile_rows" in tabs:
         cols = _cols(conn, "profile_rows")
+        ch_expr = "chain_id" if "chain_id" in cols else "''"
         if {"status", "updated_at"}.issubset(cols):
             from app.profile import version as _prof_version
-            ver = _prof_version(conn)
-            active_n = int(conn.execute("SELECT COUNT(*) FROM profile_rows WHERE status='active'").fetchone()[0] or 0)
+            ver = _prof_version(conn, uid=uid, chain_id=chain_id)
+            rows = conn.execute(f"SELECT id, {ch_expr} FROM profile_rows WHERE status='active'").fetchall()
+            if scope is not None:
+                rows = [r for r in rows if scope["row_visible"](r[1])]
+            active_n = len(rows)
         else:
-            rows = conn.execute("SELECT id FROM profile_rows ORDER BY id").fetchall()
-            active_n, ver = len(rows), hashlib.sha1(json.dumps(rows).encode()).hexdigest()[:8]
+            rows = conn.execute(f"SELECT id, {ch_expr} FROM profile_rows ORDER BY id").fetchall()
+            if scope is not None:
+                rows = [r for r in rows if scope["row_visible"](r[1])]
+            active_n, ver = len(rows), hashlib.sha1(json.dumps([r[0] for r in rows]).encode()).hexdigest()[:8]
     if "profile_log" in tabs:
         r = conn.execute("SELECT MAX(seq) FROM profile_log").fetchone()
         max_seq = int((r[0] if r else 0) or 0)
@@ -152,8 +158,8 @@ def _constitution_short() -> tuple[str, str]:
     return "\n".join(lines[:15]), ver
 
 
-def _profile_delta(conn, prev: dict) -> tuple[str, list[tuple[str, str]], str, str]:
-    cur_ver, _seq, active_n = _profile_meta(conn)
+def _profile_delta(conn, prev: dict, uid: str = "", chain_id: str = "", scope: dict | None = None) -> tuple[str, list[tuple[str, str]], str, str]:
+    cur_ver, _seq, active_n = _profile_meta(conn, uid=uid, chain_id=chain_id, scope=scope)
     prev_ver, prev_seq, prev_seen = prev.get("profile_version") or "", int(prev.get("profile_seq") or 0), prev.get("last_seen_at") or ""
     tabs = _tables(conn)
     if "profile_rows" not in tabs or (active_n == 0 and not prev_ver):
@@ -162,6 +168,7 @@ def _profile_delta(conn, prev: dict) -> tuple[str, list[tuple[str, str]], str, s
         return "=== PROFILE v%s (%d active, unchanged since v%s; full: step_zero(page=1)) ===" % (cur_ver, active_n, prev_ver), [], cur_ver, ""
     cols = _cols(conn, "profile_rows")
     has_upd, has_st = "updated_at" in cols, "status" in cols
+    ch_expr = "chain_id" if "chain_id" in cols else "''"
     items, seen = [], set()
     if prev_ver:
         hdr = '=== PROFILE v%s (%d active, diff since v%s; detail: memory_search(query="prof:<id>")) ===' % (cur_ver, active_n, prev_ver)
@@ -173,51 +180,78 @@ def _profile_delta(conn, prev: dict) -> tuple[str, list[tuple[str, str]], str, s
                 if not pid or pid in seen:
                     continue
                 seen.add(pid)
-                r = conn.execute("SELECT kind, text FROM profile_rows WHERE id=?", (pid,)).fetchone()
+                r = conn.execute(f"SELECT kind, text, {ch_expr} FROM profile_rows WHERE id=?", (pid,)).fetchone()
                 if r:
+                    if scope is not None and not scope["row_visible"](r[2]):
+                        continue
                     kind, text = r[0] or "", r[1] or ""
                 else:
                     try:
                         d = json.loads(aj or bj or "{}")
                     except Exception:
                         d = {}
+                    if scope is not None and not scope["row_visible"](d.get("chain_id") or ""):
+                        continue
                     kind, text = d.get("kind") or "", d.get("text") or ""
                 items.append((pid, "[prof:%s] %s %s: %s" % (pid, op or "chg", kind, _clean(text, 70))))
         if has_upd:
             op_sql = "updated_at>?" if prev_seen else "updated_at>=?"
-            rows = conn.execute("SELECT id, kind, text, status FROM profile_rows WHERE %s ORDER BY updated_at DESC, rowid DESC" % op_sql, (prev_seen,)).fetchall()
+            rows = conn.execute(f"SELECT id, kind, text, status, {ch_expr} FROM profile_rows WHERE {op_sql} ORDER BY updated_at DESC, rowid DESC", (prev_seen,)).fetchall()
             if not rows and not items and prev_seen:
-                rows = conn.execute("SELECT id, kind, text, status FROM profile_rows WHERE updated_at>=? ORDER BY updated_at DESC, rowid DESC LIMIT 6", (prev_seen,)).fetchall()
-            for pid, kind, text, st in rows:
+                rows = conn.execute(f"SELECT id, kind, text, status, {ch_expr} FROM profile_rows WHERE updated_at>=? ORDER BY updated_at DESC, rowid DESC LIMIT 6", (prev_seen,)).fetchall()
+            for pid, kind, text, st, rch in rows:
+                if scope is not None and not scope["row_visible"](rch):
+                    continue
                 if pid not in seen:
                     seen.add(pid)
                     items.append((pid, "[prof:%s] %s %s: %s" % (pid, st or "active", kind, _clean(text, 70))))
         return hdr, items, cur_ver, 'memory_search(query="prof:<id>")'
     hdr = '=== PROFILE v%s (%d active, top rules; full: step_zero(page=1) or memory_search(query="prof:<id>")) ===' % (cur_ver, active_n)
     where = "WHERE status='active'" if has_st else ""
-    for pid, kind, text in conn.execute("SELECT id, kind, text FROM profile_rows %s ORDER BY CASE kind WHEN 'prohibition' THEN 0 WHEN 'rule' THEN 1 ELSE 2 END, rowid DESC" % where):
+    for pid, kind, text, rch in conn.execute(f"SELECT id, kind, text, {ch_expr} FROM profile_rows {where} ORDER BY CASE kind WHEN 'prohibition' THEN 0 WHEN 'rule' THEN 1 ELSE 2 END, rowid DESC"):
+        if scope is not None and not scope["row_visible"](rch):
+            continue
         items.append((pid, "[prof:%s] %s: %s" % (pid, kind, _clean(text, 70))))
     return hdr, items, cur_ver, 'step_zero(page=1) / memory_search(query="prof:<id>")'
 
 
-def _memory_map(conn, now_dt: datetime) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]], int]:
+def _memory_map(conn, now_dt: datetime, scope: dict | None = None) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]], int]:
     tabs, l2_items, l1_items, older_l1 = _tables(conn), [], [], 0
     cutoff = now_dt - timedelta(hours=L1_WINDOW_HOURS)
     if "summary_l2_blocks" in tabs:
-        order = "ORDER BY COALESCE(to_rowid, id) DESC, id DESC" if "to_rowid" in _cols(conn, "summary_l2_blocks") else "ORDER BY id DESC"
-        for bid, p0, p1, text in conn.execute("SELECT id, period_from, period_to, text FROM summary_l2_blocks " + order):
+        l2c = _cols(conn, "summary_l2_blocks")
+        order = "ORDER BY COALESCE(to_rowid, id) DESC, id DESC" if "to_rowid" in l2c else "ORDER BY id DESC"
+        fr_e = "from_rowid" if "from_rowid" in l2c else "NULL"
+        to_e = "to_rowid" if "to_rowid" in l2c else "NULL"
+        src_e = "source" if "source" in l2c else "''"
+        pk_e = "period_key" if "period_key" in l2c else "''"
+        ch_e = "chain_id" if "chain_id" in l2c else "''"
+        for bid, p0, p1, text, fr, to, src, pkey, rch in conn.execute(
+            f"SELECT id, period_from, period_to, text, {fr_e}, {to_e}, {src_e}, {pk_e}, {ch_e} FROM summary_l2_blocks " + order
+        ):
+            if scope is not None and not scope["summary_visible"]("l2", f"{src or ''}:{pkey or ''}", fr, to, rch):
+                continue
             head = next((ln.strip() for ln in str(text or "").splitlines() if ln.strip()), "")
             a, b = str(p0 or "")[:10], str(p1 or "")[:10]
             span = (" %s..%s" % (a, b)) if (a and b and a != b) else ((" %s" % (a or b)) if (a or b) else "")
             l2_items.append(("l2:%s" % bid, "L2 [l2:%s]%s: %s" % (bid, span, _clean(head, 76))))
-    elif "summary_l2" in tabs:
+    elif "summary_l2" in tabs and (scope is None or scope.get("is_primary")):
         r = conn.execute("SELECT map_json FROM summary_l2 LIMIT 1").fetchone()
         if r and r[0]:
             l2_items.append(("l2:map", "L2 [l2:map]: %s" % _clean(str(r[0]), 90)))
     if "summary_l1" in tabs:
-        has_c = "created_at" in _cols(conn, "summary_l1")
-        for row in conn.execute("SELECT session_id, topic, summary_text%s FROM summary_l1 ORDER BY rowid DESC" % (", created_at" if has_c else "")):
-            sid, topic, text, created = str(row[0] or ""), str(row[1] or ""), str(row[2] or ""), (str(row[3] or "") if has_c else "")
+        l1c = _cols(conn, "summary_l1")
+        has_c = "created_at" in l1c
+        fr_e = "from_rowid" if "from_rowid" in l1c else "NULL"
+        to_e = "to_rowid" if "to_rowid" in l1c else "NULL"
+        ch_e = "chain_id" if "chain_id" in l1c else "''"
+        cr_e = "created_at" if has_c else "''"
+        for sid, topic, text, created, fr, to, rch in conn.execute(
+            f"SELECT session_id, topic, summary_text, {cr_e}, {fr_e}, {to_e}, {ch_e} FROM summary_l1 ORDER BY rowid DESC"
+        ):
+            if scope is not None and not scope["summary_visible"]("l1", sid, fr, to, rch):
+                continue
+            sid, topic, text, created = str(sid or ""), str(topic or ""), str(text or ""), str(created or "")
             ts = _parse_dt(created)
             if ts is not None and ts < cutoff:
                 older_l1 += 1
@@ -228,11 +262,11 @@ def _memory_map(conn, now_dt: datetime) -> tuple[str, list[tuple[str, str]], lis
     return '=== MEMORY MAP (L2 headlines + 48h L1; detail: memory_search(query="...")) ===', l2_items, l1_items, older_l1
 
 
-def _open_items(conn, extra_duties=None) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]]]:
+def _open_items(conn, extra_duties=None, scope: dict | None = None) -> tuple[str, list[tuple[str, str]], list[tuple[str, str]]]:
     tabs, board_items, duty_items = _tables(conn), [], []
     if "board_items" in tabs:
         cols = _cols(conn, "board_items")
-        want = [c for c in ("item_id", "kind", "title", "status", "removed", "priority", "waiting_for") if c in cols]
+        want = [c for c in ("item_id", "kind", "title", "status", "removed", "priority", "waiting_for", "chain_id") if c in cols]
         if "item_id" in want:
             where = []
             if "removed" in want:
@@ -241,17 +275,24 @@ def _open_items(conn, extra_duties=None) -> tuple[str, list[tuple[str, str]], li
                 where.append("lower(COALESCE(status,'')) NOT IN ('done','parked','cancelled')")
             where_sql = ("WHERE " + " AND ".join(where) + " ") if where else ""
             order = "ORDER BY priority ASC, item_id ASC" if "priority" in want else "ORDER BY item_id ASC"
-            for row in conn.execute("SELECT %s FROM board_items %s%s LIMIT 48" % (", ".join(want), where_sql, order)):
+            for row in conn.execute("SELECT %s FROM board_items %s%s LIMIT 120" % (", ".join(want), where_sql, order)):
                 rec = dict(zip(want, row))
                 st = str(rec.get("status") or "").strip().lower()
                 if rec.get("removed") or st in _DONE_STATUSES:
                     continue
+                if scope is not None and not scope["row_visible"](rec.get("chain_id") or ""):
+                    continue
                 iid, wait = str(rec.get("item_id") or ""), _clean(rec.get("waiting_for") or "", 30)
                 board_items.append(("board:%s" % iid, "[board:%s] %s: %s%s" % (iid, st or str(rec.get("kind") or "open"), _clean(rec.get("title") or "", 72), (" (wait: %s)" % wait) if wait else "")))
+                if len(board_items) >= 48:
+                    break
     if "profile_duties" in tabs and {"id", "kind", "status"}.issubset(_cols(conn, "profile_duties")):
         cols = _cols(conn, "profile_duties")
         ev_c, sig_c = ("event_id" if "event_id" in cols else "''"), ("signal" if "signal" in cols else "''")
-        for did, kind, ev, sig in conn.execute("SELECT id, kind, %s, %s FROM profile_duties WHERE status='open' ORDER BY rowid ASC" % (ev_c, sig_c)):
+        ch_c = "chain_id" if "chain_id" in cols else "''"
+        for did, kind, ev, sig, rch in conn.execute(f"SELECT id, kind, {ev_c}, {sig_c}, {ch_c} FROM profile_duties WHERE status='open' ORDER BY rowid ASC"):
+            if scope is not None and not scope["row_visible"](rch):
+                continue
             sev = str(ev or "").split("::")[-1]
             duty_items.append(("duty:%s" % did, "[duty:%s] %s%s%s" % (did, kind, (" [ev:%s]" % sev) if sev else "", (" " + _clean(sig or "", 48)) if sig else "")))
     for i, d in enumerate(extra_duties or []):
@@ -328,9 +369,17 @@ def build_light_pack(conn, key_id: str = "", actor_id: str = "", now=None, extra
     now_dt = _now_dt(now)
     prev = get_agent_state(conn, key_id, actor_id) if (conn is not None and key_id and actor_id) else {}
     const_text, const_ver = _constitution_short()
-    prof_hdr, prof_items, cur_pver, prof_detail = _profile_delta(conn, prev)
-    map_hdr, l2_items, l1_items, older_l1 = _memory_map(conn, now_dt)
-    open_hdr, board_items, duty_items = _open_items(conn, extra_duties=extra_duties)
+    scope = None
+    ch = str(chain_id or "").strip()
+    if conn is not None and ch and ch != "session":
+        try:
+            from app import memory_lines as _ml
+            scope = _ml.chain_scope(conn, None, uid, ch)
+        except Exception:
+            scope = None
+    prof_hdr, prof_items, cur_pver, prof_detail = _profile_delta(conn, prev, uid=uid, chain_id=ch, scope=scope)
+    map_hdr, l2_items, l1_items, older_l1 = _memory_map(conn, now_dt, scope=scope)
+    open_hdr, board_items, duty_items = _open_items(conn, extra_duties=extra_duties, scope=scope)
 
     sep = "\n\n"
     extra = ""

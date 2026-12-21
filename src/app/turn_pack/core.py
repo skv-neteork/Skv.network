@@ -1645,7 +1645,7 @@ def _finish(resp, ctx):
         if user and not resp.get("profile_full"):
             try:
                 from app import profile as _pf_all
-                full_lines = _pf_all.all_active_lines(user, resp.get("active_project") or "")
+                full_lines = _pf_all.all_active_lines(user, resp.get("active_project") or "", chain_id=str(ctx.get("chain") or ""))
                 if full_lines:
                     resp["profile"] = full_lines
                     resp["profile_full"] = True

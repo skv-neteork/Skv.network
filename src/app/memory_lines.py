@@ -7,7 +7,11 @@ Known limit: L1/L2 summaries built across lines are not split."""
 import json, re, sqlite3
 MASTER = "/data/skv/metadata_store/shared_master.db"
 STORE = "/data/skv/metadata_store/"
-READ_PATHS = {"/api/v7/memory", "/api/v7/memory/start", "/api/v7/memory/dig", "/api/v7/session/bootstrap", "/api/v7/search", "/api/v7/memory/lens", "/api/v7/memory/recall_later"}
+READ_PATHS = {
+    "/api/v7/memory", "/api/v7/memory/start", "/api/v7/memory/dig",
+    "/api/v7/session/bootstrap", "/api/v7/session/step_zero", "/api/v7/agent/step_zero",
+    "/api/v7/search", "/api/v7/memory/lens", "/api/v7/memory/recall_later",
+}
 READ_PREFIXES = ("/api/v7/memory/recall_later/", "/api/v7/event/")
 
 def is_read(path):
@@ -29,12 +33,7 @@ def key_info(token):
     info = _ak.chain_for_token(token)
     if not info or not info[1] or info[3] != "agent":
         return None  # session/internal keys see everything
-    c = _m()
-    try:
-        row = c.execute("SELECT chain_id FROM user_api_keys WHERE user_id=? AND kind='agent' AND name='main' AND is_active=1 LIMIT 1", (info[0],)).fetchone()
-    finally:
-        c.close()
-    return {"user_id": info[0], "chain_id": info[1], "main_chain": row[0] if row else None}
+    return {"user_id": info[0], "chain_id": info[1], "main_chain": main_chain(info[0])}
 
 
 def tag(user_id, chain_id, event_ids):
@@ -300,7 +299,7 @@ def make_ctx(ki):
     else:
         ids = [e for e, ch in tags if ch == me]
         mode = "allow"
-    return {"db": db_file(uid), "is_main": is_main, "mode": mode, "ids": ids,
+    return {"db": db_file(uid), "chain_id": me, "is_main": is_main, "mode": mode, "ids": ids,
             "stags": [(t, k, 1 if ch == me else 0) for t, k, ch in stags]}
 
 
@@ -343,14 +342,33 @@ def _shadow(conn, ctx):
     have = {r[0] for r in conn.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
     if "event_metadata" not in have:
         return
+    me = str(ctx.get("chain_id") or "")
     conn.create_function("_ln_main", 0, lambda: 1 if ctx["is_main"] else 0, deterministic=True)
+    conn.create_function("_ln_me", 0, lambda: me, deterministic=True)
     conn.execute("CREATE TEMP TABLE _ln_ids(id TEXT PRIMARY KEY)")
     conn.executemany("INSERT OR IGNORE INTO temp._ln_ids VALUES (?)", [(i,) for i in ctx["ids"]])
     conn.execute("CREATE TEMP TABLE _ln_stag(tbl TEXT, skey TEXT, mine INTEGER)")
     conn.executemany("INSERT INTO temp._ln_stag VALUES (?,?,?)", ctx["stags"])
     conn.execute("CREATE TEMP TABLE _ln_vis(r INTEGER PRIMARY KEY, eid TEXT)")
-    neg = "NOT" if ctx["mode"] == "deny" else ""
-    conn.execute(f"INSERT INTO temp._ln_vis SELECT rowid, event_id FROM main.event_metadata WHERE event_id {neg} IN (SELECT id FROM temp._ln_ids)")
+    ev_cols = {r[1] for r in conn.execute("PRAGMA main.table_info(event_metadata)")}
+    has_ev_ch = "chain_id" in ev_cols and bool(me)
+    if ctx["mode"] == "deny":
+        if has_ev_ch:
+            conn.execute(
+                "INSERT INTO temp._ln_vis SELECT rowid, event_id FROM main.event_metadata "
+                "WHERE (COALESCE(chain_id,'') = '' OR chain_id = _ln_me()) "
+                "AND event_id NOT IN (SELECT id FROM temp._ln_ids)"
+            )
+        else:
+            conn.execute("INSERT INTO temp._ln_vis SELECT rowid, event_id FROM main.event_metadata WHERE event_id NOT IN (SELECT id FROM temp._ln_ids)")
+    else:
+        if has_ev_ch:
+            conn.execute(
+                "INSERT INTO temp._ln_vis SELECT rowid, event_id FROM main.event_metadata "
+                "WHERE chain_id = _ln_me() OR (COALESCE(chain_id,'') = '' AND event_id IN (SELECT id FROM temp._ln_ids))"
+            )
+        else:
+            conn.execute("INSERT INTO temp._ln_vis SELECT rowid, event_id FROM main.event_metadata WHERE event_id IN (SELECT id FROM temp._ln_ids)")
     conn.execute("CREATE INDEX temp._ln_vis_e ON _ln_vis(eid)")
     conn.execute("CREATE TEMP VIEW event_metadata AS SELECT rowid AS rowid, * FROM main.event_metadata WHERE rowid IN (SELECT r FROM temp._ln_vis)")
     if "critical_auto" in have:
@@ -359,15 +377,22 @@ def _shadow(conn, ctx):
     if "summary_l1" in have:
         _c1 = {r[1] for r in conn.execute("PRAGMA main.table_info(summary_l1)")}
         if {"from_rowid", "to_rowid"} <= _c1:
-            conn.execute("CREATE TEMP VIEW summary_l1 AS SELECT rowid AS rowid, * FROM main.summary_l1 s WHERE "
-                         + _range_ok("s.from_rowid", "s.to_rowid", "l1", "s.session_id"))
+            if "chain_id" in _c1 and me:
+                _p1 = "(CASE WHEN COALESCE(s.chain_id,'') != '' THEN (s.chain_id = _ln_me()) ELSE " + _range_ok("s.from_rowid", "s.to_rowid", "l1", "s.session_id") + " END)"
+            else:
+                _p1 = _range_ok("s.from_rowid", "s.to_rowid", "l1", "s.session_id")
+            conn.execute("CREATE TEMP VIEW summary_l1 AS SELECT rowid AS rowid, * FROM main.summary_l1 s WHERE " + _p1)
         else:   # base schema of a fresh account (range columns not migrated yet): main line only
             conn.execute("CREATE TEMP VIEW summary_l1 AS SELECT rowid AS rowid, * FROM main.summary_l1 WHERE _ln_main()")
     if "summary_l1_v2" in have:
         conn.execute("CREATE TEMP VIEW summary_l1_v2 AS SELECT rowid AS rowid, * FROM main.summary_l1_v2 WHERE session_id IN (SELECT session_id FROM temp.summary_l1)")
     if "summary_l2_blocks" in have:
-        conn.execute("CREATE TEMP VIEW summary_l2_blocks AS SELECT * FROM main.summary_l2_blocks b WHERE "
-                     + _range_ok("b.from_rowid", "b.to_rowid", "l2", "(b.source || ':' || b.period_key)"))
+        _c2 = {r[1] for r in conn.execute("PRAGMA main.table_info(summary_l2_blocks)")}
+        if "chain_id" in _c2 and me:
+            _p2 = "(CASE WHEN COALESCE(b.chain_id,'') != '' THEN (b.chain_id = _ln_me()) ELSE " + _range_ok("b.from_rowid", "b.to_rowid", "l2", "(b.source || ':' || b.period_key)") + " END)"
+        else:
+            _p2 = _range_ok("b.from_rowid", "b.to_rowid", "l2", "(b.source || ':' || b.period_key)")
+        conn.execute("CREATE TEMP VIEW summary_l2_blocks AS SELECT * FROM main.summary_l2_blocks b WHERE " + _p2)
     if "summary_l2" in have:
         conn.execute("CREATE TEMP VIEW summary_l2 AS SELECT rowid AS rowid, * FROM main.summary_l2 WHERE _ln_main()")
 
@@ -393,6 +418,139 @@ def _connect(database, *a, **k):
 
 
 sqlite3.connect = _connect
+
+
+def main_chain_on(conn, uid):
+    """Resolve the active primary agent chain_id for uid on an existing shared_master connection."""
+    if conn is None or not uid:
+        return None
+    try:
+        have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "user_api_keys" not in have:
+            return None
+        r = conn.execute(
+            "SELECT chain_id FROM user_api_keys "
+            "WHERE LOWER(user_id)=LOWER(?) AND kind='agent' AND name IN ('main', 'основная') AND is_active=1 LIMIT 1",
+            (uid,),
+        ).fetchone()
+        if r and r[0]:
+            return str(r[0]).strip()
+        r = conn.execute(
+            "SELECT chain_id FROM user_api_keys "
+            "WHERE LOWER(user_id)=LOWER(?) AND kind='agent' AND chain_id IS NOT NULL AND chain_id != '' "
+            "GROUP BY chain_id HAVING MAX(is_active)=1 ORDER BY MIN(created_at) ASC LIMIT 1",
+            (uid,),
+        ).fetchone()
+        return str(r[0]).strip() if r and r[0] else None
+    except Exception:
+        return None
+
+
+def chain_scope(user_conn, shared_conn, user_id, chain_id, primary_chain=None):
+    """Single source of truth for per-chain visibility across events, L1, L2, critical, board, profile.
+
+    Returns None when no chain scoping is requested (empty or 'session').
+    Otherwise returns a dict with:
+      chain_id, primary_chain, is_primary,
+      allowed_rowids (set[int]), disallowed_rowids (set[int]), allowed_event_ids (set[str]),
+      summary_tags (dict[(tbl, skey), chain_id]),
+      summary_visible(tbl, skey, fr, to, row_chain='') -> bool,
+      row_visible(row_chain='') -> bool
+    """
+    ch = str(chain_id or "").strip()
+    if not ch or ch == "session":
+        return None
+    prim = str(primary_chain or "").strip()
+    opened_shared = None
+    sc = shared_conn
+    if sc is None and MASTER and os.path.isfile(MASTER):
+        try:
+            opened_shared = _orig_connect("file:" + MASTER + "?mode=ro", uri=True, timeout=5)
+            sc = opened_shared
+        except Exception:
+            sc = None
+    try:
+        if not prim and user_id:
+            prim = (main_chain_on(sc, user_id) if sc is not None else None) or main_chain(user_id) or ""
+        is_primary = bool((prim and ch == prim) or (not prim and ch in ("main", "основная")))
+        ev_tags = {}
+        sum_tags = {}
+        if sc is not None and user_id:
+            try:
+                tabs = {r[0] for r in sc.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if "event_lines" in tabs:
+                    ev_tags = dict(sc.execute("SELECT event_id, chain_id FROM event_lines WHERE LOWER(user_id)=LOWER(?)", (user_id,)).fetchall())
+                if "summary_lines" in tabs:
+                    for t, k, c in sc.execute("SELECT tbl, skey, chain_id FROM summary_lines WHERE LOWER(user_id)=LOWER(?)", (user_id,)):
+                        sum_tags[(str(t), str(k))] = str(c or "").strip()
+            except Exception:
+                pass
+    finally:
+        if opened_shared is not None:
+            try:
+                opened_shared.close()
+            except Exception:
+                pass
+
+    allowed_rowids = set()
+    disallowed_rowids = set()
+    allowed_event_ids = set()
+    if user_conn is not None:
+        try:
+            utabs = {r[0] for r in user_conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "event_metadata" in utabs:
+                ev_cols = {r[1] for r in user_conn.execute("PRAGMA table_info(event_metadata)")}
+                if "chain_id" in ev_cols:
+                    q = "SELECT rowid, event_id, chain_id FROM event_metadata"
+                else:
+                    q = "SELECT rowid, event_id, '' FROM event_metadata"
+                for rid, eid, rch in user_conn.execute(q):
+                    auth_ch = str(rch or "").strip() or str(ev_tags.get(eid) or "").strip()
+                    mine = (auth_ch == ch) if auth_ch else is_primary
+                    if mine:
+                        allowed_rowids.add(int(rid))
+                        if eid:
+                            allowed_event_ids.add(str(eid))
+                    else:
+                        disallowed_rowids.add(int(rid))
+        except Exception:
+            pass
+
+    def row_visible(row_chain=""):
+        rc = str(row_chain or "").strip()
+        return (rc == ch) if rc else is_primary
+
+    def summary_visible(tbl, skey, fr, to, row_chain=""):
+        rc = str(row_chain or "").strip()
+        if rc:
+            return rc == ch
+        tag_ch = sum_tags.get((str(tbl), str(skey)))
+        if tag_ch:
+            return tag_ch == ch
+        if to is not None:
+            try:
+                hi = int(to)
+                lo = int(fr) if fr is not None else hi
+            except (TypeError, ValueError):
+                return is_primary
+            has_mine = any(lo <= r <= hi for r in allowed_rowids)
+            if not has_mine:
+                return False
+            has_other = any(lo <= r <= hi for r in disallowed_rowids)
+            return not has_other
+        return is_primary
+
+    return {
+        "chain_id": ch,
+        "primary_chain": prim,
+        "is_primary": is_primary,
+        "allowed_rowids": allowed_rowids,
+        "disallowed_rowids": disallowed_rowids,
+        "allowed_event_ids": allowed_event_ids,
+        "summary_tags": sum_tags,
+        "row_visible": row_visible,
+        "summary_visible": summary_visible,
+    }
 
 
 def label_all(ki, d):

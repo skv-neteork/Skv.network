@@ -145,9 +145,24 @@ async def remember(req: RememberRequest, request: Request = None):
     if not _actor_scope and getattr(req, "agent_token", ""):
         import hashlib as _hl
         _actor_scope = "tok:" + _hl.sha256(str(req.agent_token).encode()).hexdigest()[:16]
-    _req_chain_early = getattr(req, "chain_id", "") or ""
-    if not _req_chain_early and request is not None:
-        _req_chain_early = getattr(getattr(request, "state", None), "chain_id", "") or ""
+    _req_chain_early = ""
+    if request is not None:
+        try:
+            _auth_h = request.headers.get("authorization") or ""
+            _tok_ch = _auth_h[7:].strip() if _auth_h.lower().startswith("bearer ") else (request.headers.get("x-api-key") or "").strip()
+            if not _tok_ch:
+                _tok_ch = _akey or ""
+            if _tok_ch:
+                from app import api_keys as _ak_ch
+                _ci_ch = _ak_ch.chain_for_token(_tok_ch)
+                if _ci_ch and len(_ci_ch) >= 4 and _ci_ch[3] == "agent" and _ci_ch[1]:
+                    _req_chain_early = str(_ci_ch[1]).strip()
+        except Exception:
+            _req_chain_early = ""
+        if not _req_chain_early:
+            _req_chain_early = getattr(getattr(request, "state", None), "chain_id", "") or ""
+    if not _req_chain_early:
+        _req_chain_early = getattr(req, "chain_id", "") or ""
     _updated = False
     _saved_eid = ""
     if req.query or req.response or req.critical:
@@ -247,10 +262,19 @@ async def remember(req: RememberRequest, request: Request = None):
         if req.source_event_ids or _l1_sid:   # named sources, plus a cover through this turn's head
             try:
                 _sc = sqlite3.connect(path, timeout=30)
+                _chain_scope = None
+                if _req_chain_early and _req_chain_early != "session":
+                    try:
+                        from app import memory_lines as _ml_sc
+                        _chain_scope = _ml_sc.chain_scope(_sc, None, req.user_id, _req_chain_early)
+                    except Exception:
+                        _chain_scope = None
                 _ids, _rows = [], []
                 if req.source_event_ids:
                     _ids = [(x if "::" in x else req.user_id + "::" + x.replace("ev:", "")) for x in req.source_event_ids][:500]
                     _rows = [r[0] for r in _sc.execute("SELECT rowid FROM event_metadata WHERE event_id IN (%s)" % ",".join("?" * len(_ids)), _ids).fetchall()]
+                    if _chain_scope is not None:
+                        _rows = [r for r in _rows if int(r) in _chain_scope["allowed_rowids"]]
                     from app import source_links as _sl
                     _sl.ensure(_sc)
                     if _rows and _l1_sid:
@@ -258,17 +282,37 @@ async def remember(req: RememberRequest, request: Request = None):
                     if _rows and _l2_text:
                         _b = _sc.execute("SELECT id FROM summary_l2_blocks WHERE source='agent' ORDER BY id DESC LIMIT 1").fetchone()
                         if _b:
-                            _sc.execute("UPDATE summary_l2_blocks SET from_rowid=?, to_rowid=? WHERE id=?", (min(_rows), max(_rows), _b[0]))
+                            if _req_chain_early and _req_chain_early != "session":
+                                try:
+                                    _l2c_set = {r[1] for r in _sc.execute("PRAGMA table_info(summary_l2_blocks)").fetchall()}
+                                    if "chain_id" not in _l2c_set:
+                                        _sc.execute("ALTER TABLE summary_l2_blocks ADD COLUMN chain_id TEXT DEFAULT ''")
+                                    _sc.execute("UPDATE summary_l2_blocks SET from_rowid=?, to_rowid=?, chain_id=? WHERE id=?", (min(_rows), max(_rows), _req_chain_early, _b[0]))
+                                except Exception:
+                                    _sc.execute("UPDATE summary_l2_blocks SET from_rowid=?, to_rowid=? WHERE id=?", (min(_rows), max(_rows), _b[0]))
+                            else:
+                                _sc.execute("UPDATE summary_l2_blocks SET from_rowid=?, to_rowid=? WHERE id=?", (min(_rows), max(_rows), _b[0]))
                             _sl._put(_sc, "l2:" + str(_b[0]), "l2", _ids, "agent", force=True)
                     saved.append("sources:%d" % len(_rows))
                 if _l1_sid:
+                    if _req_chain_early and _req_chain_early != "session":
+                        try:
+                            _l1c_set = {r[1] for r in _sc.execute("PRAGMA table_info(summary_l1)").fetchall()}
+                            if "chain_id" not in _l1c_set:
+                                _sc.execute("ALTER TABLE summary_l1 ADD COLUMN chain_id TEXT DEFAULT ''")
+                            _sc.execute("UPDATE summary_l1 SET chain_id=? WHERE session_id=?", (_req_chain_early, _l1_sid))
+                        except Exception:
+                            pass
                     # Clear any provisional from_rowid/to_rowid written by on_remember so it
                     # never poisons MAX(to_rowid) or find_uncovered_l1_rows when source_event_ids is omitted.
                     try:
                         _sc.execute("UPDATE summary_l1 SET from_rowid=NULL, to_rowid=NULL WHERE session_id=?", (_l1_sid,))
                     except Exception:
                         pass
-                    _head = (_sc.execute("SELECT MAX(rowid) FROM event_metadata").fetchone() or [0])[0] or 0
+                    if _chain_scope is not None:
+                        _head = max(_chain_scope["allowed_rowids"], default=0)
+                    else:
+                        _head = (_sc.execute("SELECT MAX(rowid) FROM event_metadata").fetchone() or [0])[0] or 0
                     _same = []
                     _evnow = next((x for x in saved if isinstance(x, str) and x.startswith(str(req.user_id) + "::")), None)
                     if _evnow:
@@ -464,7 +508,7 @@ async def remember(req: RememberRequest, request: Request = None):
     if _prof_on:
         try:
             _peid = next((x for x in saved if isinstance(x, str) and x.startswith(req.user_id + "::remember_")), None)
-            _pr = _prof.apply(req.user_id, _peid, req.query or "", req.response or "", req.profile, req.profile_review, bool(req.l2_map), author="agent", actor_id=_actor or getattr(req, "agent_token", "") or req.session_id or "", session_id=req.session_id or "")
+            _pr = _prof.apply(req.user_id, _peid, req.query or "", req.response or "", req.profile, req.profile_review, bool(req.l2_map), author="agent", actor_id=_actor or getattr(req, "agent_token", "") or req.session_id or "", session_id=req.session_id or "", chain_id=_req_chain_early or "")
             _out.update({k: v for k, v in (_pr or {}).items() if v not in (None, [], {})})
         except Exception as _e:
             print(f"[profile] apply failed: {_e}", flush=True)
@@ -504,15 +548,15 @@ async def remember(req: RememberRequest, request: Request = None):
     try:   # L1/L2 are written by the agent; the server only reminds when they are due (and summarizes only as a fallback)
         if req.query or req.response:
             _sc = sqlite3.connect(f"/data/skv/metadata_store/{name}.db", timeout=10)
-            _req_chain = getattr(req, "chain_id", "") or ""
+            _req_chain = _req_chain_early or getattr(req, "chain_id", "") or ""
             _due = {}
             from app.duty_close import l1_due_line, l2_due_line
             from app.summary_package import build_l1_package, build_l2_package, find_uncovered_l1_rows, L1_MIN_TURNS, L2_MIN_L1
             _l1_just_ok = bool((_l1_cover or {}).get("ok"))
-            _uncov_rows = find_uncovered_l1_rows(_sc, chain_id=_req_chain or None)
+            _uncov_rows = find_uncovered_l1_rows(_sc, chain_id=_req_chain or None, user_id=req.user_id)
             _l1_pending = len(_uncov_rows)
             if _l1_pending >= L1_MIN_TURNS:
-                _l1_pkg = build_l1_package(_sc, chain_id=_req_chain or None)
+                _l1_pkg = build_l1_package(_sc, chain_id=_req_chain or None, user_id=req.user_id)
                 # When caught up, skip re-emitting on the same turn L1 was just saved;
                 # when a FIFO backlog still has >= L1_MIN_TURNS uncovered, emit the next oldest batch immediately.
                 if _l1_pkg and (not _l1_just_ok or _l1_pending >= L1_MIN_TURNS):
@@ -525,13 +569,40 @@ async def remember(req: RememberRequest, request: Request = None):
                     _ids = [r[1].split("::")[-1] for r in _uncov_rows[:15]]
                     _due["l1_source_event_ids"] = ",".join(_ids)
                     _due["l1_pending"] = _l1_pending
-            _l2to = _sc.execute("SELECT MAX(to_rowid) FROM summary_l2_blocks WHERE source IN ('agent')").fetchone()[0] or 0
-            _nl1 = _sc.execute("SELECT COUNT(*) FROM summary_l1 WHERE to_rowid > ?", (_l2to,)).fetchone()[0] or 0
+            _due_scope = None
+            if _req_chain and _req_chain != "session":
+                try:
+                    from app import memory_lines as _ml_d
+                    _due_scope = _ml_d.chain_scope(_sc, None, req.user_id, _req_chain)
+                except Exception:
+                    _due_scope = None
+            _l2c_d = {r[1] for r in _sc.execute("PRAGMA table_info(summary_l2_blocks)").fetchall()}
+            _l2pk_d = "period_key" if "period_key" in _l2c_d else "''"
+            _l2ch_d = "chain_id" if "chain_id" in _l2c_d else "''"
+            _l2fr_d = "from_rowid" if "from_rowid" in _l2c_d else "NULL"
+            _l2to = 0
+            for _fr2, _to2, _src2, _pk2, _ch2 in _sc.execute(
+                f"SELECT {_l2fr_d}, to_rowid, source, {_l2pk_d}, {_l2ch_d} FROM summary_l2_blocks WHERE source IN ('agent')"
+            ).fetchall():
+                if _due_scope is not None and not _due_scope["summary_visible"]("l2", f"{_src2 or ''}:{_pk2 or ''}", _fr2, _to2, _ch2):
+                    continue
+                if _to2 and int(_to2) > _l2to:
+                    _l2to = int(_to2)
+            _l1c_d = {r[1] for r in _sc.execute("PRAGMA table_info(summary_l1)").fetchall()}
+            _l1ch_d = "chain_id" if "chain_id" in _l1c_d else "''"
+            _nl1 = 0
+            for _sid1, _fr1, _to1, _ch1 in _sc.execute(
+                f"SELECT session_id, from_rowid, to_rowid, {_l1ch_d} FROM summary_l1 WHERE COALESCE(to_rowid, 0) > ?",
+                (_l2to,),
+            ).fetchall():
+                if _due_scope is not None and not _due_scope["summary_visible"]("l1", _sid1, _fr1, _to1, _ch1):
+                    continue
+                _nl1 += 1
             _dr_ctx.update(l1_pending=_l1_pending, nl1=_nl1)
             if _nl1 >= L2_MIN_L1 and not _l1_just_ok:
                 _due["l2"] = l2_due_line(_nl1)
                 _due["l2_pending"] = _nl1
-                _l2_pkg = build_l2_package(_sc)
+                _l2_pkg = build_l2_package(_sc, chain_id=_req_chain or None, user_id=req.user_id)
                 if _l2_pkg:
                     _due["l2_package"] = _l2_pkg
                     _due["l2_source_l1_ids"] = ",".join(_l2_pkg.get("source_l1_ids") or [])

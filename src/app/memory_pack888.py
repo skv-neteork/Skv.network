@@ -133,15 +133,18 @@ def _span(records: Sequence[dict], lo_key: str, hi_key: str) -> dict:
     }
 
 
-def _raw_records(conn: sqlite3.Connection) -> List[dict]:
+def _raw_records(conn: sqlite3.Connection, scope: Optional[dict] = None) -> List[dict]:
     if "event_metadata" not in _tables(conn):
         return []
     out = []
+    allowed_rids = scope["allowed_rowids"] if scope is not None else None
     rows = conn.execute(
         "SELECT rowid, event_id, time_str, raw_dialogue FROM event_metadata "
         "WHERE raw_dialogue IS NOT NULL AND length(trim(raw_dialogue)) > 0 ORDER BY rowid DESC"
     )
     for rowid, eid, ts, raw in rows:
+        if allowed_rids is not None and int(rowid) not in allowed_rids:
+            continue
         body, changed = mask(raw)
         out.append({
             "id": str(eid),
@@ -159,15 +162,19 @@ def _raw_records(conn: sqlite3.Connection) -> List[dict]:
     return out
 
 
-def _l1_records(conn: sqlite3.Connection, before_rowid: Optional[int]) -> Tuple[List[dict], List[str]]:
+def _l1_records(conn: sqlite3.Connection, before_rowid: Optional[int], scope: Optional[dict] = None) -> Tuple[List[dict], List[str]]:
     if "summary_l1" not in _tables(conn):
         return [], []
     overlap = []
     eligible = []
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(summary_l1)")}
+    ch_expr = "chain_id" if "chain_id" in cols else "''"
     rows = conn.execute(
-        "SELECT session_id, topic, summary_text, created_at, from_rowid, to_rowid FROM summary_l1"
+        f"SELECT session_id, topic, summary_text, created_at, from_rowid, to_rowid, {ch_expr} FROM summary_l1"
     )
-    for sid, topic, text, created, fr, to in rows:
+    for sid, topic, text, created, fr, to, rch in rows:
+        if scope is not None and not scope["summary_visible"]("l1", sid, fr, to, rch):
+            continue
         if fr is None or to is None:
             overlap.append(str(sid) + ":no_row_range")
             continue
@@ -197,18 +204,23 @@ def _l1_records(conn: sqlite3.Connection, before_rowid: Optional[int]) -> Tuple[
     return eligible, overlap
 
 
-def _l2_records(conn: sqlite3.Connection, before_rowid: Optional[int]) -> Tuple[List[dict], dict]:
+def _l2_records(conn: sqlite3.Connection, before_rowid: Optional[int], scope: Optional[dict] = None) -> Tuple[List[dict], dict]:
     notes = {"legacy_map": "absent", "overlap_ids": []}
-    if "summary_l2" in _tables(conn):
+    if "summary_l2" in _tables(conn) and (scope is None or scope.get("is_primary")):
         n = conn.execute("SELECT count(*) FROM summary_l2").fetchone()[0]
         notes["legacy_map"] = "excluded_no_disjoint_range" if n else "absent"
     if "summary_l2_blocks" not in _tables(conn):
         return [], notes
     eligible = []
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(summary_l2_blocks)")}
+    pk_expr = "period_key" if "period_key" in cols else "''"
+    ch_expr = "chain_id" if "chain_id" in cols else "''"
     rows = conn.execute(
-        "SELECT id, source, period_from, period_to, from_rowid, to_rowid, text FROM summary_l2_blocks"
+        f"SELECT id, source, period_from, period_to, from_rowid, to_rowid, text, {pk_expr}, {ch_expr} FROM summary_l2_blocks"
     )
-    for bid, source, p0, p1, fr, to, text in rows:
+    for bid, source, p0, p1, fr, to, text, pkey, rch in rows:
+        if scope is not None and not scope["summary_visible"]("l2", f"{source or ''}:{pkey or ''}", fr, to, rch):
+            continue
         if fr is None or to is None:
             notes["overlap_ids"].append(str(bid) + ":no_row_range")
             continue
@@ -254,12 +266,20 @@ def _short_ev(eid: str) -> str:
     return str(eid or "").split("::")[-1]
 
 
-def _critical(conn: sqlite3.Connection) -> List[dict]:
+def _critical(conn: sqlite3.Connection, scope: Optional[dict] = None) -> List[dict]:
     out = []
+    allowed_eids = scope["allowed_event_ids"] if scope is not None else None
+    is_prim = bool(scope.get("is_primary")) if scope is not None else True
     if "critical_auto" in _tables(conn):
         for key, kind, value, ctx, eid, ts, hits, *_rest in conn.execute(
             "SELECT key, kind, value, context, event_id, time_str, hits FROM critical_auto"
         ):
+            if allowed_eids is not None:
+                if eid:
+                    if str(eid) not in allowed_eids:
+                        continue
+                elif not is_prim:
+                    continue
             body, changed = mask(f"{kind}: {value}\ncontext: {ctx or ''}\nhits: {hits}")
             title, _c = mask(_one_line(f"{kind}: {value}", CRITICAL_TITLE_CHARS))
             out.append({"id": "auto:" + str(key), "layer": "critical", "time": ts or "", "event_id": eid or "",
@@ -269,6 +289,8 @@ def _critical(conn: sqlite3.Connection) -> List[dict]:
         for eid, ts, raw in conn.execute(
             "SELECT event_id, time_str, raw_dialogue FROM event_metadata WHERE raw_dialogue LIKE '%>>>%'"
         ):
+            if allowed_eids is not None and str(eid) not in allowed_eids:
+                continue
             for i, line in enumerate((raw or "").split("\n")):
                 if ">>>" not in line:
                     continue
@@ -281,19 +303,28 @@ def _critical(conn: sqlite3.Connection) -> List[dict]:
     return out
 
 
-def _board(conn: sqlite3.Connection) -> List[dict]:
+def _board(conn: sqlite3.Connection, scope: Optional[dict] = None) -> List[dict]:
     if "board_items" not in _tables(conn):
         return []
     cols = [r[1] for r in conn.execute("PRAGMA table_info(board_items)")]
     want = [c for c in ("item_id", "kind", "title", "body", "status", "updated_at", "removed",
-                        "priority", "parent_id", "waiting_for", "result", "created_at") if c in cols]
+                        "priority", "parent_id", "waiting_for", "result", "created_at", "chain_id") if c in cols]
     out = []
+    rows = []
     for row in conn.execute("SELECT " + ", ".join(want) + " FROM board_items"):
         rec = dict(zip(want, row))
         if rec.get("removed"):
             continue
+        rows.append(rec)
+    if scope is not None:
+        try:
+            from app import board as _bd
+            rows = _bd.for_line(rows, scope["chain_id"], primary_chain=scope.get("primary_chain") or "")
+        except Exception:
+            rows = [r for r in rows if scope["row_visible"](r.get("chain_id") or "")]
+    for rec in rows:
         body, changed = mask(
-            "\n".join(f"{k}: {rec.get(k) or ''}" for k in want if k != "removed")
+            "\n".join(f"{k}: {rec.get(k) or ''}" for k in want if k not in ("removed", "chain_id"))
         )
         out.append({"id": str(rec.get("item_id")), "layer": "board", "kind": rec.get("kind") or "",
                     "status": rec.get("status") or "", "title": rec.get("title") or "",
@@ -355,14 +386,18 @@ def _attach_critical(layers: dict, critical: Sequence[dict], rows: Dict[str, int
     return leftover
 
 
-def _profile(conn: sqlite3.Connection) -> List[dict]:
+def _profile(conn: sqlite3.Connection, scope: Optional[dict] = None) -> List[dict]:
     if "profile_rows" not in _tables(conn):
         return []
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(profile_rows)")}
+    ch_expr = "chain_id" if "chain_id" in cols else "''"
     out = []
-    for rid, kind, text, scope, status, created in conn.execute(
-        "SELECT id, kind, text, scope, status, created_at FROM profile_rows"
+    for rid, kind, text, scope_col, status, created, rch in conn.execute(
+        f"SELECT id, kind, text, scope, status, created_at, {ch_expr} FROM profile_rows"
     ):
-        body, changed = mask(f"{kind} [{status}] scope={scope}\n{text or ''}")
+        if scope is not None and not scope["row_visible"](rch):
+            continue
+        body, changed = mask(f"{kind} [{status}] scope={scope_col}\n{text or ''}")
         out.append({"id": str(rid), "layer": "profile", "status": status or "", "body": body,
                     "secrets_masked": changed, "tokens_estimate": est_tokens(body), "time": created or ""})
     out.sort(key=lambda r: r["id"])
@@ -431,24 +466,29 @@ def _registry_counts(conn: Optional[sqlite3.Connection], user_id: str) -> Tuple[
 
 
 def build_pack(user_conn: sqlite3.Connection, shared_conn: Optional[sqlite3.Connection] = None,
-               owners: Optional[Sequence[str]] = None) -> dict:
+               owners: Optional[Sequence[str]] = None, chain_id: str = "") -> dict:
     owners = list(owners or ["denizchavdarov@gmail.com"])
-    raw_all = _raw_records(user_conn)
+    scope = None
+    ch = str(chain_id or "").strip()
+    if ch and ch != "session":
+        from app import memory_lines as _ml
+        scope = _ml.chain_scope(user_conn, shared_conn, owners[0] if owners else "", ch)
+    raw_all = _raw_records(user_conn, scope=scope)
     raw = _take(raw_all, BUDGET)
     raw_before = min((r["rowid"] for r in raw["included"]), default=None)
-    l1_all, l1_overlap = _l1_records(user_conn, raw_before)
+    l1_all, l1_overlap = _l1_records(user_conn, raw_before, scope=scope)
     l1 = _take(l1_all, BUDGET)
     if l1["included"]:
         l2_before = min(r["row_lo"] for r in l1["included"])
     else:
         l2_before = raw_before
-    l2_all, l2_notes = _l2_records(user_conn, l2_before)
+    l2_all, l2_notes = _l2_records(user_conn, l2_before, scope=scope)
     l2 = _take(l2_all, BUDGET)
-    critical = _critical(user_conn)
-    board = _board(user_conn)
+    critical = _critical(user_conn, scope=scope)
+    board = _board(user_conn, scope=scope)
     open_lines, closed_items = _open_items(board)
     tasks = [dict(r, layer="tasks") for r in board if r.get("kind") == "task"]
-    profile = _profile(user_conn)
+    profile = _profile(user_conn, scope=scope)
     constitution, const_status = _constitution(shared_conn, owners)
     registry, reg_status = _registry(shared_conn)
     layers = {"raw": raw, "l1": l1, "l2": l2}
@@ -787,7 +827,7 @@ def owner_list(user_id: str) -> List[str]:
     return out
 
 
-def load_pack(user_id: str, user_db: str = "", shared_db: str = "") -> dict:
+def load_pack(user_id: str, user_db: str = "", shared_db: str = "", chain_id: str = "") -> dict:
     udb = user_db or account_db(user_id)
     sdb = shared_db or SHARED_DB
     if not user_id or not os.path.exists(udb):
@@ -795,7 +835,7 @@ def load_pack(user_id: str, user_db: str = "", shared_db: str = "") -> dict:
     user = _ro(udb)
     shared = _ro(sdb) if os.path.exists(sdb) else None
     try:
-        pack = build_pack(user, shared, owners=owner_list(user_id))
+        pack = build_pack(user, shared, owners=owner_list(user_id), chain_id=chain_id)
     finally:
         user.close()
         if shared:
@@ -805,8 +845,8 @@ def load_pack(user_id: str, user_db: str = "", shared_db: str = "") -> dict:
     return pack
 
 
-def load_document(user_id: str, user_db: str = "", shared_db: str = "") -> str:
-    document = render_document(load_pack(user_id, user_db, shared_db))
+def load_document(user_id: str, user_db: str = "", shared_db: str = "", chain_id: str = "") -> str:
+    document = render_document(load_pack(user_id, user_db, shared_db, chain_id=chain_id))
     leaks = leak_names(document)
     if leaks:
         raise RuntimeError("refusing pack; secret patterns remain: " + ",".join(leaks))

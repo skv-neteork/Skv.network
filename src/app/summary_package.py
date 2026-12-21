@@ -102,10 +102,24 @@ def _is_covered(rowid: int, merged_intervals) -> bool:
     return False
 
 
-def find_uncovered_l1_rows(conn, chain_id=None):
+def _scope_for(conn, user_id="", chain_id=None, shared_conn=None):
+    ch = str(chain_id or "").strip()
+    if not ch or ch == "session":
+        return None
+    try:
+        from app import memory_lines as _ml
+        uid = str(user_id or "").strip()
+        if not uid:
+            uid = _ml.resolve_uid(conn) or ""
+        return _ml.chain_scope(conn, shared_conn, uid, ch)
+    except Exception:
+        return None
+
+
+def find_uncovered_l1_rows(conn, chain_id=None, user_id="", shared_conn=None):
     """Return all uncovered event_metadata rows in chronological ascending order (FIFO oldest first).
 
-    Respects chain_id when provided and present on event_metadata / summary_l1.
+    Respects chain_id strictly via memory_lines.chain_scope when provided.
     Detects both internal uncovered gaps (older than MAX(to_rowid)) and tail turns after MAX(to_rowid).
     Each element is (rowid, event_id, time_str, raw_dialogue, essence).
     """
@@ -119,25 +133,35 @@ def find_uncovered_l1_rows(conn, chain_id=None):
     if not ev_cols:
         return []
 
+    scope = _scope_for(conn, user_id=user_id, chain_id=ch, shared_conn=shared_conn) if ch else None
+
     intervals = []
     if l1_cols and "to_rowid" in l1_cols:
         from_expr = "COALESCE(from_rowid, 0)" if "from_rowid" in l1_cols else "0"
-        if ch and "chain_id" in l1_cols:
-            l1_rows = conn.execute(
-                f"SELECT {from_expr}, COALESCE(to_rowid, 0) FROM summary_l1 "
-                "WHERE COALESCE(to_rowid, 0) > 0 AND COALESCE(chain_id, '') = ?",
-                (ch,),
-            ).fetchall()
-        else:
-            l1_rows = conn.execute(
-                f"SELECT {from_expr}, COALESCE(to_rowid, 0) FROM summary_l1 WHERE COALESCE(to_rowid, 0) > 0"
-            ).fetchall()
+        l1_ch_expr = "chain_id" if "chain_id" in l1_cols else "''"
+        l1_sid_expr = "session_id" if "session_id" in l1_cols else "''"
+        raw_l1 = conn.execute(
+            f"SELECT {from_expr}, COALESCE(to_rowid, 0), {l1_sid_expr}, {l1_ch_expr} FROM summary_l1 WHERE COALESCE(to_rowid, 0) > 0"
+        ).fetchall()
+        l1_rows = []
+        for fr, to, sid, rch in raw_l1:
+            if scope is not None and not scope["summary_visible"]("l1", sid, fr, to, rch):
+                continue
+            l1_rows.append((fr, to))
         intervals = _merge_intervals(l1_rows)
 
     sel_time = "time_str" if "time_str" in ev_cols else "''"
     sel_raw = "raw_dialogue" if "raw_dialogue" in ev_cols else "''"
     sel_ess = "essence" if "essence" in ev_cols else "''"
-    if ch and "chain_id" in ev_cols:
+    if scope is not None:
+        allowed_rids = scope["allowed_rowids"]
+        all_rows = [
+            r for r in conn.execute(
+                f"SELECT rowid, event_id, {sel_time}, {sel_raw}, {sel_ess} FROM event_metadata ORDER BY rowid ASC"
+            ).fetchall()
+            if int(r[0]) in allowed_rids
+        ]
+    elif ch and "chain_id" in ev_cols:
         all_rows = conn.execute(
             f"SELECT rowid, event_id, {sel_time}, {sel_raw}, {sel_ess} "
             "FROM event_metadata WHERE COALESCE(chain_id, '') = ? ORDER BY rowid ASC",
@@ -153,12 +177,12 @@ def find_uncovered_l1_rows(conn, chain_id=None):
     return [r for r in all_rows if not _is_covered(int(r[0]), intervals)]
 
 
-def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MAX_TURNS, chain_id=None):
+def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MAX_TURNS, chain_id=None, user_id="", shared_conn=None):
     """Build a chronological FIFO L1 package (oldest uncovered 10-15 turns first), or None if < min_turns uncovered."""
     if conn is None:
         return None
     try:
-        uncovered = find_uncovered_l1_rows(conn, chain_id=chain_id)
+        uncovered = find_uncovered_l1_rows(conn, chain_id=chain_id, user_id=user_id, shared_conn=shared_conn)
     except Exception:
         return None
     pending_total = len(uncovered)
@@ -187,26 +211,17 @@ def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MA
 
     prev_l1 = None
     try:
-        ch = str(chain_id or "").strip()
-        if ch == "session":
-            ch = ""
+        scope = _scope_for(conn, user_id=user_id, chain_id=chain_id, shared_conn=shared_conn)
         l1_cols = _table_cols(conn, "summary_l1")
-        ch_sql = " AND COALESCE(chain_id, '') = ?" if (ch and "chain_id" in l1_cols) else ""
-        ch_args = (ch,) if ch_sql else ()
-        pr = conn.execute(
-            "SELECT rowid, session_id, topic, summary_text, created_at, from_rowid, to_rowid "
+        l1_ch = "chain_id" if "chain_id" in l1_cols else "''"
+        cands = conn.execute(
+            f"SELECT rowid, session_id, topic, summary_text, created_at, from_rowid, to_rowid, {l1_ch} "
             "FROM summary_l1 WHERE summary_text IS NOT NULL AND TRIM(summary_text) != '' "
-            "AND COALESCE(to_rowid, 0) < ?" + ch_sql + " "
-            "ORDER BY COALESCE(to_rowid, 0) DESC, rowid DESC LIMIT 1",
-            (first_rowid,) + ch_args,
-        ).fetchone()
-        if not pr:
-            pr = conn.execute(
-                "SELECT rowid, session_id, topic, summary_text, created_at, from_rowid, to_rowid "
-                "FROM summary_l1 WHERE summary_text IS NOT NULL AND TRIM(summary_text) != ''" + ch_sql + " "
-                "ORDER BY COALESCE(to_rowid, 0) DESC, rowid DESC LIMIT 1",
-                ch_args,
-            ).fetchone()
+            "ORDER BY COALESCE(to_rowid, 0) DESC, rowid DESC LIMIT 60"
+        ).fetchall()
+        if scope is not None:
+            cands = [r for r in cands if scope["summary_visible"]("l1", r[1], r[5], r[6], r[7])]
+        pr = next((r for r in cands if int(r[6] or 0) < first_rowid), None) or (cands[0] if cands else None)
         if pr:
             prev_l1 = {
                 "id": "l1:%d" % int(pr[0]),
@@ -236,32 +251,44 @@ def build_l1_package(conn, min_turns: int = L1_MIN_TURNS, max_turns: int = L1_MA
     }
 
 
-def build_l2_package(conn, min_l1: int = L2_MIN_L1, max_l1: int = L2_MAX_L1):
+def build_l2_package(conn, min_l1: int = L2_MIN_L1, max_l1: int = L2_MAX_L1, chain_id=None, user_id="", shared_conn=None):
     """Build a complete L2 package from a user SQLite connection, or None if < min_l1 uncovered L1s."""
     if conn is None:
         return None
     try:
-        l2to = conn.execute(
-            "SELECT MAX(to_rowid) FROM summary_l2_blocks WHERE source IN ('agent')"
-        ).fetchone()[0] or 0
-        pending_total = conn.execute(
-            "SELECT COUNT(*) FROM summary_l1 WHERE COALESCE(to_rowid, 0) > ?",
-            (int(l2to),),
-        ).fetchone()[0] or 0
+        scope = _scope_for(conn, user_id=user_id, chain_id=chain_id, shared_conn=shared_conn)
+        l2_cols = _table_cols(conn, "summary_l2_blocks")
+        l2_pk = "period_key" if "period_key" in l2_cols else "''"
+        l2_ch = "chain_id" if "chain_id" in l2_cols else "''"
+        l2_fr = "from_rowid" if "from_rowid" in l2_cols else "NULL"
+        l2_to = 0
+        for fr, to, src, pkey, rch in conn.execute(
+            f"SELECT {l2_fr}, to_rowid, source, {l2_pk}, {l2_ch} FROM summary_l2_blocks WHERE source IN ('agent')"
+        ).fetchall():
+            if scope is not None and not scope["summary_visible"]("l2", f"{src or ''}:{pkey or ''}", fr, to, rch):
+                continue
+            if to and int(to) > l2_to:
+                l2_to = int(to)
+        l1_cols = _table_cols(conn, "summary_l1")
+        l1_ch = "chain_id" if "chain_id" in l1_cols else "''"
+        all_l1 = conn.execute(
+            f"SELECT rowid, session_id, topic, summary_text, created_at, from_rowid, to_rowid, {l1_ch} "
+            "FROM summary_l1 WHERE COALESCE(to_rowid, 0) > ? ORDER BY rowid ASC",
+            (int(l2_to),),
+        ).fetchall()
+        if scope is not None:
+            all_l1 = [r for r in all_l1 if scope["summary_visible"]("l1", r[1], r[5], r[6], r[7])]
+        pending_total = len(all_l1)
     except Exception:
         return None
     if int(pending_total) < int(min_l1):
         return None
-    rows = conn.execute(
-        "SELECT rowid, session_id, topic, summary_text, created_at, from_rowid, to_rowid "
-        "FROM summary_l1 WHERE COALESCE(to_rowid, 0) > ? ORDER BY rowid ASC LIMIT ?",
-        (int(l2to), int(max_l1)),
-    ).fetchall()
+    rows = all_l1[: int(max_l1)]
     if len(rows) < int(min_l1):
         return None
     l1_list = []
     l1_ids = []
-    for rid, sid, topic, text, ts, fr, tr in rows:
+    for rid, sid, topic, text, ts, fr, tr, _rch in rows:
         lid = "l1:%d" % int(rid)
         l1_ids.append(lid)
         l1_list.append({

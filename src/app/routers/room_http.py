@@ -157,7 +157,7 @@ def http_step_zero_room(
                 info, conn, req.agent_token or "", req.session_id or "rest",
                 bool(req.force), req.context_state or "normal",
             )
-        built = build_pages(info.get("user_id") or "")
+        built = build_pages(info.get("user_id") or "", chain_id=info.get("chain_id") or "")
         transport = "gzip" if accept_encoding and "gzip" in accept_encoding.lower() else "plain"
         return select_rest_page(built, page, room if isinstance(room, dict) else None, transport)
     finally:

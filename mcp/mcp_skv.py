@@ -3458,6 +3458,7 @@ def _board_gate(user_message, note, session_id, search_as, agent_token, saving, 
         return _bd.gate_note(
             uid, note, saving=saving, source=source, implicit=implicit, has_agents=has_agents,
             actor_id=actor, user_message=user_message, search_as=search_as, session_id=session_id or "mcp",
+            chain_id=info.get("chain_id") or "",
         )
     except Exception as exc:
         print("[board] gate skipped: %s" % type(exc).__name__, flush=True)

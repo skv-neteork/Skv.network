@@ -1206,13 +1206,6 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     same = bool(last_user in (_um_h, user_message) and now - (saved_t or 0) < 900 and last_eid)
     q, hits = _turn_hits(key, user, user_message, query, search_as, sensitive, compact=compact)
     _TOPIC_Q.set(q or "")
-    try:
-        from app import turn_context as _tc_plan
-        _gp = _tc_plan.current_plan()
-        if isinstance(_gp, dict):
-            _gp["summary_missing"] = bool(draft) and len(draft) > 300 and not str(draft_summary or "").strip()
-    except Exception:
-        pass
     own = _sid(last_eid) if same else ""
     facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _words(h["summary"], 60)} for h in hits if _sid(h["event_id"]) != own]
     cubes = []

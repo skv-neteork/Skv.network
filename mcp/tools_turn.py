@@ -521,13 +521,6 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     same = t["last_user"] == user_message and _time.time() - t["saved_t"] < 900 and t["last_eid"]
     q, hits = _turn_hits(user_message, query, search_as, lines, [x.strip() for x in (sensitive or "").split("|")], compact=compact)
     _topic_q.set(q or "")
-    try:
-        from app import turn_context as _tc_plan
-        _gp = _tc_plan.current_plan()
-        if isinstance(_gp, dict):
-            _gp["summary_missing"] = bool(draft) and len(draft) > 300 and not str(draft_summary or "").strip()
-    except Exception:
-        pass
     own = _sid(t.get("last_eid") or "") if same else ""
     facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _fact_text(h["summary"])} for h in hits if _sid(h["event_id"]) != own]
     cubes = []

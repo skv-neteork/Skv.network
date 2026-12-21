@@ -58,8 +58,6 @@ def _step_duty_kind(duty):
         return "unsealed"
     if "search_as_missing" in low:
         return "search_as"
-    if "draft_summary_missing" in low:
-        return "draft_summary"
     if any(x in low for x in ("vote_nothing", "cube_vote", "rate reminders", "проголосуй")) or low.startswith("vote:"):
         return "vote"
     if any(x in low for x in ("cube_harvest", "cube duty", "task cube", "cube_nothing", "author cube core")) or low.startswith(("куб:", "cube:")):
@@ -264,8 +262,6 @@ def _step_close_action(kind, raw_kind, item, hang, resp):
         return 'reminder %s due: %s -> handle it, then turn(note="remind done %s")' % (rid, do_txt, rid)
     if kind == "search_as":
         return 'close duty search_as: call turn(search_as="<3-8 word meaning>") or turn(search_as="-") %s' % tag
-    if kind == "draft_summary":
-        return 'close duty draft_summary: call turn(draft_summary="<5-8 words: action and outcome>") %s' % tag
     return "close duty %s: %s %s" % (kind, _close_line(item, hang), tag)
 
 

@@ -256,6 +256,21 @@ def is_primary_chain(uid, chain_id, primary_chain=None):
     return bool(prim and ch == prim)
 
 
+def _chain_scope_is_primary(uid, chain_id):
+    """Resolve chain primary status via memory_lines.chain_scope() as single source of truth."""
+    ch = _norm_chain(chain_id)
+    if not ch or ch == "session":
+        return False
+    try:
+        from app import memory_lines as _ml
+        sc = _ml.chain_scope(None, None, uid or "", ch)
+        if isinstance(sc, dict) and sc.get("primary_chain"):
+            return bool(sc.get("is_primary"))
+    except Exception:
+        pass
+    return is_primary_chain(uid, ch)
+
+
 def _item_visible(item, chain_id, is_primary=False):
     """True when board item is visible on chain_id."""
     iid = str(item.get("item_id") or "")
@@ -364,7 +379,7 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
     eff_chain = _norm_chain(chain_id)
     if eff_chain == "session":
         eff_chain = ""
-    is_prim = is_primary_chain(uid, eff_chain) if eff_chain else False
+    is_prim = _chain_scope_is_primary(uid, eff_chain) if eff_chain else False
     c = _conn(uid)
     out = {}
     try:
@@ -1132,7 +1147,7 @@ def merge_note(uid, item_id, text, actor_id="", chain_id=""):
     eff_chain = _norm_chain(chain_id)
     if eff_chain == "session":
         eff_chain = ""
-    is_prim = is_primary_chain(uid, eff_chain) if eff_chain else False
+    is_prim = _chain_scope_is_primary(uid, eff_chain) if eff_chain else False
     c = _conn(uid)
     try:
         row = c.execute(
@@ -1173,7 +1188,7 @@ def move_item(uid, item_id, project, actor_id="", chain_id=""):
     eff_chain = _norm_chain(chain_id)
     if eff_chain == "session":
         eff_chain = ""
-    is_prim = is_primary_chain(uid, eff_chain) if eff_chain else False
+    is_prim = _chain_scope_is_primary(uid, eff_chain) if eff_chain else False
     c = _conn(uid)
     try:
         row = c.execute(
@@ -1612,7 +1627,7 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
         return _block(parsed.get("reason") or "note was refused")
     ch = _norm_chain(chain_id)
     ch_opt = None if ch in ("", "session") else ch
-    is_prim = is_primary_chain(uid, ch_opt) if ch_opt else False
+    is_prim = _chain_scope_is_primary(uid, ch_opt) if ch_opt else False
     prev = session_project(uid, session_id, chain_id=ch_opt)
     st = _sess_load(uid, session_id, chain_id=ch_opt)
     project = detect_project(uid, user_message, search_as, note, prev, pinned=bool(st.get("pinned")), chain_id=ch_opt)

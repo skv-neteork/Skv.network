@@ -930,8 +930,6 @@ def _rank(duty):
         return 70
     if "search_as_missing" in b:
         return 35
-    if "draft_summary_missing" in b:
-        return 30
     return 10
 
 

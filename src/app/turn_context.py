@@ -248,9 +248,6 @@ _DUTY = (
     "search_as_missing: send search_as=<what the user means, 3-8 words> or exactly -. "
     "Turns hanging: %d."
 )
-_SUMMARY_DUTY = (
-    "draft_summary_missing: 5-8 words of what you checked, changed or decided, and the result."
-)
 _REVISE_REASON = (
     "search_as required: send search_as=<what the user means, 3-8 words> or exactly -. "
     "The event is saved. Resend only search_as."
@@ -710,13 +707,7 @@ def attach_gloss(result, plan, agent="", path=None):
         if line not in duties:
             duties.append(line)
             result["duties"] = duties
-    if plan.get("summary_missing"):
-        _append_line(result, "next", _SUMMARY_DUTY)
-        duties = list(result.get("duties") or [])
-        if _SUMMARY_DUTY not in duties:
-            duties.append(_SUMMARY_DUTY)
-            result["duties"] = duties
-    if (plan.get("duty") or plan.get("summary_missing")) and "next_step" in result:
+    if plan.get("duty") and "next_step" in result:
         try:
             from app.turn_pack import next_step_for
             from app.t89_rules import pin_last

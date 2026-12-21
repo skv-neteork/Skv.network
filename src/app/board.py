@@ -1728,8 +1728,6 @@ def folder_view(uid, project, compact=False, chain_id=None, now=None):
         "archive_count": archive_n,
         "archive": "board_list(status=\"done\")",
     }
-    if not compact:
-        out["text"] = "\n".join(lines)
     return out
 
 

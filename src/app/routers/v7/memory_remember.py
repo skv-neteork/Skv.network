@@ -262,6 +262,12 @@ async def remember(req: RememberRequest, request: Request = None):
                             _sl._put(_sc, "l2:" + str(_b[0]), "l2", _ids, "agent", force=True)
                     saved.append("sources:%d" % len(_rows))
                 if _l1_sid:
+                    # Clear any provisional from_rowid/to_rowid written by on_remember so it
+                    # never poisons MAX(to_rowid) or find_uncovered_l1_rows when source_event_ids is omitted.
+                    try:
+                        _sc.execute("UPDATE summary_l1 SET from_rowid=NULL, to_rowid=NULL WHERE session_id=?", (_l1_sid,))
+                    except Exception:
+                        pass
                     _head = (_sc.execute("SELECT MAX(rowid) FROM event_metadata").fetchone() or [0])[0] or 0
                     _same = []
                     _evnow = next((x for x in saved if isinstance(x, str) and x.startswith(str(req.user_id) + "::")), None)
@@ -269,13 +275,35 @@ async def remember(req: RememberRequest, request: Request = None):
                         _rr = _sc.execute("SELECT rowid FROM event_metadata WHERE event_id=?", (_evnow,)).fetchone()
                         if _rr and _rr[0]:
                             _same.append(_rr[0])
+                    _pack = ""
                     if not req.source_event_ids:
                         from app.turn_pack import l1_cover_rowids, load_frozen_ids, pack_db_for_server
                         _pack = pack_db_for_server()
                         _frozen = load_frozen_ids(_pack, req.user_id, req.session_id or "") if _pack else []
-                        _rows = l1_cover_rowids(_sc, [], req.user_id, _frozen)
+                        _rows = l1_cover_rowids(
+                            _sc, [], req.user_id, _frozen,
+                            chain_id=_req_chain_early or None,
+                            exclude_session_id=_l1_sid,
+                        )
+                        if _rows:
+                            try:
+                                _q_eids = "SELECT event_id FROM event_metadata WHERE rowid IN (%s) ORDER BY rowid" % ",".join("?" * len(_rows))
+                                _resolved_ids = [r[0] for r in _sc.execute(_q_eids, _rows).fetchall() if r and r[0]]
+                                if _resolved_ids:
+                                    from app import source_links as _sl
+                                    _sl.ensure(_sc)
+                                    _sl._put(_sc, "l1:" + _l1_sid, "l1", _resolved_ids, "agent", force=True)
+                                saved.append("sources:%d" % len(_rows))
+                            except Exception:
+                                pass
                     from app.turn_pack import apply_l1_cover
                     _l1_cover = apply_l1_cover(_sc, req.l1_summary, _rows, _same, _l1_sid, head=_head)
+                    if (_l1_cover or {}).get("ok") and not req.source_event_ids and _pack:
+                        try:
+                            from app.turn_pack.core import _l1_freeze_save
+                            _l1_freeze_save(_pack, req.user_id, req.session_id or "", [])
+                        except Exception:
+                            pass
                     if not (_l1_cover or {}).get("ok"):
                         _l1_error = (_l1_cover or {}).get("error") or "l1_summary was not accepted"
                         from app.duty_close import L1_FORM

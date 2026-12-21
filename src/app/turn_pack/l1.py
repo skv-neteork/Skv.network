@@ -57,11 +57,11 @@ def l1_cover_decision(summary_text, named_rowids, head_rowid, same_turn_rowids):
     return {"ok": True, "to_rowid": head, "from_rowid": min(same), "error": ""}
 
 
-def l1_cover_rowids(conn, explicit_ids, user_id, frozen_ids):
+def l1_cover_rowids(conn, explicit_ids, user_id, frozen_ids, chain_id=None, exclude_session_id=None):
     """Rowids for an L1 cover.
 
     A non-empty explicit id list is used as given. Zero resolved rows stay empty.
-    An empty explicit list uses the frozen set, then the uncovered window.
+    An empty explicit list uses the frozen set, then the active FIFO uncovered L1 batch.
     """
     def rows_for(ids):
         norm = []
@@ -91,7 +91,20 @@ def l1_cover_rowids(conn, explicit_ids, user_id, frozen_ids):
     if found:
         return found
     try:
-        to = conn.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()
+        from app.summary_package import L1_MAX_TURNS, find_uncovered_l1_rows
+        uncovered = find_uncovered_l1_rows(conn, chain_id=chain_id)
+        if uncovered:
+            return [int(r[0]) for r in uncovered[: int(L1_MAX_TURNS)]]
+    except Exception:
+        pass
+    try:
+        if exclude_session_id:
+            to = conn.execute(
+                "SELECT MAX(to_rowid) FROM summary_l1 WHERE session_id != ?",
+                (exclude_session_id,),
+            ).fetchone()
+        else:
+            to = conn.execute("SELECT MAX(to_rowid) FROM summary_l1").fetchone()
         watermark = int(to[0] or 0) if to else 0
     except Exception:
         watermark = 0

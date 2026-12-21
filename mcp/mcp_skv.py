@@ -4039,6 +4039,13 @@ _SCHEMA_DROP_PROPS = {
 }
 
 
+_SCHEMA_PROP_DESC = {
+    "turn": {
+        "profile": "String or list of strings (adds, optional RULE:/DECISION:/FACT:/PROHIBITION:/PREFERENCE:/IDENTITY: prefix) or {op: add|supersede|retract|confirm|dismiss, ...} objects.",
+    },
+}
+
+
 def _slim_tools() -> None:
     for t in mcp._tool_manager.list_tools():
         try:
@@ -4056,6 +4063,11 @@ def _slim_tools() -> None:
                 k: v for k, v in t.parameters["properties"].items()
                 if k not in drop or k in req
             }
+        descs = _SCHEMA_PROP_DESC.get(t.name)
+        if descs and isinstance(t.parameters, dict) and isinstance(t.parameters.get("properties"), dict):
+            for pk, pdesc in descs.items():
+                if pk in t.parameters["properties"] and isinstance(t.parameters["properties"][pk], dict):
+                    t.parameters["properties"][pk]["description"] = pdesc
         # T75: long per-param help lives in TOOL_HELP / skv://help/<name>, not in the schema
 
 

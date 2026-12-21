@@ -390,29 +390,68 @@ def _note(errs, ignored, i, reason, msg):
     ignored.append({"op_index": int(i), "reason": reason})
 
 
+_SHORTHAND_KIND_RE = re.compile(
+    r"^(prohibition|rule|decision|preference|identity|fact)\s*:\s*(.*)$",
+    re.I | re.S,
+)
+_BARE_OP_VERB_RE = re.compile(
+    r"^(?:dismiss|retract|confirm|supersede|delete|merge)\b",
+    re.I,
+)
+
+
+def _string_to_add_op(raw):
+    """Convert a plain string shorthand like 'RULE: ...' or '...' into an add op dict."""
+    s = str(raw or "").strip()
+    m = _SHORTHAND_KIND_RE.match(s)
+    if m:
+        kind = m.group(1).lower()
+        text = m.group(2).strip()
+    else:
+        kind = "rule"
+        text = s
+    return {"op": "add", "kind": kind, "text": text, "scope": "global", "ev": ["this"]}
+
+
 def _parse_ops(ops, depth=0):
     """Return (list, reason). reason is '' when the payload is a list of ops.
 
     A JSON string is parsed, including a string that was encoded twice.
     {"ops":[...]} is the list. One object is one op.
+    A plain non-JSON string or a list containing plain strings is accepted as
+    shorthand for {"op":"add", ...} (with optional KIND: prefix).
     """
     if ops is None:
         return [], ""
     if depth > 3:
         return None, "not_a_list"
     if isinstance(ops, (str, bytes)):
+        raw = ops.decode("utf-8", "replace") if isinstance(ops, bytes) else ops
+        stripped = raw.strip()
+        if not stripped:
+            return [], ""
         try:
-            ops = json.loads(ops or b"[]")
+            parsed = json.loads(stripped)
         except Exception:
-            return None, "invalid_json"
-        return _parse_ops(ops, depth + 1)
+            if stripped[0] in ("{", "[") or _BARE_OP_VERB_RE.match(stripped):
+                return None, "invalid_json"
+            return [_string_to_add_op(stripped)], ""
+        if isinstance(parsed, str):
+            return _parse_ops(parsed, depth + 1)
+        return _parse_ops(parsed, depth + 1)
     if isinstance(ops, dict):
         if not str(ops.get("op") or "").strip() and "ops" in ops:
             return _parse_ops(ops.get("ops"), depth + 1)
         ops = [ops]
     if not isinstance(ops, list):
         return None, "not_a_list"
-    return ops, ""
+    out = []
+    for item in ops:
+        if isinstance(item, str):
+            out.append(_string_to_add_op(item))
+        else:
+            out.append(item)
+    return out, ""
 
 
 def _ops_list(ops):

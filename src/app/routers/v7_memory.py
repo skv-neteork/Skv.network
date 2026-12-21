@@ -376,20 +376,21 @@ async def memory_dig(req: DigRequest):
     return _mv2.mask_obj({"status": "ok" if found else "not_found", "query": req.query, "why": req.why, "found": found[:8], "note": "Server scan only. Do not invent a fact if found is empty."})
 
 @router.post("/memory/source")
-async def memory_source(req: DigRequest):
+async def memory_source(req: DigRequest, request: Request):
     """Open an L1/L2 summary, critical fact or board item by id (query=<id>) with its source events.
     query="index" returns the compact id list."""
     from app import shelves as _shv, source_links as _sl, memory_v2 as _mv2
-    if not req.user_id:
+    uid, chain = _key_line(request, req.user_id)
+    if not uid:
         raise HTTPException(401, "API key required")
-    c = _shv.connect(req.user_id)
+    c = _shv.connect(uid)
     try:
         q = (req.query or req.query_text or "").strip()
         if q.startswith("prof:"):
             from app import profile as _prof
-            out = _prof.dig(req.user_id, q)
+            out = _prof.dig(uid, q, chain_id=chain)
         else:
-            out = {"index": _sl.short_index(c)} if q == "index" else _sl.resolve(c, q)
+            out = {"index": _sl.short_index(c, user_id=uid, chain_id=chain)} if q == "index" else _sl.resolve(c, q, user_id=uid, chain_id=chain)
     finally:
         c.close()
     return _mv2.mask_obj(out)

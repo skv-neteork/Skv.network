@@ -2228,6 +2228,16 @@ def _turn_user_and_chain():
         info = {}
     chain = str(info.get("chain_id") or "").strip()
     user = str(info.get("user_id") or "").strip()
+    if not chain:
+        try:
+            from app.api_keys import chain_for_token as _cft
+            _ci = _cft(_active_key()) if _active_key() else None
+            if _ci and len(_ci) >= 4 and _ci[3] == "agent" and _ci[1]:
+                chain = str(_ci[1]).strip()
+            if not user and _ci and _ci[0]:
+                user = str(_ci[0]).strip()
+        except Exception:
+            pass
     if not user:
         try:
             caller = _caller_id() or ""
@@ -3112,7 +3122,16 @@ def _t93_orient_page1(res: str) -> str:
             return res
         _inf = _tr().get("room_info")
         uid = ((_inf or {}).get("user_id") if isinstance(_inf, dict) else "") or USER or _caller_id()
-        blk = _wd.page_one_block(uid, ((_inf or {}).get("chain_id") if isinstance(_inf, dict) else "") or "")
+        ch = ((_inf or {}).get("chain_id") if isinstance(_inf, dict) else "") or ""
+        if not ch:
+            try:
+                from app.api_keys import chain_for_token as _cft
+                _ci = _cft(_active_key()) if _active_key() else None
+                if _ci and len(_ci) >= 4 and _ci[3] == "agent" and _ci[1]:
+                    ch = str(_ci[1]).strip()
+            except Exception:
+                ch = ""
+        blk = _wd.page_one_block(uid, ch)
         if not blk:
             return res
         from app.memory_pack888 import STEP_ZERO_MAX_JSON

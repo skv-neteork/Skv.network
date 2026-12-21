@@ -319,6 +319,16 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
     conn = None
     try:
         conn = sqlite3.connect(path, timeout=3)
+        ch_clean = str(chain_id or "").strip()
+        if ch_clean in ("session",):
+            ch_clean = ""
+        scope = None
+        if ch_clean:
+            try:
+                from app import memory_lines as _ml
+                scope = _ml.chain_scope(conn, None, str(user or ""), ch_clean)
+            except Exception:
+                scope = None
 
         # Tier 3: active unexpired TTL notes from board_items
         try:
@@ -328,20 +338,20 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
                 if "expires_at" in cols:
                     sel_chain = "coalesce(chain_id, '')" if "chain_id" in cols else "''"
                     sel_pin = "coalesce(pinned, 0)" if "pinned" in cols else "0"
-                    brows = conn.execute(
+                    bq = (
                         f"SELECT rowid, item_id, coalesce(title,''), coalesce(body,''), coalesce(updated_at,''), "
                         f"coalesce(expires_at,''), {sel_chain} "
                         f"FROM board_items "
                         f"WHERE coalesce(removed,0)=0 AND kind='note' AND {sel_pin}=0 "
                         f"AND coalesce(expires_at,'')!='' "
                         f"AND lower(coalesce(status,'')) NOT IN ('done','parked','cancelled','expired') "
-                        f"ORDER BY rowid DESC LIMIT 40"
-                    ).fetchall()
+                        f"ORDER BY rowid DESC"
+                    )
+                    if scope is None:
+                        bq += " LIMIT 40"
+                    brows = conn.execute(bq).fetchall()
                     is_prim = False
-                    ch_clean = str(chain_id or "").strip()
-                    if ch_clean in ("session",):
-                        ch_clean = ""
-                    if ch_clean and user:
+                    if scope is None and ch_clean and user:
                         try:
                             from app.board import is_primary_chain as _is_prim
                             is_prim = _is_prim(str(user), ch_clean)
@@ -351,15 +361,22 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
                         from app.board import _is_expired as _ttl_expired
                     except Exception:
                         _ttl_expired = None
+                    checked_ttl = 0
                     for rowid, iid, title, body, upd, exp, item_ch in brows:
                         if _ttl_expired and _ttl_expired(exp):
                             continue
-                        if ch_clean:
+                        if scope is not None:
+                            if not scope["row_visible"](item_ch):
+                                continue
+                        elif ch_clean:
                             ich = str(item_ch or "").strip()
                             if ich and ich != ch_clean:
                                 continue
                             if not ich and not is_prim:
                                 continue
+                        checked_ttl += 1
+                        if checked_ttl > 40:
+                            break
                         blob = (title + " " + body).lower()
                         hits_n = sum(1 for t in terms_low if t in blob)
                         if hits_n <= 0:
@@ -381,11 +398,25 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
         try:
             has_l1 = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='summary_l1'").fetchone())
             if has_l1:
-                l1_rows = conn.execute(
-                    "SELECT rowid, coalesce(session_id,''), coalesce(topic,''), coalesce(summary_text,''), coalesce(created_at,'') "
-                    "FROM summary_l1 ORDER BY rowid DESC LIMIT 20"
-                ).fetchall()
-                for rowid, sid, topic, stext, created_at in l1_rows:
+                l1_cols = {r[1] for r in conn.execute("PRAGMA table_info(summary_l1)")}
+                fr_sel = "from_rowid" if "from_rowid" in l1_cols else "NULL"
+                to_sel = "to_rowid" if "to_rowid" in l1_cols else "NULL"
+                ch_sel = "coalesce(chain_id,'')" if "chain_id" in l1_cols else "''"
+                l1_q = (
+                    f"SELECT rowid, coalesce(session_id,''), coalesce(topic,''), coalesce(summary_text,''), "
+                    f"coalesce(created_at,''), {fr_sel}, {to_sel}, {ch_sel} "
+                    f"FROM summary_l1 ORDER BY rowid DESC"
+                )
+                if scope is None:
+                    l1_q += " LIMIT 20"
+                l1_rows = conn.execute(l1_q).fetchall()
+                checked_l1 = 0
+                for rowid, sid, topic, stext, created_at, fr, to, row_ch in l1_rows:
+                    if scope is not None and not scope["summary_visible"]("summary_l1", sid, fr, to, row_ch):
+                        continue
+                    checked_l1 += 1
+                    if checked_l1 > 20:
+                        break
                     blob = (topic + " " + stext).lower()
                     hits_n = sum(1 for t in terms_low if t in blob)
                     if hits_n <= 0:
@@ -406,10 +437,11 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
         # Tier 1: recent facts from events_fts / event_metadata (L1-kind rows promoted to tier 2)
         rows = []
         has_em = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_metadata'").fetchone())
-        if has_em:
+        if has_em and (scope is None or bool(scope["allowed_rowids"])):
             em_cols = {r[1] for r in conn.execute("PRAGMA table_info(event_metadata)")}
             kind_sel = "coalesce(m.kind,'')" if "kind" in em_cols else "''"
             kind_sel_plain = "coalesce(kind,'')" if "kind" in em_cols else "''"
+            sql_lim = 200 if scope is not None else 25
             has_fts = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events_fts'").fetchone())
             if has_fts:
                 fts_q = " OR ".join('"' + t.replace('"', "") + '"' for t in terms if t.replace('"', ""))
@@ -421,9 +453,11 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
                                JOIN event_metadata m ON m.event_id = f.event_id
                                WHERE events_fts MATCH ?
                                ORDER BY m.rowid DESC
-                               LIMIT 25""",
+                               LIMIT {sql_lim}""",
                             (fts_q,),
                         ).fetchall()
+                        if scope is not None:
+                            rows = [r for r in rows if int(r[0]) in scope["allowed_rowids"]][:25]
                     except sqlite3.OperationalError:
                         rows = []
             if not rows:
@@ -437,12 +471,16 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
                     try:
                         rows = conn.execute(
                             f"SELECT rowid, event_id, time_str, essence, raw_dialogue, {kind_sel_plain} FROM event_metadata WHERE "
-                            + " OR ".join(clauses) + " ORDER BY rowid DESC LIMIT 25",
+                            + " OR ".join(clauses) + f" ORDER BY rowid DESC LIMIT {sql_lim}",
                             params,
                         ).fetchall()
+                        if scope is not None:
+                            rows = [r for r in rows if int(r[0]) in scope["allowed_rowids"]][:25]
                     except sqlite3.OperationalError:
                         rows = []
         for rowid, eid, time_str, essence, raw_dialogue, row_kind in rows:
+            if scope is not None and int(rowid) not in scope["allowed_rowids"]:
+                continue
             eid_s = str(eid or "")
             if not eid_s or eid_s in seen_eids:
                 continue

@@ -104,7 +104,71 @@ def link_all(c, force=False):
             _put(c, oid, "board", src, "title_match" if src else "unlinked_checked", related=rel, force=True)
     c.commit()
 
-def resolve(c, oid):
+def _chain_scope(c, user_id="", chain_id=None, shared_conn=None):
+    ch = str(chain_id or "").strip()
+    if not ch or ch == "session":
+        return None
+    try:
+        from app import memory_lines as _ml
+        return _ml.chain_scope(c, shared_conn, user_id, ch)
+    except Exception:
+        return None
+
+
+def _obj_visible(c, oid, kind, ids, scope):
+    if scope is None:
+        return True
+    try:
+        if kind == "board":
+            iid = oid[6:] if oid.startswith("board:") else oid
+            if _has(c, "board_items"):
+                cols = set(_cols(c, "board_items"))
+                ch_sel = "coalesce(chain_id, '')" if "chain_id" in cols else "''"
+                row = c.execute(f"SELECT {ch_sel} FROM board_items WHERE item_id=?", (iid,)).fetchone()
+                if row is not None:
+                    return scope["row_visible"](row[0])
+            return scope["is_primary"]
+        if kind == "l1":
+            sid = oid[3:] if oid.startswith("l1:") else oid
+            if _has(c, "summary_l1"):
+                cols = set(_cols(c, "summary_l1"))
+                fr_sel = "from_rowid" if "from_rowid" in cols else "NULL"
+                to_sel = "to_rowid" if "to_rowid" in cols else "NULL"
+                ch_sel = "coalesce(chain_id, '')" if "chain_id" in cols else "''"
+                row = c.execute(f"SELECT {fr_sel}, {to_sel}, {ch_sel} FROM summary_l1 WHERE session_id=?", (sid,)).fetchone()
+                if row is not None:
+                    return scope["summary_visible"]("summary_l1", sid, row[0], row[1], row[2])
+            return any(e in scope["allowed_event_ids"] for e in (ids or [])) if ids else scope["is_primary"]
+        if kind == "l2":
+            bid_s = oid[3:] if oid.startswith("l2:") else oid
+            if _has(c, "summary_l2_blocks"):
+                cols = set(_cols(c, "summary_l2_blocks"))
+                fr_sel = "from_rowid" if "from_rowid" in cols else "NULL"
+                to_sel = "to_rowid" if "to_rowid" in cols else "NULL"
+                ch_sel = "coalesce(chain_id, '')" if "chain_id" in cols else "''"
+                row = c.execute(f"SELECT {fr_sel}, {to_sel}, {ch_sel} FROM summary_l2_blocks WHERE id=?", (int(bid_s),)).fetchone()
+                if row is not None:
+                    return scope["summary_visible"]("summary_l2_blocks", bid_s, row[0], row[1], row[2])
+            return any(e in scope["allowed_event_ids"] for e in (ids or [])) if ids else scope["is_primary"]
+        if kind == "critical":
+            ckey = oid[5:] if oid.startswith("crit:") else oid
+            if _has(c, "critical_auto"):
+                cols = set(_cols(c, "critical_auto"))
+                ch_sel = "coalesce(chain_id, '')" if "chain_id" in cols else "''"
+                row = c.execute(f"SELECT coalesce(event_id, ''), {ch_sel} FROM critical_auto WHERE key=?", (ckey,)).fetchone()
+                if row is not None:
+                    if row[1]:
+                        return scope["row_visible"](row[1])
+                    if row[0]:
+                        return row[0] in scope["allowed_event_ids"]
+                    return scope["is_primary"]
+            return any(e in scope["allowed_event_ids"] for e in (ids or [])) if ids else scope["is_primary"]
+    except Exception:
+        return False
+    return any(e in scope["allowed_event_ids"] for e in (ids or [])) if ids else scope["is_primary"]
+
+
+def resolve(c, oid, user_id="", chain_id=None, shared_conn=None):
     link_all(c)
     oid = (oid or "").strip()
     if oid.startswith("l1:llm_summary"):
@@ -113,6 +177,12 @@ def resolve(c, oid):
     if not r:
         return {"error": "unknown id", "id": oid}
     ids, rel = json.loads(r[2] or "[]"), json.loads(r[5] or "[]")
+    scope = _chain_scope(c, user_id=user_id, chain_id=chain_id, shared_conn=shared_conn)
+    if scope is not None:
+        if not _obj_visible(c, r[0], r[1], ids, scope):
+            return {"error": "unknown id", "id": oid}
+        ids = [e for e in ids if e in scope["allowed_event_ids"]]
+        rel = [e for e in rel if e in scope["allowed_event_ids"]]
     text = ""
     k = r[1]
     try:
@@ -129,12 +199,23 @@ def resolve(c, oid):
             "source_event_ids": ids, "n_sources": len(ids), "sources": [ev(e) for e in ids[:12]],
             "related_event_ids": rel}
 
-def short_index(c, limit=12):
+def short_index(c, limit=12, user_id="", chain_id=None, shared_conn=None):
     """Compact list for step_zero / consult start: id, kind, n sources, first/last ev."""
     link_all(c)
+    scope = _chain_scope(c, user_id=user_id, chain_id=chain_id, shared_conn=shared_conn)
+    cap = limit * 4
+    q = "SELECT obj_id, kind, source_event_ids, status FROM source_links ORDER BY kind, obj_id"
+    rows = c.execute(q) if scope is not None else c.execute(q + " LIMIT ?", (cap,))
     out = []
-    for oid, k, ids, st in c.execute("SELECT obj_id, kind, source_event_ids, status FROM source_links ORDER BY kind, obj_id LIMIT ?", (limit * 4,)):
-        ids = json.loads(ids or "[]")
+    for oid, k, ids_raw, st in rows:
+        ids = json.loads(ids_raw or "[]")
+        if scope is not None:
+            if not _obj_visible(c, oid, k, ids, scope):
+                continue
+            ids = [e for e in ids if e in scope["allowed_event_ids"]]
+            st = "linked" if ids else "unlinked"
         sh = [i.split("::")[-1] for i in ids]
         out.append({"id": oid, "status": st, "src": (sh[:1] + (["…", sh[-1]] if len(sh) > 2 else sh[1:2])) if sh else [], "n": len(sh)})
-    return out[:limit * 4]
+        if len(out) >= cap:
+            break
+    return out[:cap]

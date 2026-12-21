@@ -14,7 +14,7 @@ _DDL = (
     "CREATE TABLE IF NOT EXISTS workdesk_helpers ("
     "helper_id TEXT PRIMARY KEY, name TEXT NOT NULL, where_path TEXT DEFAULT '', capabilities TEXT DEFAULT '', "
     "run_cmd TEXT DEFAULT '', limits_note TEXT DEFAULT '', best_for TEXT DEFAULT '', "
-    "status TEXT DEFAULT 'active', updated_at TEXT DEFAULT '')"
+    "status TEXT DEFAULT 'active', updated_at TEXT DEFAULT '', chain_id TEXT DEFAULT '')"
 )
 # Generic seed rows: no server paths, no secrets. The owner edits them per account.
 _DEFAULTS = (
@@ -94,56 +94,74 @@ def ensure_agent_columns(conn):
     return True
 
 
+def _chain_scope(conn, uid, chain_id):
+    ch = str(chain_id or "").strip()
+    if not ch or ch == "session":
+        return None
+    try:
+        from app import memory_lines as _ml
+        return _ml.chain_scope(conn, None, uid, ch)
+    except Exception:
+        return None
+
+
 def ensure_helpers(conn):
     """Create workdesk_helpers and seed the default rows when the table is empty."""
     conn.execute(_DDL)
+    if "chain_id" not in _cols(conn, "workdesk_helpers"):
+        conn.execute("ALTER TABLE workdesk_helpers ADD COLUMN chain_id TEXT DEFAULT ''")
     if conn.execute("SELECT COUNT(*) FROM workdesk_helpers").fetchone()[0] == 0:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         for hid, name, where, caps, run, limits, best in _DEFAULTS:
             conn.execute(
-                "INSERT OR IGNORE INTO workdesk_helpers(helper_id,name,where_path,capabilities,run_cmd,limits_note,best_for,status,updated_at)"
-                " VALUES (?,?,?,?,?,?,?,'active',?)", (hid, name, where, caps, run, limits, best, now))
+                "INSERT OR IGNORE INTO workdesk_helpers(helper_id,name,where_path,capabilities,run_cmd,limits_note,best_for,status,updated_at,chain_id)"
+                " VALUES (?,?,?,?,?,?,?,'active',?,'')", (hid, name, where, caps, run, limits, best, now))
     conn.commit()
 
 
-def helpers_block(uid, compact=False, conn=None):
+def helpers_block(uid, compact=False, conn=None, chain_id=None):
     """Helpers registry, one line each: name | where | best_for | run | limits."""
     try:
         c, owned = _open(uid, conn)
         try:
             ensure_helpers(c)
+            scope = _chain_scope(c, uid, chain_id)
             rows = c.execute(
-                "SELECT name, where_path, best_for, run_cmd, limits_note FROM workdesk_helpers "
-                "WHERE status IN ('active','trial') ORDER BY rowid LIMIT 8").fetchall()
+                "SELECT name, where_path, best_for, run_cmd, limits_note, coalesce(chain_id, '') FROM workdesk_helpers "
+                "WHERE status IN ('active','trial') ORDER BY rowid").fetchall()
         finally:
             if owned:
                 c.close()
         out = []
-        for name, where, best, run, limits in rows:
+        for name, where, best, run, limits, row_ch in rows:
+            if scope is not None and not scope["row_visible"](row_ch):
+                continue
             if compact:
                 out.append(_clean("%s | %s | %s" % (name, best, run), 80))
             else:
                 out.append(_clean(" | ".join([name, where, best, run, limits]), 170))
+            if len(out) >= 8:
+                break
         return "\n".join(out)
     except Exception:
         return ""
 
 
-def _folder_slugs(uid):
+def _folder_slugs(uid, chain_id=None):
     from app import board
     seen = []
-    for i in board.items(uid, True):
+    for i in board.items(uid, True, chain_id=chain_id):
         p = i.get("project") or "inbox"
         if i.get("kind") == "folder" and p not in seen:
             seen.append(p)
     return seen
 
 
-def _folder_lines(uid, compact):
+def _folder_lines(uid, compact, chain_id=None):
     from app import board
     out = []
-    for slug in _folder_slugs(uid)[:8]:
-        line = board.project_folder_line(uid, slug)
+    for slug in _folder_slugs(uid, chain_id=chain_id)[:8]:
+        line = board.project_folder_line(uid, slug, chain_id=chain_id)
         if compact:
             m = re.search(r"open:(\d+) tasks, (\d+) notes", line)
             line = "%s %st/%sn" % (slug, m.group(1), m.group(2)) if m else slug
@@ -178,12 +196,15 @@ def _open_room(uid, conn):
 def desk_summary(uid, chain_id=None, max_chars=1400, conn=None, compact=False, now=None):
     """Project folders, live agents and access names (never locators or secrets) in one block."""
     try:
+        ch = str(chain_id or "").strip()
+        if ch == "session":
+            ch = ""
         c, owned = _open_room(uid, conn)
         try:
             now_dt = _now(now)
             parts = []
             try:
-                folders = _folder_lines(uid, compact)
+                folders = _folder_lines(uid, compact, chain_id=(ch or None))
             except Exception:
                 folders = []
             if folders:
@@ -192,18 +213,18 @@ def desk_summary(uid, chain_id=None, max_chars=1400, conn=None, compact=False, n
                 have = _cols(c, "agents")
                 sel = "name, last_seen_at" + (", status" if "status" in have else ", 'active'")
                 where, args = "", ()
-                if chain_id:
-                    where, args = "WHERE chain_id=? ", (chain_id,)
+                if ch:
+                    where, args = "WHERE chain_id=? ", (ch,)
                 ag = []
                 for name, seen, st in c.execute("SELECT %s FROM agents %sORDER BY last_seen_at DESC LIMIT 6" % (sel, where), args):
                     age = _age_min(seen, now_dt)
                     ag.append("%s %s%s" % (_clean(name, 20), st or "active", (" %dm" % age) if age is not None else ""))
                 if ag:
                     parts.append("agents: " + "; ".join(ag))
-            if "access_registry" in _tables(c) and chain_id:
+            if "access_registry" in _tables(c) and ch:
                 rows = c.execute(
                     "SELECT service, status FROM access_registry WHERE owner_id=? AND chain_id=? ORDER BY service LIMIT 8",
-                    (uid, chain_id)).fetchall()
+                    (uid, ch)).fetchall()
                 if rows:
                     parts.append("access: " + "; ".join("%s:%s" % (_clean(s, 20), _clean(st, 10)) for s, st in rows))
         finally:
@@ -281,7 +302,7 @@ def agents_alert(uid, actor_id="", chain_id="", conn=None, now=None):
         return ""
 
 
-def delta_block(conn, last_msg_ref, max_chars=450, uid=""):
+def delta_block(conn, last_msg_ref, max_chars=450, uid="", chain_id=None):
     """Events saved after last_msg_ref (up to 4) plus the latest L1 line."""
     try:
         ref = str(last_msg_ref or "").strip()
@@ -295,23 +316,46 @@ def delta_block(conn, last_msg_ref, max_chars=450, uid=""):
         try:
             if "event_metadata" not in _tables(use_conn):
                 return ""
+            scope = _chain_scope(use_conn, uid, chain_id)
             row = use_conn.execute("SELECT rowid FROM event_metadata WHERE event_id=? OR event_id LIKE ? LIMIT 1",
                                    (ref, "%::" + ref)).fetchone()
-            if not row:
+            if not row or (scope is not None and int(row[0]) not in scope["allowed_rowids"]):
                 return "delta: ref not found; use memory_search"
-            n = use_conn.execute("SELECT COUNT(*) FROM event_metadata WHERE rowid>?", (row[0],)).fetchone()[0]
+            if scope is not None:
+                after_rows = [
+                    (rid, eid, ess) for rid, eid, ess in use_conn.execute(
+                        "SELECT rowid, event_id, essence FROM event_metadata WHERE rowid>? ORDER BY rowid DESC", (row[0],)
+                    ).fetchall()
+                    if int(rid) in scope["allowed_rowids"]
+                ]
+                n = len(after_rows)
+                recent = [(eid, ess) for _rid, eid, ess in after_rows[:4][::-1]]
+            else:
+                n = use_conn.execute("SELECT COUNT(*) FROM event_metadata WHERE rowid>?", (row[0],)).fetchone()[0]
+                recent = use_conn.execute(
+                    "SELECT event_id, essence FROM event_metadata WHERE rowid>? ORDER BY rowid DESC LIMIT 4", (row[0],)).fetchall()[::-1]
             lines = []
-            for eid, ess in use_conn.execute(
-                    "SELECT event_id, essence FROM event_metadata WHERE rowid>? ORDER BY rowid DESC LIMIT 4", (row[0],)).fetchall()[::-1]:
+            for eid, ess in recent:
                 lines.append("[ev:%s] %s" % (str(eid).split("::")[-1][-12:], _clean(ess, 70)))
             if n > 4:
                 lines.append("+%d older missed" % (n - 4))
             if not lines:
                 lines.append("nothing missed")
             if "summary_l1" in _tables(use_conn):
-                r = use_conn.execute("SELECT summary_text FROM summary_l1 ORDER BY rowid DESC LIMIT 1").fetchone()
-                if r and r[0]:
-                    lines.append("L1: " + _clean(r[0], 100))
+                l1_cols = _cols(use_conn, "summary_l1")
+                fr_sel = "from_rowid" if "from_rowid" in l1_cols else "NULL"
+                to_sel = "to_rowid" if "to_rowid" in l1_cols else "NULL"
+                ch_sel = "coalesce(chain_id, '')" if "chain_id" in l1_cols else "''"
+                sid_sel = "coalesce(session_id, '')" if "session_id" in l1_cols else "''"
+                q = f"SELECT {sid_sel}, {fr_sel}, {to_sel}, {ch_sel}, summary_text FROM summary_l1 ORDER BY rowid DESC"
+                if scope is None:
+                    q += " LIMIT 1"
+                for sid, fr, to, rch, stxt in use_conn.execute(q):
+                    if scope is not None and not scope["summary_visible"]("summary_l1", sid, fr, to, rch):
+                        continue
+                    if stxt:
+                        lines.append("L1: " + _clean(stxt, 100))
+                    break
         finally:
             if owned and use_conn is not None:
                 use_conn.close()
@@ -330,13 +374,13 @@ def light_sections(conn, uid, chain_id="", last_msg_ref="", desk_chars=300, help
         desk = desk_summary(uid, chain_id or None, desk_chars, conn=conn, compact=True)
         if desk:
             out.append("=== WORKDESK ===\n" + desk)
-        hb = helpers_block(uid, compact=True, conn=conn)
+        hb = helpers_block(uid, compact=True, conn=conn, chain_id=chain_id or None)
         if hb:
             if len(hb) > helpers_chars:
                 hb = hb[:helpers_chars].rsplit("\n", 1)[0]
             out.append("=== HELPERS (name | best for | run) ===\n" + hb)
         if last_msg_ref:
-            d = delta_block(conn, last_msg_ref, delta_chars, uid=uid)
+            d = delta_block(conn, last_msg_ref, delta_chars, uid=uid, chain_id=chain_id or None)
             if d:
                 out.append("=== DELTA since %s ===\n%s" % (_clean(last_msg_ref, 24), d))
         return "\n\n".join(out)
@@ -352,7 +396,7 @@ def page_one_block(uid, chain_id="", conn=None):
         desk = desk_summary(uid, chain_id or None, 1100, conn=conn)
         if desk:
             out.append("=== WORKDESK ===\n" + desk)
-        hb = helpers_block(uid, compact=False, conn=conn)
+        hb = helpers_block(uid, compact=False, conn=conn, chain_id=chain_id or None)
         if hb:
             out.append("=== HELPERS (name | where | best for | run | limits) ===\n" + hb)
         return "\n\n".join(out)

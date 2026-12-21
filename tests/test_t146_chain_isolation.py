@@ -378,3 +378,210 @@ def test_profile_and_l1_l2_and_bidirectional_turn_isolation(isolated_env):
     sec_ids = [r["id"] for r in sec_pack["layers"]["raw"]["included"]]
     assert len(sec_ids) == 2
     assert all("remember_179790000" in x for x in sec_ids)
+
+
+def test_t146b_workdesk_helpers_source_links_isolation(isolated_env):
+    from app import board as bd
+    from app import source_links as sl
+    from app import step_zero_light as szlight
+    from app import workdesk as wd
+
+    uid = isolated_env["uid"]
+    prim_ch = isolated_env["primary_chain"]
+    sec_ch = isolated_env["secondary_chain"]
+    udb = isolated_env["user_db"]
+
+    # Seed primary folders (inbox, skv) and ensure primary helpers exist
+    uc = sqlite3.connect(udb)
+    try:
+        cols = {r[1] for r in uc.execute("PRAGMA table_info(board_items)")}
+        if "project" not in cols:
+            uc.execute("ALTER TABLE board_items ADD COLUMN project TEXT DEFAULT 'inbox'")
+        if "pinned" not in cols:
+            uc.execute("ALTER TABLE board_items ADD COLUMN pinned INTEGER DEFAULT 0")
+        if "important" not in cols:
+            uc.execute("ALTER TABLE board_items ADD COLUMN important INTEGER DEFAULT 0")
+        if "expires_at" not in cols:
+            uc.execute("ALTER TABLE board_items ADD COLUMN expires_at TEXT DEFAULT ''")
+        uc.execute(
+            "INSERT OR IGNORE INTO board_items (item_id, kind, title, body, status, updated_at, removed, priority, created_at, chain_id, project) "
+            "VALUES ('F_INBOX', 'folder', 'Inbox', '', 'open', '2026-12-21 10:00:00', 0, 2, '2026-12-20 10:00:00', '', 'inbox')"
+        )
+        uc.execute(
+            "INSERT OR IGNORE INTO board_items (item_id, kind, title, body, status, updated_at, removed, priority, created_at, chain_id, project) "
+            "VALUES ('F_SKV', 'folder', 'SKV Network', '', 'open', '2026-12-21 10:00:00', 0, 2, '2026-12-20 10:00:00', '', 'skv')"
+        )
+        wd.ensure_helpers(uc)
+        uc.commit()
+
+        # 1) Secondary chain page_one_block & light_sections have ZERO primary WORKDESK projects and ZERO primary HELPERS
+        sec_p1 = wd.page_one_block(uid, chain_id=sec_ch, conn=uc)
+        assert sec_p1 == ""
+        for leaked in ("inbox", "skv", "SKV Network", "Build", "Gemini CLI", "Gemini web", "Polza", "Graphify"):
+            assert leaked not in sec_p1
+
+        sec_light = szlight.build_light_pack(uc, uid=uid, chain_id=sec_ch)
+        for leaked in ("=== WORKDESK ===", "=== HELPERS", "SKV Network", "Gemini CLI", "Graphify"):
+            assert leaked not in sec_light["text"]
+
+        # 2) Primary chain still sees its own WORKDESK projects and HELPERS
+        prim_p1 = wd.page_one_block(uid, chain_id=prim_ch, conn=uc)
+        assert "=== WORKDESK ===" in prim_p1
+        assert "skv" in prim_p1
+        assert "inbox" in prim_p1
+        assert "=== HELPERS" in prim_p1
+        assert "Build" in prim_p1
+        assert "Gemini CLI" in prim_p1
+        assert "Graphify" in prim_p1
+
+        # 3) Secondary chain source_links index & resolve have ZERO primary links
+        sec_idx = sl.short_index(uc, user_id=uid, chain_id=sec_ch)
+        assert sec_idx == []
+        assert "error" in sl.resolve(uc, "board:b_prim_legacy", user_id=uid, chain_id=sec_ch)
+        assert "error" in sl.resolve(uc, "l1:l1_prim_1", user_id=uid, chain_id=sec_ch)
+        assert "error" in sl.resolve(uc, "crit:k1", user_id=uid, chain_id=sec_ch)
+
+        # Primary chain still sees all its source_links
+        prim_idx = sl.short_index(uc, user_id=uid, chain_id=prim_ch)
+        prim_oids = {x["id"] for x in prim_idx}
+        assert "board:b_prim_legacy" in prim_oids
+        assert "board:b_prim_tagged" in prim_oids
+        assert "l1:l1_prim_1" in prim_oids
+        assert "crit:k1" in prim_oids
+        assert sl.resolve(uc, "l1:l1_prim_1", user_id=uid, chain_id=prim_ch).get("id") == "l1:l1_prim_1"
+
+        # 4) Secondary chain adding its own folder, helper, and board item sees ONLY its own; primary sees ZERO of them
+        uc.execute(
+            "INSERT INTO board_items (item_id, kind, title, body, status, updated_at, removed, priority, created_at, chain_id, project) "
+            "VALUES ('F_TIRES', 'folder', 'Tire Shop', '', 'open', '2026-12-21 19:00:00', 0, 2, '2026-12-21 19:00:00', ?, 'tires')",
+            (sec_ch,),
+        )
+        uc.execute(
+            "INSERT INTO board_items (item_id, kind, title, body, status, updated_at, removed, priority, created_at, chain_id, project) "
+            "VALUES ('B_SEC_1', 'task', 'Order winter tires', 'Stock R17', 'open', '2026-12-21 19:05:00', 0, 1, '2026-12-21 19:05:00', ?, 'tires')",
+            (sec_ch,),
+        )
+        uc.execute(
+            "INSERT INTO workdesk_helpers(helper_id,name,where_path,capabilities,run_cmd,limits_note,best_for,status,updated_at,chain_id) "
+            "VALUES ('tire_bot','TireBot','crm','booking','book()','none','tire booking','active','2026-12-21 19:00:00',?)",
+            (sec_ch,),
+        )
+        uc.commit()
+
+        sec_p1_after = wd.page_one_block(uid, chain_id=sec_ch, conn=uc)
+        assert "tires" in sec_p1_after
+        assert "TireBot" in sec_p1_after
+        assert "skv" not in sec_p1_after
+        assert "Build" not in sec_p1_after
+
+        prim_p1_after = wd.page_one_block(uid, chain_id=prim_ch, conn=uc)
+        assert "tires" not in prim_p1_after
+        assert "TireBot" not in prim_p1_after
+
+        sec_idx_after = sl.short_index(uc, user_id=uid, chain_id=sec_ch)
+        sec_oids_after = {x["id"] for x in sec_idx_after}
+        assert "board:B_SEC_1" in sec_oids_after
+        assert "board:b_prim_legacy" not in sec_oids_after
+        assert "l1:l1_prim_1" not in sec_oids_after
+
+        prim_idx_after = sl.short_index(uc, user_id=uid, chain_id=prim_ch)
+        prim_oids_after = {x["id"] for x in prim_idx_after}
+        assert "board:B_SEC_1" not in prim_oids_after
+    finally:
+        uc.close()
+
+
+def test_t146b_answer_check_strict_chain_isolation(isolated_env):
+    from app import turn_layer as tl
+
+    uid = isolated_env["uid"]
+    prim_ch = isolated_env["primary_chain"]
+    sec_ch = isolated_env["secondary_chain"]
+    udb = isolated_env["user_db"]
+
+    # Add a primary unexpired TTL note to test Tier 3 as well
+    uc = sqlite3.connect(udb)
+    try:
+        cols = {r[1] for r in uc.execute("PRAGMA table_info(board_items)")}
+        if "expires_at" not in cols:
+            uc.execute("ALTER TABLE board_items ADD COLUMN expires_at TEXT DEFAULT ''")
+        if "pinned" not in cols:
+            uc.execute("ALTER TABLE board_items ADD COLUMN pinned INTEGER DEFAULT 0")
+        uc.execute(
+            "INSERT INTO board_items (item_id, kind, title, body, status, updated_at, removed, priority, created_at, chain_id, expires_at, pinned) "
+            "VALUES ('TTL_PRIM_1', 'note', 'Primary Rollout Window', 'SKV rollout window opens Monday', 'open', '2026-12-21 10:00:00', 0, 2, '2026-12-21 10:00:00', '', '2099-12-31 23:59:59', 0)"
+        )
+        uc.commit()
+    finally:
+        uc.close()
+
+    # Fresh secondary chain gets ZERO primary L1s, ZERO primary facts, ZERO primary TTL notes
+    sec_hits = tl.compute_answer_check(
+        user=uid,
+        user_message="Status check?",
+        answer="Checking SKV architecture rollout PRIM_FACT_1 details now.",
+        db_path=udb,
+        chain_id=sec_ch,
+    )
+    assert sec_hits == []
+
+    # shape_second_turn must omit answer_check for fresh secondary chain
+    resp_sec = tl.shape_second_turn(
+        {"ok": True, "saved": True, "facts": ["ignored"]},
+        user=uid,
+        user_message="Status check?",
+        answer="Checking SKV architecture rollout PRIM_FACT_1 details now.",
+        db_path=udb,
+        chain_id=sec_ch,
+    )
+    assert "answer_check" not in resp_sec
+
+    # Primary chain still gets its own L1 / TTL note / facts in answer_check
+    prim_hits = tl.compute_answer_check(
+        user=uid,
+        user_message="Status check?",
+        answer="Checking SKV architecture rollout PRIM_FACT_1 details now.",
+        db_path=udb,
+        chain_id=prim_ch,
+    )
+    assert len(prim_hits) >= 1
+    prim_evs = {h["ev"] for h in prim_hits}
+    assert any(ev.startswith("l1_") or ev == "TTL_PRIM_1" for ev in prim_evs)
+
+    # When secondary chain adds its own event + L1, it sees ONLY its own and primary sees ZERO of secondary's
+    uc = sqlite3.connect(udb)
+    try:
+        uc.execute(
+            "INSERT INTO event_metadata (event_id, time_str, essence, raw_dialogue, kind, chain_id) "
+            "VALUES (?, '2026-12-21 20:00:00', 'Tire balancing price', 'Q: Balancing?\nA: Balancing costs 1500 RUB for R17 Michelin.', 'dialogue', ?)",
+            (f"{uid}::remember_sec_ac_1", sec_ch),
+        )
+        sec_rid = uc.execute("SELECT rowid FROM event_metadata WHERE event_id=?", (f"{uid}::remember_sec_ac_1",)).fetchone()[0]
+        uc.execute(
+            "INSERT INTO summary_l1 (session_id, user_id, topic, summary_text, summary_json, message_count, created_at, from_rowid, to_rowid) "
+            "VALUES ('l1_sec_1', ?, 'tires', 'Michelin R17 tire balancing summary', '{}', 1, '2026-12-21 20:01:00', ?, ?)",
+            (uid, sec_rid, sec_rid),
+        )
+        uc.commit()
+    finally:
+        uc.close()
+
+    sec_hits_after = tl.compute_answer_check(
+        user=uid,
+        user_message="Price?",
+        answer="Michelin balancing rollout SKV architecture",
+        db_path=udb,
+        chain_id=sec_ch,
+    )
+    assert len(sec_hits_after) >= 1
+    assert all("Michelin" in h["fact"] for h in sec_hits_after)
+    assert not any("SKV rollout" in h["fact"] or "Primary" in h["fact"] for h in sec_hits_after)
+
+    prim_hits_after = tl.compute_answer_check(
+        user=uid,
+        user_message="Price?",
+        answer="Michelin balancing",
+        db_path=udb,
+        chain_id=prim_ch,
+    )
+    assert prim_hits_after == []

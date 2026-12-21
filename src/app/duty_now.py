@@ -170,28 +170,51 @@ def uncovered_window(user, level=1, events_db="", chain_id=None):
         c = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(path), uri=True, timeout=3)
         try:
             if int(level or 1) == 2:
+                scope = None
+                if chain_id and str(chain_id).strip() and str(chain_id).strip() != "session":
+                    try:
+                        from app import memory_lines as _ml
+                        scope = _ml.chain_scope(c, None, user or "", str(chain_id).strip())
+                    except Exception:
+                        scope = None
+                after = 0
                 try:
-                    row = c.execute("SELECT MAX(to_rowid) FROM summary_l2_blocks WHERE source IN ('agent')").fetchone()
-                    after = int((row[0] if row else 0) or 0)
+                    l2c = {r[1] for r in c.execute("PRAGMA table_info(summary_l2_blocks)").fetchall()}
+                    pk_col = "period_key" if "period_key" in l2c else "''"
+                    fr_col = "from_rowid" if "from_rowid" in l2c else "NULL"
+                    ch_col = "chain_id" if "chain_id" in l2c else "''"
+                    for fr2, to2, src2, pk2, ch2 in c.execute(
+                        "SELECT %s, to_rowid, source, %s, %s FROM summary_l2_blocks WHERE source IN ('agent')" % (fr_col, pk_col, ch_col)
+                    ).fetchall():
+                        if scope is not None and not scope["summary_visible"]("l2", "%s:%s" % (src2 or "", pk2 or ""), fr2, to2, ch2):
+                            continue
+                        if to2 and int(to2) > after:
+                            after = int(to2)
                 except sqlite3.Error:
                     after = 0
                 l1_texts = []
                 try:
-                    l1_texts = [
-                        r[0] for r in c.execute(
-                            "SELECT summary_text FROM summary_l1 WHERE COALESCE(to_rowid, 0) > ? ORDER BY rowid LIMIT 40",
-                            (after,),
-                        ).fetchall() if r and r[0]
-                    ]
+                    l1c = {r[1] for r in c.execute("PRAGMA table_info(summary_l1)").fetchall()}
+                    ch1_col = "chain_id" if "chain_id" in l1c else "''"
+                    for sid1, fr1, to1, txt1, ch1 in c.execute(
+                        "SELECT session_id, from_rowid, to_rowid, summary_text, %s FROM summary_l1 WHERE COALESCE(to_rowid, 0) > ? ORDER BY rowid LIMIT 40" % ch1_col,
+                        (after,),
+                    ).fetchall():
+                        if scope is not None and not scope["summary_visible"]("l1", sid1, fr1, to1, ch1):
+                            continue
+                        if txt1:
+                            l1_texts.append(txt1)
                 except sqlite3.Error:
                     l1_texts = []
                 ids, raw_parts = [], list(l1_texts)
                 try:
                     rows = c.execute(
-                        "SELECT event_id, raw_dialogue FROM event_metadata WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                        "SELECT rowid, event_id, raw_dialogue FROM event_metadata WHERE rowid > ? ORDER BY rowid LIMIT ?",
                         (after, 80),
                     ).fetchall()
-                    for eid, raw in rows:
+                    for rid, eid, raw in rows:
+                        if scope is not None and int(rid) not in scope["allowed_rowids"]:
+                            continue
                         sid = str(eid or "").split("::")[-1].strip()
                         if sid:
                             ids.append(sid)
@@ -954,8 +977,17 @@ def apply(resp, ctx=None):
     for name in ("l2_edit", "l1_edit", "l1_summary", "l2_summary", "l1_ok", "l2_ok", "l1_action", "l2_action", "duty_ack", "unsealed_ack", "urgent_context", "profile_sent", "duty_reason", "duty"):
         if name not in ctx and name in req:
             ctx[name] = req[name]
+    _chain = str(ctx.get("chain") or ctx.get("chain_id") or "").strip()
+    _state_sess = ctx.get("session") or ""
+    if _chain and _chain != "session":
+        try:
+            from app import duty_close as _dc_sc
+            _sc_info = _dc_sc._chain_scope_info(ctx.get("user") or "", _chain, ctx)
+            _state_sess = _dc_sc._scoped_sess(_state_sess, _chain, _sc_info)
+        except Exception:
+            pass
     own_state = "state" not in ctx
-    state = ctx["state"] if not own_state else _load(ctx.get("state_db") or "", ctx.get("user") or "", ctx.get("session") or "")
+    state = ctx["state"] if not own_state else _load(ctx.get("state_db") or "", ctx.get("user") or "", _state_sess)
     replaced = False
     if not isinstance(state, dict):
         state = {"miss": {}, "turn": 0, "urgent_turn": 0}
@@ -991,11 +1023,11 @@ def apply(resp, ctx=None):
                     from app import duty_close as _dc
                     nag_db = os.environ.get("SKV_TURN_PACK_DB") or ctx.get("pack_db") or ctx.get("state_db") or ""
                     if nag_db:
-                        nag_row = _dc._load(nag_db, ctx.get("user") or "", ctx.get("session") or "", kind)
+                        nag_row = _dc._load(nag_db, ctx.get("user") or "", _state_sess, kind)
                         if nag_row.get("ignored") or nag_row.get("auto"):
                             nag_row["ignored"] = 0
                             nag_row["auto"] = 0
-                            _dc._save(nag_db, ctx.get("user") or "", ctx.get("session") or "", kind, nag_row)
+                            _dc._save(nag_db, ctx.get("user") or "", _state_sess, kind, nag_row)
                 except Exception:
                     pass
         else:
@@ -1105,7 +1137,7 @@ def apply(resp, ctx=None):
         for key in _DROP:
             resp.pop(key, None)
     if own_state:
-        _save(ctx.get("state_db") or "", ctx.get("user") or "", ctx.get("session") or "", state)
+        _save(ctx.get("state_db") or "", ctx.get("user") or "", _state_sess, state)
     elif replaced and isinstance(ctx.get("state"), dict):
         ctx["state"].clear()
         ctx["state"].update(state)

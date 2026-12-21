@@ -616,7 +616,7 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
     return result
 
 
-def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids="", msg_ref=""):
+def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids="", msg_ref="", chain_id=""):
     """T84 pack after the watch. Pops the stashed account id so it never leaves the server."""
     if not isinstance(res, dict):
         return res
@@ -638,6 +638,7 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
         from app import turn_pack as _tp
         _ctx = {
             "user": user,
+            "chain": chain_id or "",
             "session": session or "rest",
             "message": message or "",
             "topic_query": topic_query or "",
@@ -688,6 +689,7 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
         res = _duty_apply(res, {
             "state_db": COMPACT_DB,
             "user": user,
+            "chain": chain_id or "",
             "session": session or "rest",
             "verbose": verbose,
             "message": message or "",
@@ -944,7 +946,8 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                 except Exception:
                     pass
             was_blocked = isinstance(res, dict) and bool(res.get("board_note_blocked"))
-            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref)
+            _pack_chain = ((_lookup_ro(key) or {}).get("chain_id") or "") if key else ""
+            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref, chain_id=_pack_chain)
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
             res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer)

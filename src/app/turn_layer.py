@@ -705,10 +705,35 @@ def apply_token_cap(resp, step_one=False, normal=TOKEN_NORMAL, step=TOKEN_STEP_O
     return resp
 
 
-def _fetch_birthday_facts(db, user, today):
+def _fetch_birthday_facts(db, user, today, chain_id="", events_db=""):
     """Load matching today's birthday/anniversary events from user's shelf (fail-soft)."""
     if not db or not user:
         return []
+    ch = str(chain_id or "").strip()
+    scope_allowed = None
+    if ch and ch != "session":
+        try:
+            from app import memory_lines as _ml
+            p = str(events_db or "").strip()
+            if not p:
+                from app.memory_v2 import db_path as _mdb
+                p = _mdb(user) or ""
+            evc = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(p), uri=True, timeout=3) if (p and os.path.isfile(p)) else None
+            try:
+                sc = _ml.chain_scope(evc, None, user, ch)
+            finally:
+                if evc is not None:
+                    evc.close()
+            if sc is not None and not sc.get("is_primary"):
+                scope_allowed = set()
+                for eid in (sc.get("allowed_event_ids") or set()):
+                    s = str(eid or "").strip()
+                    if s:
+                        scope_allowed.add(s)
+                        if "::" in s:
+                            scope_allowed.add(s.split("::")[-1].strip())
+        except Exception:
+            scope_allowed = set()
     try:
         from app import on_this_day as _otd
         hits = _otd.for_date(db, user, today) or []
@@ -724,6 +749,10 @@ def _fetch_birthday_facts(db, user, today):
         ev = str(h.get("ev") or h.get("event_id") or "")
         if not ev:
             continue
+        if scope_allowed is not None:
+            bare = ev.split("::")[-1].strip() if "::" in ev else ev
+            if ev not in scope_allowed and bare not in scope_allowed:
+                continue
         out.append({
             "ev": ev,
             "time": str(h.get("time") or h.get("time_str") or ""),
@@ -739,10 +768,23 @@ def apply_payload(resp, ctx=None):
     ctx = ctx or {}
     step_one = bool(ctx.get("step_one") or ctx.get("compressed") or ctx.get("first"))
     today = ctx.get("today") or date.today()
+    chain_id = str(ctx.get("chain") or ctx.get("chain_id") or "").strip()
+    is_secondary = False
+    if chain_id and chain_id != "session":
+        try:
+            from app import memory_lines as _ml_ap
+            _sc_ap = _ml_ap.chain_scope(None, None, ctx.get("user") or "", chain_id)
+            if _sc_ap is not None:
+                is_secondary = not bool(_sc_ap.get("is_primary"))
+        except Exception:
+            is_secondary = chain_id not in ("main", "основная")
     facts = list(resp.get("facts") or [])
     extra = list(ctx.get("birthday_facts") or [])
     if not extra and ctx.get("db") and ctx.get("user"):
-        extra = _fetch_birthday_facts(ctx.get("db"), ctx.get("user"), today)
+        extra = _fetch_birthday_facts(
+            ctx.get("db"), ctx.get("user"), today,
+            chain_id=chain_id, events_db=ctx.get("events_db") or "",
+        )
     keep = birthday_ids(facts + extra, today)
     merged = []
     seen = set()
@@ -761,8 +803,9 @@ def apply_payload(resp, ctx=None):
     try:
         from app import project_map as _pm
         uid = ctx.get("user") or ""
-        proj = resp.get("active_project") or "inbox"
-        if uid and "project_map" not in resp:
+        raw_proj = str(resp.get("active_project") or "").strip()
+        proj = raw_proj or ("" if is_secondary else "inbox")
+        if uid and proj and "project_map" not in resp:
             line = _pm.turn_indicator_uid(uid, proj)
             if line:
                 resp["project_map"] = line
@@ -773,8 +816,9 @@ def apply_payload(resp, ctx=None):
         try:
             from app import project_map as _pm
             uid = ctx.get("user") or ""
-            proj = resp.get("active_project") or "inbox"
-            if uid and "project_map_skeleton" not in resp:
+            raw_proj = str(resp.get("active_project") or "").strip()
+            proj = raw_proj or ("" if is_secondary else "inbox")
+            if uid and proj and "project_map_skeleton" not in resp:
                 sk = _pm.skeleton_uid(uid, proj)
                 if sk:
                     resp["project_map_skeleton"] = sk

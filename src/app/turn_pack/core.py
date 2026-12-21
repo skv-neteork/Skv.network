@@ -1404,6 +1404,32 @@ def _raw_mark_text(user, event_ids, events_db=""):
         return ""
 
 
+def _is_secondary_chain(user, chain_id):
+    ch = str(chain_id or "").strip()
+    if not ch or ch == "session":
+        return False
+    try:
+        from app import memory_lines as _ml
+        sc = _ml.chain_scope(None, None, user or "", ch)
+        if sc is not None:
+            return not bool(sc.get("is_primary"))
+    except Exception:
+        pass
+    try:
+        from app import board as _bd
+        return not _bd.is_primary_chain(user or "", ch)
+    except Exception:
+        return ch not in ("main", "основная")
+
+
+def _chain_sess(user, session, chain_id):
+    base = str(session or "s")[:80]
+    if not _is_secondary_chain(user, chain_id):
+        return base
+    ch = str(chain_id or "").strip()
+    return ("%s::%s" % (base[:40], ch[:36]))[:80]
+
+
 def finish(resp, ctx=None):
     """Apply the pack to a turn dict. Never raises. Returns the same dict."""
     try:
@@ -1426,6 +1452,9 @@ def _finish(resp, ctx):
         return resp
     user = ctx.get("user") or ""
     session = ctx.get("session") or "s"
+    chain_id = str(ctx.get("chain") or ctx.get("chain_id") or "").strip()
+    is_secondary = _is_secondary_chain(user, chain_id)
+    sess_key = _chain_sess(user, session, chain_id)
     message = ctx.get("message") or ""
     if "db" in ctx:
         db = ctx.get("db") or ""
@@ -1436,7 +1465,7 @@ def _finish(resp, ctx):
     compressed = bool(ctx.get("compressed"))
     compressed_at = str(ctx.get("compressed_at") or "")
     today = ctx.get("today")
-    st, existed = _load_sess(db, user, session)
+    st, existed = _load_sess(db, user, sess_key)
     first = not existed
     penalize_ids = []
     if ctx.get("fresh_off"):
@@ -1499,7 +1528,7 @@ def _finish(resp, ctx):
         resp["records"] = _public_records(records)
         facts = [f for f in facts if str(f.get("ev") or "").split("::")[-1] not in placed]
     window, wsrc = window_for_turn(message, ctx.get("when"), today=today)
-    if window and user:
+    if window and user and (not is_secondary or "window_loader" in (ctx or {})):
         have = {str(f.get("ev") or "").split("::")[-1] for f in facts if isinstance(f, dict)}
         for extra in _window_pack(ctx, user, window):
             ev = str(extra.get("ev") or "").split("::")[-1]
@@ -1750,12 +1779,12 @@ def _finish(resp, ctx):
                 shown_raw = ""
                 id_where = "summary_build.source_event_ids"
             ev_db = _events_db_for(user, ctx)
-            frozen_raw = _l1_freeze_load(db, user, session) if level == 1 else []
+            frozen_raw = _l1_freeze_load(db, user, sess_key) if level == 1 else []
             win_ids, win_marks = [], []
             if not _uniq_ids(ctx.get("source_event_ids")) and not _uniq_ids(shown_raw) and not frozen_raw:
                 try:
                     from app.duty_now import uncovered_window as _uncov_win
-                    win_ids, win_marks = _uncov_win(user, level, events_db=ev_db)
+                    win_ids, win_marks = _uncov_win(user, level, events_db=ev_db, chain_id=chain_id or None)
                     if win_ids:
                         shown_raw = win_ids
                 except Exception:
@@ -1796,10 +1825,10 @@ def _finish(resp, ctx):
                 built["warning"] = "unknown ids ignored: " + ", ".join(resolved["unknown"])
             resp["summary_build"] = built
             if built.get("ok"):
-                _l1_freeze_save(db, user, session, [])
+                _l1_freeze_save(db, user, sess_key, [])
             elif level == 1 and _uniq_ids(shown_raw):
-                _l1_freeze_save(db, user, session, shown_raw)
-        if ctx.get("load_portfolio") and first and user and not isinstance(resp.get("portfolio"), dict):
+                _l1_freeze_save(db, user, sess_key, shown_raw)
+        if ctx.get("load_portfolio") and first and user and not is_secondary and not isinstance(resp.get("portfolio"), dict):
             from app import shelves as _sh
             lines = _t89.portfolio_public(user, _sh.BASE_DIR, _sh._name)
             if lines:
@@ -1882,19 +1911,20 @@ def _finish(resp, ctx):
         )
     except Exception:
         pass
-    try:
-        from app.components.recall_component import safety_net as _net
-        _ids = ctx.get("recall_exclude") if "recall_exclude" in ctx else None
-        _net(resp, user, message, l1_new=bool(ctx.get("l1_just_saved")), session_ids=_ids)
-    except Exception:
-        pass
+    if not is_secondary:
+        try:
+            from app.components.recall_component import safety_net as _net
+            _ids = ctx.get("recall_exclude") if "recall_exclude" in ctx else None
+            _net(resp, user, message, l1_new=bool(ctx.get("l1_just_saved")), session_ids=_ids)
+        except Exception:
+            pass
     pre_settle_candidates = _collect_step_duties(resp, closed_duty=closed_now)
     pre_settle_kinds = {ck for ck, _rk, _it in pre_settle_candidates}
     nag = {}
     try:
         from app.duty_close import nag_counts as _nag_counts, settle
         settle(resp, ctx, db, user, session, turn_no)
-        nag = _nag_counts(db, user, session)
+        nag = _nag_counts(db, user, session, chain_id=chain_id)
     except Exception:
         pass
     if resp.get("l1_closed") or resp.get("l1_snoozed"):
@@ -1939,7 +1969,7 @@ def _finish(resp, ctx):
     try:
         from app import turn_reminders as _tr
         _tr.apply(
-            resp, user, session,
+            resp, user, sess_key,
             note=ctx.get("note") or "-",
             reminder_status=ctx.get("reminder_status") or "",
             turn_n=turn_no,
@@ -1947,7 +1977,7 @@ def _finish(resp, ctx):
         )
     except Exception:
         pass
-    _save_sess(db, user, session, st)
+    _save_sess(db, user, sess_key, st)
     resp["next_step"] = next_step_for(
         resp,
         message,

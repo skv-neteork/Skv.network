@@ -585,3 +585,127 @@ def test_t146b_answer_check_strict_chain_isolation(isolated_env):
         chain_id=prim_ch,
     )
     assert prim_hits_after == []
+
+
+def test_t146c_turn_l1_draft_strict_chain_isolation(isolated_env, tmp_path):
+    """T146c: secondary chain turn l1_draft must never leak primary chain events, L1/L2, or sidecar lines."""
+    from app import duty_close as dc
+    from app.turn_pack import core as tp_core
+
+    uid = isolated_env["uid"]
+    prim_ch = isolated_env["primary_chain"]
+    sec_ch = isolated_env["secondary_chain"]
+    udb = isolated_env["user_db"]
+    pack_db = str(tmp_path / "turn_pack_t146c.db")
+
+    # Seed primary chain events (including T99/T143/T144 Chrome extension) and secondary chain event
+    prim_eid = f"{uid}::ev_prim_t144_chrome"
+    sec_eid = f"{uid}::ev_sec_tire_booking"
+    uc = sqlite3.connect(udb)
+    try:
+        uc.execute(
+            "INSERT INTO event_metadata (event_id, time_str, essence, raw_dialogue, kind, chain_id) "
+            "VALUES (?, '2026-12-21 12:00:00', 'T144 Chrome extension fix', 'Q: T99/T143/T144 Chrome extension status?\nA: Fixed Chrome extension.', 'dialogue', ?)",
+            (prim_eid, prim_ch),
+        )
+        uc.execute(
+            "INSERT INTO event_metadata (event_id, time_str, essence, raw_dialogue, kind, chain_id) "
+            "VALUES (?, '2026-12-21 19:30:00', 'Winter tire booking R17', 'Q: Book R17 winter tires?\nA: Booked Michelin R17 slot for Friday.', 'dialogue', ?)",
+            (sec_eid, sec_ch),
+        )
+        uc.commit()
+    finally:
+        uc.close()
+
+    # 1) Primary chain populates tp_draft_line, tp_duty_nag, and tp_l1_freeze under session="mcp"
+    prim_resp = {
+        "verdict": "pass",
+        "saved": True,
+        "facts": [{"ev": "ev_prim_t144_chrome", "fact": "T99/T143/T144 Chrome extension rollout complete"}],
+        "summary_due": {
+            "l1": "L1 due (10 uncovered).",
+            "l1_pending": 10,
+            "l1_source_event_ids": "ev_prim_t144_chrome",
+        },
+        "duties": [],
+    }
+    prim_ctx = {
+        "db": pack_db,
+        "events_db": udb,
+        "user": uid,
+        "session": "mcp",
+        "chain": prim_ch,
+        "message": "Check Chrome extension T144",
+        "draft_summary": "Checked T99/T143/T144 Chrome extension rollout and sealed status.",
+        "note_event_id": "ev_prim_t144_chrome",
+        "source_event_ids": "ev_prim_t144_chrome",
+    }
+    tp_core.finish(prim_resp, prim_ctx)
+    assert "l1_draft" in prim_resp
+    assert "Chrome extension" in prim_resp["l1_draft"]
+
+    # 2) Secondary chain with SAME (user, session="mcp") must NEVER leak primary l1_draft,
+    #    even if primary event IDs or primary facts/rows are present in resp/ctx or sidecar DB.
+    sec_resp = {
+        "verdict": "pass",
+        "saved": True,
+        "facts": [
+            {"ev": "ev_prim_t144_chrome", "fact": "T99/T143/T144 Chrome extension rollout complete"},
+            {"ev": "l1_1", "fact": "Primary L1 summary about SKV architecture"},
+        ],
+        "summary_due": {
+            "l1": "L1 due (10 uncovered).",
+            "l1_pending": 10,
+            "l1_source_event_ids": "ev_prim_t144_chrome",
+        },
+        "duties": [],
+    }
+    sec_ctx = {
+        "db": pack_db,
+        "events_db": udb,
+        "user": uid,
+        "session": "mcp",
+        "chain": sec_ch,
+        "message": "Check tire shop status",
+        "draft_rows": [{"event_id": "ev_prim_t144_chrome", "text": "Primary T144 Chrome extension leaked row"}],
+    }
+    tp_core.finish(sec_resp, sec_ctx)
+    sec_draft = str(sec_resp.get("l1_draft") or "")
+    assert "Chrome extension" not in sec_draft
+    assert "T144" not in sec_draft
+    assert "T99" not in sec_draft
+    assert "Primary" not in sec_draft
+    assert "SKV architecture" not in sec_draft
+    assert sec_draft == ""
+
+    # 3) Secondary chain with its OWN event gets ONLY its own l1_draft, and primary stays isolated
+    sec_own_resp = {
+        "verdict": "pass",
+        "saved": True,
+        "facts": [
+            {"ev": "ev_prim_t144_chrome", "fact": "T99/T143/T144 Chrome extension rollout complete"},
+            {"ev": "ev_sec_tire_booking", "fact": "Booked Michelin R17 winter tire slot for Friday."},
+        ],
+        "summary_due": {
+            "l1": "L1 due (5 uncovered).",
+            "l1_pending": 5,
+            "l1_source_event_ids": "ev_prim_t144_chrome,ev_sec_tire_booking",
+        },
+        "duties": [],
+    }
+    sec_own_ctx = {
+        "db": pack_db,
+        "events_db": udb,
+        "user": uid,
+        "session": "mcp",
+        "chain": sec_ch,
+        "message": "Confirm winter tire booking",
+        "draft_summary": "Confirmed Michelin R17 winter tire booking for Friday.",
+        "note_event_id": "ev_sec_tire_booking",
+    }
+    dc.settle(sec_own_resp, sec_own_ctx, pack_db, uid, "mcp", 2)
+    own_draft = str(sec_own_resp.get("l1_draft") or "")
+    assert "Michelin R17" in own_draft
+    assert "Chrome extension" not in own_draft
+    assert "T144" not in own_draft
+

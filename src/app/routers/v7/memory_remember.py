@@ -626,7 +626,16 @@ async def remember(req: RememberRequest, request: Request = None):
                                      "profile_review": req.profile_review, "duty": req.duty, "duty_reason": req.duty_reason, "task_done": req.task_done,
                                      "query": req.query, "cube_created": bool(_cube_info and _cube_info.get("cube_id")),
                                      "l1_end": bool((_tc or {}).get("remind_cube"))}, _dctx)
-                _dres = _dr.on_turn(req.user_id, req.session_id, done=_dsig[0], dismissed=_dsig[1], events=_dsig[2], applicable=_dsig[3])
+                _dr_scope = req.session_id
+                _dr_ch = _req_chain_early or getattr(req, "chain_id", "") or ""
+                if _dr_ch and _dr_ch != "session":
+                    try:
+                        from app import board as _bd_dr
+                        if not _bd_dr.is_primary_chain(req.user_id, _dr_ch):
+                            _dr_scope = f"{(req.session_id or 's')[:40]}::{_dr_ch[:36]}"
+                    except Exception:
+                        pass
+                _dres = _dr.on_turn(req.user_id, _dr_scope, done=_dsig[0], dismissed=_dsig[1], events=_dsig[2], applicable=_dsig[3])
                 _sdd = _out.get("summary_due")
                 if _dres and isinstance(_sdd, dict) and _sdd.get("l1"):   # one L1 ask: summary_due / l1_overdue already carries it
                     _keep = []

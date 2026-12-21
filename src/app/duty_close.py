@@ -335,6 +335,191 @@ def _sess(session):
     return (session or "s")[:80]
 
 
+def _chain_id_of(ctx, chain_id=""):
+    return str(chain_id or (ctx or {}).get("chain") or (ctx or {}).get("chain_id") or "").strip()
+
+
+def _events_db_path(user, ctx):
+    p = str((ctx or {}).get("events_db") or "").strip()
+    if p and os.path.isfile(p):
+        return p
+    if user:
+        try:
+            from app.memory_v2 import db_path
+            cand = db_path(user)
+            if cand and os.path.isfile(cand):
+                return cand
+        except Exception:
+            pass
+    return ""
+
+
+def _chain_scope_info(user, chain_id, ctx=None):
+    """Resolve chain visibility via memory_lines.chain_scope(). None when unscoped."""
+    ch = _chain_id_of(ctx, chain_id)
+    if not ch or ch == "session":
+        return None
+    ev_db = _events_db_path(user, ctx)
+    conn = None
+    try:
+        from app import memory_lines as _ml
+        if ev_db:
+            conn = sqlite3.connect("file:%s?mode=ro" % os.path.abspath(ev_db), uri=True, timeout=3)
+        sc = _ml.chain_scope(conn, None, user or "", ch)
+        if sc is None:
+            return None
+        allowed_eids = set()
+        for eid in (sc.get("allowed_event_ids") or set()):
+            s = str(eid or "").strip()
+            if s:
+                allowed_eids.add(s)
+                if "::" in s:
+                    allowed_eids.add(s.split("::")[-1].strip())
+        disallowed_eids = set()
+        allowed_sum_ids = set()
+        if conn is not None:
+            try:
+                tabs = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if "event_metadata" in tabs:
+                    dis_rids = sc.get("disallowed_rowids") or set()
+                    if dis_rids:
+                        for rid, eid in conn.execute("SELECT rowid, event_id FROM event_metadata"):
+                            if int(rid) in dis_rids and eid:
+                                s = str(eid).strip()
+                                disallowed_eids.add(s)
+                                if "::" in s:
+                                    disallowed_eids.add(s.split("::")[-1].strip())
+                if "summary_l1" in tabs:
+                    l1c = {r[1] for r in conn.execute("PRAGMA table_info(summary_l1)")}
+                    ch_col = "chain_id" if "chain_id" in l1c else "''"
+                    for rid, sid, fr, to, rch in conn.execute(
+                        "SELECT rowid, session_id, from_rowid, to_rowid, %s FROM summary_l1" % ch_col
+                    ):
+                        if sc["summary_visible"]("l1", sid, fr, to, rch):
+                            allowed_sum_ids.add("l1_%s" % rid)
+                            if sid:
+                                allowed_sum_ids.add(str(sid))
+                if "summary_l2_blocks" in tabs:
+                    l2c = {r[1] for r in conn.execute("PRAGMA table_info(summary_l2_blocks)")}
+                    ch_col = "chain_id" if "chain_id" in l2c else "''"
+                    pk_col = "period_key" if "period_key" in l2c else "''"
+                    fr_col = "from_rowid" if "from_rowid" in l2c else "NULL"
+                    for rid, src, pk, fr, to, rch in conn.execute(
+                        "SELECT rowid, source, %s, %s, to_rowid, %s FROM summary_l2_blocks" % (pk_col, fr_col, ch_col)
+                    ):
+                        skey = "%s:%s" % (src or "", pk or "")
+                        if sc["summary_visible"]("l2", skey, fr, to, rch):
+                            allowed_sum_ids.add("l2_%s" % rid)
+                            if pk:
+                                allowed_sum_ids.add(str(pk))
+            except Exception:
+                pass
+        return {
+            "chain_id": ch,
+            "is_primary": bool(sc.get("is_primary")),
+            "has_ev_db": bool(conn is not None),
+            "allowed_eids": allowed_eids,
+            "disallowed_eids": disallowed_eids,
+            "allowed_sum_ids": allowed_sum_ids,
+            "row_visible": sc["row_visible"],
+            "summary_visible": sc["summary_visible"],
+        }
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _scoped_sess(session, chain_id="", scope=None):
+    base = _sess(session)
+    ch = str(chain_id or (scope or {}).get("chain_id") or "").strip()
+    if not ch or ch == "session":
+        return base
+    if scope is not None and scope.get("is_primary"):
+        return base
+    if scope is None:
+        try:
+            from app import board as _bd
+            if _bd.is_primary_chain("", ch):
+                return base
+        except Exception:
+            pass
+    return ("%s::%s" % (base[:40], ch[:36]))[:80]
+
+
+def _eid_allowed(eid, scope):
+    if not scope:
+        return True
+    s = str(eid or "").strip()
+    if not s:
+        return True
+    bare = s.split("::")[-1].strip() if "::" in s else s
+    if s in scope["disallowed_eids"] or bare in scope["disallowed_eids"]:
+        return False
+    if bare.startswith(("l1_", "l2_")) or s.startswith(("l1_", "l2_")):
+        if scope["has_ev_db"]:
+            return (s in scope["allowed_sum_ids"]) or (bare in scope["allowed_sum_ids"])
+        return scope["is_primary"]
+    if scope["has_ev_db"]:
+        return (s in scope["allowed_eids"]) or (bare in scope["allowed_eids"])
+    return True
+
+
+def _filter_ids_for_scope(ids, scope):
+    if not scope:
+        return ids
+    return [eid for eid in (ids or []) if _eid_allowed(eid, scope)]
+
+
+def _filter_rows_for_scope(rows, scope):
+    if not scope:
+        return rows
+    out = []
+    for r in rows or []:
+        if isinstance(r, dict):
+            rch = r.get("chain_id")
+            if rch not in (None, "") and not scope["row_visible"](rch):
+                continue
+            eid = str(r.get("event_id") or r.get("ev") or "").strip()
+            if eid:
+                if not _eid_allowed(eid, scope):
+                    continue
+            elif not scope["is_primary"] and not r.get("_current_turn"):
+                continue
+            out.append(r)
+        else:
+            if scope["is_primary"]:
+                out.append(r)
+    return out
+
+
+def _filter_texts_for_scope(texts, scope, from_facts=False):
+    if not scope:
+        return texts
+    out = []
+    for t in texts or []:
+        if isinstance(t, dict):
+            rch = t.get("chain_id")
+            if rch not in (None, "") and not scope["row_visible"](rch):
+                continue
+            eid = str(t.get("ev") or t.get("event_id") or "").strip()
+            if eid:
+                if not _eid_allowed(eid, scope):
+                    continue
+            elif from_facts and not scope["is_primary"]:
+                continue
+            out.append(t)
+        else:
+            if from_facts and not scope["is_primary"]:
+                continue
+            out.append(t)
+    return out
+
+
 def _id_list(raw):
     if raw is None or raw == "":
         return []
@@ -521,31 +706,36 @@ def _current_lines(ctx, session):
             "date": str((ctx or {}).get("date") or ""),
             "event_id": str((ctx or {}).get("note_event_id") or ""),
             "kind": "draft",
+            "_current_turn": True,
         })
     for row in _recap_rows((ctx or {}).get("recap")):
         row["session"] = row.get("session") or session or ""
+        row["_current_turn"] = True
         out.append(row)
     return out
 
 
-def rows_for_draft(resp, ctx, db, user, session):
+def rows_for_draft(resp, ctx, db, user, session, scope=None):
     """Stored lines for the frozen ids, else this turn's draft_summary and recap.
 
     ctx draft_rows still win when nothing is stored, so older tests keep their draft.
     The current draft_summary is not added twice when its event id was just stored.
     """
     ctx = ctx or {}
-    note_turn_lines(db, user, session, ctx)
-    rows = list(ctx.get("draft_rows") or [])
-    ids = draft_ids(resp, ctx)
-    stored = load_lines(db, user, session, ids) if db and ids else []
+    if scope is None:
+        scope = _chain_scope_info(user, "", ctx)
+    sess = _scoped_sess(session, _chain_id_of(ctx), scope)
+    note_turn_lines(db, user, sess, ctx)
+    rows = _filter_rows_for_scope(list(ctx.get("draft_rows") or []), scope)
+    ids = _filter_ids_for_scope(draft_ids(resp, ctx), scope)
+    stored = _filter_rows_for_scope(load_lines(db, user, sess, ids), scope) if db and ids else []
     if stored:
         seen = {_row_text(r) for r in stored}
         extra = [r for r in rows if _row_text(r) and _row_text(r) not in seen]
         return stored + extra
     if rows:
         return rows
-    return _current_lines(ctx, session)
+    return _current_lines(ctx, sess)
 
 
 def _parse_action(raw):
@@ -691,13 +881,15 @@ def _is_l1(duty):
     return "l1" in b or "summary_due" in b or (isinstance(duty, dict) and duty.get("id") == "l1_overdue")
 
 
-def nag_counts(db, user, session):
+def nag_counts(db, user, session, chain_id=""):
     """Current ignored-turn counts for L1 and L2 in tp_duty_nag."""
     if not db:
         return {}
+    scope = _chain_scope_info(user, chain_id) if chain_id else None
+    sess = _scoped_sess(session, chain_id, scope)
     out = {}
     for kind in ("l1", "l2"):
-        row = _load(db, user, session, kind)
+        row = _load(db, user, sess, kind)
         n = int(row.get("ignored") or 0)
         if n > 0:
             out[kind] = n
@@ -873,14 +1065,14 @@ def _parse_status(raw, kind):
     return {"action": "reject", "error": "unknown duty status", "accepted_form": STATUS_FORM}
 
 
-def _texts(resp, ctx):
+def _texts(resp, ctx, scope=None):
     rows = list(ctx.get("draft_texts") or [])
     if rows:
-        return rows
+        return _filter_texts_for_scope(rows, scope, from_facts=False)
     out = []
     for f in (resp.get("facts") or []):
         out.append(f)
-    return out
+    return _filter_texts_for_scope(out, scope, from_facts=True)
 
 
 def _pending_n(resp):
@@ -969,43 +1161,47 @@ def _present(resp, ctx):
     return resp
 
 
-def _quiet_l2(resp, ctx, db, user, session, rows):
+def _quiet_l2(resp, ctx, db, user, session, rows, scope=None):
     """Store an L2 draft while L1 is the line on screen. Do not count an ignore."""
     if not _l2_due(resp) or resp.get("l2_closed"):
         return
-    row = _load(db, user, session, "l2")
+    sess = _scoped_sess(session, _chain_id_of(ctx), scope)
+    row = _load(db, user, sess, "l2")
     if row.get("draft"):
         return
-    draft = draft_text(_texts(resp, ctx), 2, rows=rows, raw_chars=ctx.get("raw_chars"))
+    draft = draft_text(_texts(resp, ctx, scope=scope), 2, rows=rows, raw_chars=ctx.get("raw_chars"))
     if not draft:
         return
     row["draft"] = draft
-    _save(db, user, session, "l2", row)
+    _save(db, user, sess, "l2", row)
     resp["l2_draft"] = draft
 
 
-def _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, rows=None):
+def _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, rows=None, scope=None):
     """Shown only when L1 is not the pending line. The server does not write the draft."""
-    row = _load(db, user, session, "l2")
+    sess = _scoped_sess(session, _chain_id_of(ctx), scope)
+    row = _load(db, user, sess, "l2")
     if row.get("auto"):
         # T139: clear stale legacy l2_auto flag instead of suppressing L2 duties
         row["auto"] = 0
-        _save(db, user, session, "l2", row)
+        _save(db, user, sess, "l2", row)
     resp.pop("l2_auto", None)
     if row.get("snooze_until") and turn_no < int(row["snooze_until"]):
         _clear_l2(resp, auto=False)
         return _present(resp, ctx)
     if rows is None:
-        rows = rows_for_draft(resp, ctx, db, user, session)
-    draft = draft_text(_texts(resp, ctx), 2, rows=rows, raw_chars=ctx.get("raw_chars"))
+        rows = rows_for_draft(resp, ctx, db, user, session, scope=scope)
+    draft = draft_text(_texts(resp, ctx, scope=scope), 2, rows=rows, raw_chars=ctx.get("raw_chars"))
     if draft:
         row["draft"] = draft
         resp["l2_draft"] = draft
+    else:
+        resp.pop("l2_draft", None)
     row["ignored"] = int(row.get("ignored") or 0) + 1
     # duty_now is the close. A fifth miss stays friction, not a server draft.
     show = row["ignored"] <= 3 or (turn_no - int(row.get("last_shown") or 0)) >= cooldown
     row["last_shown"] = turn_no if show else row.get("last_shown") or 0
-    _save(db, user, session, "l2", row)
+    _save(db, user, sess, "l2", row)
     if show:
         _apply_l2_friction(resp, l2_friction_line(row["ignored"], _pending_n2(resp)))
         _seal_mark(resp, int(row["ignored"]) >= 3)
@@ -1035,16 +1231,18 @@ def settle(resp, ctx, db, user, session, turn_no):
 def _settle(resp, ctx, db, user, session, turn_no):
     limit = int(ctx.get("nag_limit") or IGNORE_LIMIT)
     cooldown = int(ctx.get("cooldown_k") or COOLDOWN_K)
+    scope = _chain_scope_info(user, "", ctx)
+    sess = _scoped_sess(session, _chain_id_of(ctx), scope)
     if ctx.get("l1_reject"):
         resp["l1_error"] = ctx["l1_reject"]
     if ctx.get("l2_reject"):
         resp["l2_error"] = ctx["l2_reject"]
     _take_profile(resp, ctx)
-    row = _load(db, user, session, "l1")
+    row = _load(db, user, sess, "l1")
     if row.get("auto"):
         # T139: clear stale legacy l1_auto flag instead of suppressing L1 duties
         row["auto"] = 0
-        _save(db, user, session, "l1", row)
+        _save(db, user, sess, "l1", row)
     resp.pop("l1_auto", None)
     summary = str(ctx.get("l1_summary") or "").strip()
     edit = str(ctx.get("l1_edit") or "").strip()
@@ -1098,10 +1296,10 @@ def _settle(resp, ctx, db, user, session, turn_no):
         if l2_ok:
             resp.pop("l2_error", None)
         _clear_l2(resp, auto=False)
-        row2 = _load(db, user, session, "l2")
+        row2 = _load(db, user, sess, "l2")
         row2["ignored"] = 0
         row2["auto"] = 0
-        _save(db, user, session, "l2", row2)
+        _save(db, user, sess, "l2", row2)
     kind = "l1" if (_l1_due(resp) or summary) else ("l2" if _l2_due(resp) else "other")
     status = _parse_status(ctx.get("duty_status"), kind)
     if status["action"] == "reject":
@@ -1116,7 +1314,7 @@ def _settle(resp, ctx, db, user, session, turn_no):
             _clear_l1(resp, auto=False)
             row["ignored"] = 0
             row["auto"] = 0
-            _save(db, user, session, "l1", row)
+            _save(db, user, sess, "l1", row)
         elif ctx.get("meta_conn") is not None:
             resp["l1_error"] = {
                 "error": "l1_summary was not tied to a stored event",
@@ -1124,14 +1322,14 @@ def _settle(resp, ctx, db, user, session, turn_no):
             }
     if status["action"] == "snooze" and not accepted:
         if kind == "l2":
-            row2 = _load(db, user, session, "l2")
+            row2 = _load(db, user, sess, "l2")
             row2["snooze_until"] = turn_no + status["n"]
-            _save(db, user, session, "l2", row2)
+            _save(db, user, sess, "l2", row2)
             _clear_l2(resp, auto=False)
             resp["l2_snoozed"] = status["n"]
             return _present(resp, ctx)
         row["snooze_until"] = turn_no + status["n"]
-        _save(db, user, session, "l1", row)
+        _save(db, user, sess, "l1", row)
         _clear_l1(resp, auto=False)
         resp["l1_snoozed"] = status["n"]
         return _present(resp, ctx)
@@ -1145,24 +1343,26 @@ def _settle(resp, ctx, db, user, session, turn_no):
         return _present(resp, ctx)
     if not _l1_due(resp):
         if _l2_due(resp) and not resp.get("l2_closed"):
-            return _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit)
+            return _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, scope=scope)
         return _present(resp, ctx)
     if row.get("snooze_until") and turn_no < int(row["snooze_until"]):
         _clear_l1(resp, auto=False)
         return _present(resp, ctx)
-    texts = _texts(resp, ctx)
-    rows = rows_for_draft(resp, ctx, db, user, session)
-    _quiet_l2(resp, ctx, db, user, session, rows)
+    texts = _texts(resp, ctx, scope=scope)
+    rows = rows_for_draft(resp, ctx, db, user, session, scope=scope)
+    _quiet_l2(resp, ctx, db, user, session, rows, scope=scope)
     draft = draft_text(texts, 1, rows=rows, raw_chars=ctx.get("raw_chars"))
     if draft:
         row["draft"] = draft
         resp["l1_draft"] = draft
+    else:
+        resp.pop("l1_draft", None)
     row["ignored"] = int(row.get("ignored") or 0) + 1
     # Friction is visible on turns 1..3. Later repeats wait for the cooldown.
     # The fifth miss does not write an extractive draft. duty_now asks for the agent's text.
     show = row["ignored"] <= 3 or (turn_no - int(row.get("last_shown") or 0)) >= cooldown
     row["last_shown"] = turn_no if show else row.get("last_shown") or 0
-    _save(db, user, session, "l1", row)
+    _save(db, user, sess, "l1", row)
     if show:
         _apply_friction(resp, friction_line(row["ignored"], _pending_n(resp)))
         _seal_mark(resp, int(row["ignored"]) >= 3)

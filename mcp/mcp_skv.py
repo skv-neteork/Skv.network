@@ -2261,8 +2261,10 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         return res
     try:
         from app import turn_pack as _tp
+        _tp_user, _tp_chain = _turn_user_and_chain()
         _ctx = {
-            "user": _caller_id() or "",
+            "user": _tp_user or _caller_id() or "",
+            "chain": _tp_chain or "",
             "session": session_id or "mcp",
             "message": user_message or "",
             "msg_ref": msg_ref or "",
@@ -2365,9 +2367,11 @@ def _duty_shape(obj, user_message, session_id, duty_reason):
             verbose = bool((_diet_meta() or {}).get("verbose"))
         except Exception:
             verbose = False
+        _ds_user, _ds_chain = _turn_user_and_chain()
         return _duty_apply(obj, {
             "state_db": COMPACT_DB,
-            "user": _caller_id() or "",
+            "user": _ds_user or _caller_id() or "",
+            "chain": _ds_chain or "",
             "session": session_id or "mcp",
             "verbose": verbose,
             "message": user_message or "",
@@ -2457,6 +2461,11 @@ def _ctx_attach(o, user_message, session_id, used_ids, reminder_status, associat
         allow = None
         try:
             chain = info.get("chain_id") or ""
+            if not chain:
+                _cu, _cc = _turn_user_and_chain()
+                chain = _cc or ""
+                if not user and _cu:
+                    user = _cu
             if chain and (info.get("key_name") or "") != "main":
                 allow = line_allow(user, chain)
         except Exception:

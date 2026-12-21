@@ -384,17 +384,23 @@ def dedupe_summary_due(resp):
 
 
 def _duty_kind(duty):
-    if isinstance(duty, dict) and str(duty.get("id") or "").strip().lower() in ("duty_rules", "duties_more"):
-        return "other"
+    if isinstance(duty, dict):
+        did = str(duty.get("id") or "").strip().lower()
+        if did in ("duty_rules", "duties_more"):
+            return "other"
+        if str(duty.get("source") or "").strip().lower() == "rate":
+            return "vote"
+        if did == "housekeeping" or str(duty.get("kind") or "").strip().lower() == "housekeeping":
+            return "housekeeping"
     b = _blob(duty).lower()
     if "cube nudge:" in b:
         return "other"
     if "unsealed_gap" in b:
         return "unsealed"
+    if "vote" in b or "cube_vote" in b or "vote_nothing" in b:
+        return "vote"
     if "cube" in b:
         return "cube"
-    if "vote" in b:
-        return "vote"
     if "l2" in b:
         return "l2"
     if "l1" in b or "summary" in b:
@@ -664,6 +670,7 @@ _STEP_URGENCY = {
     "critical": 65,
     "cube": 60,
     "vote": 50,
+    "housekeeping": 45,
     "search_as": 35,
     "draft_summary": 30,
 }
@@ -771,6 +778,17 @@ def _asks_past(message):
     return bool(re.search(r"(?i)\b(remember|recall|вчера|yesterday|неделю назад|a week ago|what did we)\b", message or ""))
 
 
+def _trim_summary_words(text, limit=240):
+    s = str(text or "")
+    if len(s) <= limit:
+        return s
+    cut = s[:limit]
+    sp = cut.rfind(" ")
+    if sp >= limit // 2:
+        return cut[:sp].rstrip(" ,;:-")
+    return cut.rstrip()
+
+
 def window_map(facts, window):
     rows = []
     if not window:
@@ -786,7 +804,7 @@ def window_map(facts, window):
             name = "l2"
         else:
             continue
-        rows.append({"layer": name, "ev": f.get("ev") or "", "time": f.get("time") or "", "text": text[:180]})
+        rows.append({"layer": name, "ev": f.get("ev") or "", "time": f.get("time") or "", "text": _trim_summary_words(text, 240)})
     return rows
 
 
@@ -1870,7 +1888,8 @@ def _finish(resp, ctx):
         _net(resp, user, message, l1_new=bool(ctx.get("l1_just_saved")), session_ids=_ids)
     except Exception:
         pass
-    pre_settle_kinds = {ck for ck, _rk, _it in _collect_step_duties(resp, closed_duty=closed_now)}
+    pre_settle_candidates = _collect_step_duties(resp, closed_duty=closed_now)
+    pre_settle_kinds = {ck for ck, _rk, _it in pre_settle_candidates}
     nag = {}
     try:
         from app.duty_close import nag_counts as _nag_counts, settle
@@ -1962,7 +1981,19 @@ def _finish(resp, ctx):
     elif not has_duty_step and "step_zero(light=true)" in str(resp.get("next") or ""):
         resp["next_step"] = _clean_step_line(str(resp.get("next") or ""), ctx.get("sensitive"))
     try:
-        from app.turn_pack.steps import classify_guidance
+        from app.turn_pack.steps import (
+            apply_seal_violations,
+            classify_guidance,
+            detect_seal_violations,
+        )
+        violations = detect_seal_violations(
+            resp,
+            closed_duty=closed_now,
+            open_counts=next_duty_counts,
+            nag_counts=nag,
+            extra_candidates=pre_settle_candidates,
+        )
+        apply_seal_violations(resp, violations)
         resp["guidance"] = classify_guidance(
             resp,
             message=message,
@@ -1972,6 +2003,7 @@ def _finish(resp, ctx):
             nag_counts=nag,
             sensitive=ctx.get("sensitive"),
             danger_call=danger_call,
+            violations=violations,
         )
     except Exception:
         pass

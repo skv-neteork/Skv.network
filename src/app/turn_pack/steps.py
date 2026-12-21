@@ -36,6 +36,8 @@ def _step_duty_kind(duty):
             return "vote"
         if did == "missed_turns" or dkind == "missed_turns":
             return "missed"
+        if did == "housekeeping" or dkind == "housekeeping":
+            return "housekeeping"
         if did == "cube_harvest" or dkind == "cube_harvest" or "cube_harvest" in duty:
             return "cube"
         text = " ".join(str(duty.get(k) or "") for k in ("id", "kind", "do", "note", "close", "text"))
@@ -70,6 +72,8 @@ def _step_duty_kind(duty):
         return "l2"
     if "l1" in low or "summary" in low:
         return "l1"
+    if "housekeeping" in low or "cleanup_ok" in low or "clean_ok" in low:
+        return "housekeeping"
     if "missed" in low:
         return "missed"
     return "other"
@@ -249,6 +253,11 @@ def _step_close_action(kind, raw_kind, item, hang, resp):
         return 'close duty vote: call cube_vote(cube_id="%s", vote=1) or turn(duty="vote_nothing", duty_reason="<why>") %s' % (
             cid, tag
         )
+    if kind == "housekeeping":
+        return (
+            'close duty housekeeping: call board(action="cleanup", ops=[...]) '
+            'or turn(duty="cleanup_ok", duty_reason="reviewed, all still relevant") %s' % tag
+        )
     if kind == "reminder":
         rid = str((item or {}).get("id") or "<id>") if isinstance(item, dict) else "<id>"
         do_txt = str((item or {}).get("do") or (item or {}).get("text") or item or "").strip()[:140]
@@ -270,7 +279,101 @@ RECALL_INTENT_RE = re.compile(
 )
 
 _MANDATORY_KINDS = frozenset({"sensitive", "l1", "l2", "reminder", "profile", "profile_fact", "unsealed", "missed", "critical"})
-_OPTIONAL_DUTY_KINDS = frozenset({"cube", "vote"})
+_OPTIONAL_DUTY_KINDS = frozenset({"cube", "vote", "housekeeping"})
+
+VIOLATION_BADGES = {
+    "l1": "[L1 ✗]",
+    "l2": "[L2 ✗]",
+    "housekeeping": "[CLEAN ✗]",
+    "vote": "[VOTE ✗]",
+    "cube": "[CUBE ✗]",
+    "unsealed": "[GAP ✗]",
+    "missed": "[GAP ✗]",
+}
+VIOLATION_BADGE_ORDER = (
+    "[L1 ✗]",
+    "[L2 ✗]",
+    "[CLEAN ✗]",
+    "[VOTE ✗]",
+    "[CUBE ✗]",
+    "[GAP ✗]",
+)
+VIOLATION_MISS_THRESHOLD = 2
+_VIOLATION_LABELS = {
+    "[L1 ✗]": "L1 summary overdue",
+    "[L2 ✗]": "L2 summary overdue",
+    "[CLEAN ✗]": "housekeeping overdue",
+    "[VOTE ✗]": "cube vote overdue",
+    "[CUBE ✗]": "cube duty overdue",
+    "[GAP ✗]": "memory gap overdue",
+}
+
+
+def detect_seal_violations(
+    resp,
+    closed_duty=None,
+    open_counts=None,
+    nag_counts=None,
+    extra_candidates=None,
+):
+    """Return ordered list of (badge, ck, rk, item, hang) for duties overdue >= 2 turns."""
+    closed = dict(closed_duty or {})
+    if isinstance(resp, dict):
+        if resp.get("l1_closed") or resp.get("l1_snoozed"):
+            closed["l1"] = True
+        if resp.get("l2_closed") or resp.get("l2_snoozed"):
+            closed["l2"] = True
+    candidates = list(_collect_step_duties(resp, closed_duty=closed))
+    seen_ck = {ck for ck, _rk, _it in candidates}
+    for ck, rk, item in (extra_candidates or []):
+        if ck not in seen_ck and not closed.get(ck):
+            seen_ck.add(ck)
+            candidates.append((ck, rk, item))
+    if not candidates:
+        return []
+    rule_counts = _rule_overdue_counts(resp)
+    by_badge = {}
+    for ck, rk, item in candidates:
+        badge = VIOLATION_BADGES.get(ck)
+        if not badge:
+            continue
+        hang = _hang_turns(ck, item, open_counts=open_counts, nag_counts=nag_counts, rule_counts=rule_counts)
+        if hang < VIOLATION_MISS_THRESHOLD:
+            continue
+        prev = by_badge.get(badge)
+        if prev is None or hang > prev[4]:
+            by_badge[badge] = (badge, ck, rk, item, hang)
+    return [by_badge[b] for b in VIOLATION_BADGE_ORDER if b in by_badge]
+
+
+def apply_seal_violations(resp, violations):
+    """Append overdue violation badges (>= 2 misses) to resp['seal']; keep clean turns unchanged."""
+    if not isinstance(resp, dict):
+        return
+    seal = resp.get("seal")
+    if not isinstance(seal, str) or "SKV" not in seal:
+        return
+    active = [v[0] for v in (violations or [])]
+    active_set = set(active)
+    updated = seal
+    for badge in VIOLATION_BADGE_ORDER:
+        if badge not in active_set and badge in updated:
+            updated = updated.replace(" " + badge, "").replace(badge, "")
+    updated = updated.rstrip()
+    for badge in active:
+        if badge not in updated:
+            updated = updated + " " + badge
+    if updated != seal:
+        resp["seal"] = updated
+
+
+def _violation_guidance_line(badge, ck, rk, item, hang, resp, sensitive=None):
+    """Concise 1-line violation explanation + exact closing command/parameter."""
+    action = _step_close_action(ck, rk, item, hang, resp)
+    cmd = re.sub(r"^close\s+duty\s+[a-z0-9_]+:\s*", "", action, flags=re.I)
+    cmd = re.sub(r"\s*\(hanging\s+\d+\s+turns?\)\s*$", "", cmd, flags=re.I).strip()
+    label = _VIOLATION_LABELS.get(badge, "duty overdue")
+    return _clean_step_line("%s %s (%d turns): %s" % (badge, label, hang, cmd), sensitive=sensitive)
 
 
 def has_recall_intent(message=""):
@@ -334,6 +437,7 @@ def classify_guidance(
     nag_counts=None,
     sensitive=None,
     danger_call="",
+    violations=None,
 ):
     """Separate linear mandatory steps (save turn, close open duty, guard secrets)
     from optional choices (dig deeper, board, cubes)."""
@@ -347,8 +451,23 @@ def classify_guidance(
 
     candidates = _collect_step_duties(resp, closed_duty=closed_duty)
     rule_counts = _rule_overdue_counts(resp) if candidates else {}
-    seen_m, seen_o = set(), set()
+    if violations is None:
+        violations = detect_seal_violations(
+            resp,
+            closed_duty=closed_duty,
+            open_counts=open_counts,
+            nag_counts=nag_counts,
+        )
+    viol_by_ck = {ck: (badge, rk, item, hang) for badge, ck, rk, item, hang in (violations or [])}
+    seen_m, seen_o, seen_badges = set(), set(), set()
+    for badge, ck, rk, item, hang in (violations or []):
+        if badge not in seen_badges:
+            seen_badges.add(badge)
+            seen_m.add(ck)
+            mandatory.append(_violation_guidance_line(badge, ck, rk, item, hang, resp, sensitive=sensitive))
     for ck, rk, item in candidates:
+        if ck in viol_by_ck or VIOLATION_BADGES.get(ck) in seen_badges:
+            continue
         hang = _hang_turns(ck, item, open_counts=open_counts, nag_counts=nag_counts, rule_counts=rule_counts)
         line = _clean_step_line(_step_close_action(ck, rk, item, hang, resp), sensitive=sensitive)
         overdue = _is_overdue_item(ck, rk, item, hang, resp, rule_counts)
@@ -359,7 +478,8 @@ def classify_guidance(
         elif ck in _OPTIONAL_DUTY_KINDS:
             if ck not in seen_o:
                 seen_o.add(ck)
-                optional.append("cubes: " + line)
+                prefix = "housekeeping: " if ck == "housekeeping" else "cubes: "
+                optional.append(prefix + line)
 
     if not mandatory:
         mandatory.append("save turn: answer and end with the server seal")

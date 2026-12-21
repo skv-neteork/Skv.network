@@ -4,16 +4,45 @@ from __future__ import annotations
 import json
 from typing import Any
 
-def _shrink(o: Any, cap: int) -> Any:
+L1_L2_MIN_CAP = 240
+_L1_L2_KEYS = frozenset({
+    "l1", "l2", "recent_l1", "recent_l2",
+    "l1_draft", "l2_draft", "l1_summary", "l2_summary", "l1_map", "l2_map",
+})
+
+
+def _is_l1_l2_text(text: str) -> bool:
+    s = (text or "").lstrip().lower()
+    return s.startswith(("[l1]", "[l2]", "l1 [ev:", "l2 [ev:", "l1:", "l2:", "l1 ", "l2 "))
+
+
+def _is_l1_l2_dict(d: dict) -> bool:
+    for fld in ("layer", "topic", "kind"):
+        if str(d.get(fld) or "").strip().lower() in ("l1", "l2"):
+            return True
+    for fld in ("fact", "summary", "text", "content"):
+        v = d.get(fld)
+        if isinstance(v, str) and _is_l1_l2_text(v):
+            return True
+    return False
+
+
+def _shrink(o: Any, cap: int, _protect_l1_l2: bool = False) -> Any:
     # Author-cube CORE on a cube reminder is once per episode and must survive the duty cap.
+    # L1/L2 summary texts never shrink below L1_L2_MIN_CAP (240 chars); other verbose fields shrink first.
     if isinstance(o, str):
-        if "AUTHOR CUBE CORE (" in o or len(o) <= cap:
+        eff_cap = max(int(cap), L1_L2_MIN_CAP) if (_protect_l1_l2 or _is_l1_l2_text(o)) else int(cap)
+        if "AUTHOR CUBE CORE (" in o or len(o) <= eff_cap:
             return o
-        return o[:cap] + "…(trimmed)"
+        return o[:eff_cap] + "…(trimmed)"
     if isinstance(o, list):
-        return [_shrink(x, cap) for x in o]
+        return [_shrink(x, cap, _protect_l1_l2=_protect_l1_l2) for x in o]
     if isinstance(o, dict):
-        return {k: _shrink(v, cap) for k, v in o.items()}
+        in_l12 = _protect_l1_l2 or _is_l1_l2_dict(o)
+        return {
+            k: _shrink(v, cap, _protect_l1_l2=(in_l12 or str(k).lower() in _L1_L2_KEYS))
+            for k, v in o.items()
+        }
     return o
 
 

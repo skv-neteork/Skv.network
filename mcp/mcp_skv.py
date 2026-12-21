@@ -1269,20 +1269,38 @@ def _scrub_secret_query(out, query: str):
     return scrub(out)
 
 
+def _is_l1_l2_hit(h) -> bool:
+    if not isinstance(h, dict):
+        return False
+    for fld in ("layer", "topic", "kind"):
+        if str(h.get(fld) or "").strip().lower() in ("l1", "l2"):
+            return True
+    centre = h.get("centre")
+    texts = [centre.get("text")] if isinstance(centre, dict) else []
+    texts.extend(h.get(k) for k in ("content", "summary", "fact", "text"))
+    for t in texts:
+        if isinstance(t, str):
+            low = t.lstrip().lower()
+            if low.startswith(("[l1]", "[l2]", "l1 [ev:", "l2 [ev:", "l1:", "l2:", "l1 ", "l2 ")):
+                return True
+    return False
+
+
 def _slim_centre(h, text_cap, drop_layers):
     item = dict(h)
     item["neighbours"] = []
+    eff_cap = max(int(text_cap), 240) if _is_l1_l2_hit(h) else int(text_cap)
     centre = item.get("centre")
     text = ""
     if isinstance(centre, dict):
         c = dict(centre)
-        text = str(c.get("text") or "")[:text_cap]
+        text = str(c.get("text") or "")[:eff_cap]
         c["text"] = text
         item["centre"] = c
     else:
-        text = str(item.get("content") or item.get("summary") or "")[:text_cap]
+        text = str(item.get("content") or item.get("summary") or "")[:eff_cap]
     item["content"] = text
-    item["summary"] = (text or str(item.get("summary") or ""))[:min(400, text_cap)]
+    item["summary"] = (text or str(item.get("summary") or ""))[:min(400, eff_cap)]
     if drop_layers:
         item["l1"] = ""
         item["l2"] = ""

@@ -554,6 +554,7 @@ class BoardRequest(BaseModel):
     pin: Optional[bool] = None
     ttl: str = ""
     expires_at: str = ""
+    ops: Optional[list] = None
 
 
 def _room_actor(request, user_id, agent_token, session_id):
@@ -605,7 +606,7 @@ def board_edit(req: BoardRequest, request: Request):
                                               req.priority, req.parent_id, req.waiting_for, req.result, req.event_id, req.status, req.key,
                                               actor_id, None if req.expected_rev is None else req.expected_rev, author_kind, chain_id, key_id, project=req.project,
                                               session_id=req.session_id or "", override=bool(req.override), pin=req.pin,
-                                              ttl=req.ttl or "", expires_at=req.expires_at or "")}
+                                              ttl=req.ttl or "", expires_at=req.expires_at or "", ops=req.ops)}
     except ClaimConflict as e:
         raise HTTPException(409, "409 claimed_by=%s" % e.owner)
     except KeyError as e:

@@ -78,6 +78,7 @@ def board_act(
     project: str = "",
     ttl: str = "",
     expires_at: str = "",
+    ops: Optional[Union[list, str]] = None,
 ) -> str:
     """Change the task board. Actions:
     add (title, text, kind=task|note|resource, priority 1..3, parent_id, waiting_for; item_id optional, auto T01..) ->
@@ -103,6 +104,8 @@ def board_act(
                       "agent_token": agent_token or "", "session_id": session_id or "",
                       "expected_rev": None if expected_rev in (-1, None) else int(expected_rev),
                       "project": project or "", "ttl": ttl or "", "expires_at": expires_at or ""})
+    if ops is not None and ops != "":
+        body["ops"] = ops
     return _dumps(_req("POST", "/board", body))
 
 
@@ -134,8 +137,9 @@ def board(
     event_id: str = "",
     agent_token: str = "",
     session_id: str = "",
+    ops: Optional[Union[list, str]] = None,
 ) -> str:
-    """Unified task board router: action=list (optional status/history) or add|add_subtask|update|start|block|done|park|reopen|claim|release|remove."""
+    """Unified task board router: action=list (optional status/history) or add|add_subtask|update|start|block|done|park|reopen|claim|release|remove|move|cleanup (batch ops)."""
     act = (action or "list").strip().lower()
     fn = lambda name: _RAW.get(name) or globals()[name]
     if act == "list":
@@ -145,7 +149,7 @@ def board(
         priority=priority, parent_id=parent_id, waiting_for=waiting_for,
         result=result, event_id=event_id, key=key, agent_token=agent_token,
         session_id=session_id, expected_rev=expected_rev, project=project,
-        ttl=ttl, expires_at=expires_at,
+        ttl=ttl, expires_at=expires_at, ops=ops,
     )
 
 

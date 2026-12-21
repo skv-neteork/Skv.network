@@ -29,6 +29,7 @@ _PRIORITY = {
     "cube": 6,
     "vote": 7,
     "sync": 7,
+    "housekeeping": 8,
     "other": 8,
 }
 _LABEL = {1: "P1", 2: "P2", 3: "P3", 4: "P4", 5: "P5", 6: "P5", 7: "P5", 8: "P5"}
@@ -93,7 +94,7 @@ def ack_to_duty(duty_ack, duty_reason=""):
             return parsed[2]
     except Exception:
         pass
-    if head in ("l1_nothing", "l2_nothing", "sync_nothing"):
+    if head in ("l1_nothing", "l2_nothing", "sync_nothing", "cleanup_ok", "clean_ok", "housekeeping_ok"):
         return head
     return ""
 

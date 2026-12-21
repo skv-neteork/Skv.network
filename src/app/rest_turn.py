@@ -789,7 +789,7 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
             "actor": "", "implicit": not bool(str(agent_token or "").strip()), "has_agents": False,
             "chain": (info or {}).get("chain_id") or "", "key_id": (info or {}).get("key_id") or "", "role": "",
         }
-        return _bd.paint_turn(
+        painted = _bd.paint_turn(
             res, uid, note=note or "-", user_message=user_message or "", search_as=search_as,
             session_id=session_id or "rest", msg_ref=msg_ref or "", actor_id=who.get("actor") or "",
             implicit=who.get("implicit", False), has_agents=who.get("has_agents", False),
@@ -798,6 +798,23 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
             compressed=bool(compressed), context_state=context_state or "",
             event_id=res.get("event_id") or "", draft=draft or "", answer=answer or "",
         )
+        if isinstance(painted, dict) and isinstance(painted.get("step_one_context"), dict):
+            s1 = painted["step_one_context"]
+            if painted.get("board"):
+                s1["board"] = painted["board"]
+            ap = s1.get("active_project") if isinstance(s1.get("active_project"), dict) else {}
+            if painted.get("active_project"):
+                ap["slug"] = painted["active_project"]
+            if painted.get("project_folder"):
+                ap["folder"] = painted["project_folder"]
+            if painted.get("project_map"):
+                ap["map"] = painted["project_map"]
+            if painted.get("project_map_skeleton"):
+                ap["map_skeleton"] = painted["project_map_skeleton"]
+            if painted.get("project_profile"):
+                ap["profile"] = painted["project_profile"]
+            s1["active_project"] = ap
+        return painted
     except Exception as exc:
         print("[board] paint skipped: %s" % type(exc).__name__, flush=True)
         return res

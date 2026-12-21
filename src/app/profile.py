@@ -6,7 +6,7 @@ import hashlib, json, os, re, sqlite3, threading, time, uuid
 
 SHARED_DB = "/data/skv/metadata_store/shared_master.db"
 KINDS = ("prohibition", "rule", "decision", "preference", "identity", "fact")
-OPS = ("add", "supersede", "retract", "confirm", "dismiss")
+OPS = ("add", "supersede", "retract", "confirm", "dismiss", "merge")
 # fact is context about the person, never a hard rule. 5..15 words, with a name or "owner".
 ACCEPTED = {
     "dismiss": {"op": "dismiss", "duty_id": "pd_<id>", "reason": ">=10 chars; duty status must be open"},
@@ -657,7 +657,7 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
                     ignored.append({"op_index": i, "reason": "bad_ev"})
                 continue
             n["ev"] = list(dict.fromkeys(good))
-        if op in ("add", "supersede"):
+        if op in ("add", "supersede", "merge"):
             text = re.sub(r"\s+", " ", str(o.get("text") or "")).strip()
             if not text or len(text) > cfg("profile_text_max"):
                 _why = "empty_text" if not text else "drop_overlong"
@@ -731,6 +731,38 @@ def validate(c, uid, ops, cur_eid=None, author="agent"):
                     _note(errs, ignored, i, "bad_kind", p + ": kind must be one of " + "|".join(KINDS)); continue
                 n["kind"] = kind
                 n["priority"] = pr if pr in (1, 2, 3) else r["priority"]
+        if op == "merge":
+            raw_ids = o.get("ids") or o.get("merge_ids") or []
+            if isinstance(raw_ids, str):
+                raw_ids = [x for x in re.split(r"[,\s]+", raw_ids) if x]
+            mids = []
+            for raw_id in ([o.get("id")] if o.get("id") else []) + list(raw_ids or []):
+                mpid = _norm_pid(raw_id)
+                if mpid and mpid not in mids:
+                    mids.append(mpid)
+            if len(mids) < 2:
+                _note(errs, ignored, i, "missing_id", p + ": merge needs at least 2 active ids in ids=[...]"); continue
+            mrows = []
+            bad_merge = False
+            for mpid in mids:
+                mr = _row(c, mpid)
+                if not mr:
+                    _note(errs, ignored, i, "unknown_id", p + ": unknown profile id %s" % mpid); bad_merge = True; break
+                if mr["status"] != "active":
+                    _note(errs, ignored, i, "not_active", p + ": %s is %s" % (mpid, mr["status"])); bad_merge = True; break
+                mrows.append(mr)
+            if bad_merge:
+                continue
+            kind = str(o.get("kind") or mrows[0]["kind"]).strip().lower()
+            if kind not in KINDS:
+                _note(errs, ignored, i, "bad_kind", p + ": kind must be one of " + "|".join(KINDS)); continue
+            if not o.get("scope"):
+                n["scope"] = mrows[0]["scope"]
+            n["ids"] = mids
+            n["kind"] = kind
+            n["priority"] = pr if pr in (1, 2, 3) else min(int(r["priority"] or 2) for r in mrows)
+            if len(n["reason"]) < 5:
+                n["reason"] = "merged in housekeeping"
         out.append(n)
     return _with_ignored(errs, ignored), out
 
@@ -826,7 +858,7 @@ def drop_overlong(ops):
             kept.append(o)
             continue
         op = str(o.get("op") or "").strip().lower()
-        if op in ("add", "supersede"):
+        if op in ("add", "supersede", "merge"):
             text = re.sub(r"\s+", " ", str(o.get("text") or "")).strip()
             if not text or len(text) > cap:
                 drop_overlong.last_ignored.append({"op_index": i, "reason": "empty_text" if not text else "drop_overlong"})
@@ -1008,6 +1040,25 @@ def _apply_ops(c, ops, eid, author, agent_name):
             c.execute("UPDATE profile_rows SET status='retracted', reason=?, updated_at=? WHERE id=?", (n["reason"], _now(), tid))
             _log(c, tid, "retract", old, _row(c, tid), eid, author)
             applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + tid}, n)))
+        elif op == "merge":
+            mids = list(n.get("ids") or [])
+            merged_evs = list(n.get("ev") or [])
+            olds = {}
+            for tid in mids:
+                old = _row(c, tid)
+                if old:
+                    olds[tid] = old
+                    for se in json.loads(old.get("source_event_ids") or "[]"):
+                        if se and se != "unlinked" and se not in merged_evs:
+                            merged_evs.append(se)
+            n_new = dict(n, ev=merged_evs)
+            pid, evs = _new_row(c, n_new, eid, author, agent_name, conf, supersedes=mids[0] if mids else None)
+            now_s = _now()
+            for tid in mids:
+                c.execute("UPDATE profile_rows SET status='superseded', superseded_by=?, reason=?, updated_at=? WHERE id=?", (pid, n["reason"], now_s, tid))
+                _log(c, tid, "merge", olds.get(tid), _row(c, pid), eid, author)
+                _close_row_duties(c, tid)
+            applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": "merge", "id": "prof:" + pid, "merged": ["prof:" + x for x in mids]}, n)))
         elif op == "confirm":
             tid = _norm_pid(n["id"])
             old = _row(c, tid)
@@ -1018,7 +1069,7 @@ def _apply_ops(c, ops, eid, author, agent_name):
             _links(c, tid, evs, "agent")
             _log(c, tid, "confirm", old, _row(c, tid), eid, author)
             applied.append(_resolve_extra_duty(c, n, _stamp_applied({"op": op, "id": "prof:" + tid}, n)))
-        if op in ("add", "supersede"):
+        if op in ("add", "supersede", "merge"):
             for e in n.get("ev") or []:
                 ee = eid if e == "__current__" else e
                 c.execute("UPDATE profile_duties SET status='resolved', resolution=?, resolved_at=? WHERE status='open' AND kind='profile_candidate' AND event_id=?",

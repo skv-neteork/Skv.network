@@ -16,7 +16,7 @@ RECIPE_MAX_CHARS = 900
 NOTHING_DUTIES = frozenset((
     "l1_nothing", "l2_nothing", "cube_nothing", "vote_nothing",
     "sync_nothing", "skills_none", "skills_skip", "cube_harvest",
-    "skills_harvest",
+    "skills_harvest", "cleanup_ok", "clean_ok", "housekeeping_ok",
 ))
 
 

@@ -870,6 +870,8 @@ def _load_sess(db, user, session):
         "last_at": float((raw_seen or {}).get("last_at") or 0) if isinstance(raw_seen, dict) else 0,
         "empty_recap_step": int((raw_seen or {}).get("empty_recap_step") or 0) if isinstance(raw_seen, dict) else 0,
         "last_l1_msg_key": str((raw_seen or {}).get("last_l1_msg_key") or "") if isinstance(raw_seen, dict) else "",
+        "housekeeping_cooldown_until": int((raw_seen or {}).get("housekeeping_cooldown_until") or 0) if isinstance(raw_seen, dict) else 0,
+        "housekeeping_last_ack_at": float((raw_seen or {}).get("housekeeping_last_ack_at") or 0) if isinstance(raw_seen, dict) else 0,
     }, True
 
 
@@ -932,6 +934,10 @@ def _seen_blob(st):
             blob["empty_recap_step"] = 1
         if st.get("last_l1_msg_key"):
             blob["last_l1_msg_key"] = str(st.get("last_l1_msg_key") or "")[:180]
+        if st.get("housekeeping_cooldown_until"):
+            blob["housekeeping_cooldown_until"] = int(st.get("housekeeping_cooldown_until") or 0)
+        if st.get("housekeeping_last_ack_at"):
+            blob["housekeeping_last_ack_at"] = float(st.get("housekeeping_last_ack_at") or 0)
         return blob
     return list(st.get("seen") or [])[-_SEEN_CAP:]
 
@@ -1662,6 +1668,39 @@ def _finish(resp, ctx):
         closed_now["sync"] = True
     if duty == "unsealed_gap_nothing":
         closed_now["unsealed"] = True
+    try:
+        from app import housekeeping as _hk
+        if _hk.is_ack_duty(duty):
+            _hk.handle_ack(duty, st, turn_no=turn_no, now=ctx.get("now"))
+            closed_now["housekeeping"] = True
+            resp["housekeeping_ack"] = True
+            if isinstance(resp.get("duties"), list):
+                resp["duties"] = [
+                    d for d in resp["duties"]
+                    if not (isinstance(d, dict) and str(d.get("id") or "") == "housekeeping")
+                ]
+        elif user and not _is_second_turn:
+            _l2_done = bool(
+                str(ctx.get("l2_summary") or "").strip()
+                or resp.get("l2_closed")
+                or ("l2" in (resp.get("saved_parts") or []))
+            )
+            _hk_duty = _hk.evaluate(
+                user,
+                active_project=str(ctx.get("active_project") or resp.get("active_project") or ""),
+                chain_id=str(ctx.get("chain") or ""),
+                state=st,
+                turn_no=turn_no,
+                l2_cycle=_l2_done,
+                now=ctx.get("now"),
+            )
+            if _hk_duty:
+                _cur_duties = list(resp.get("duties") or [])
+                if not any(isinstance(d, dict) and d.get("id") == "housekeeping" for d in _cur_duties):
+                    _cur_duties.append(_hk_duty)
+                    resp["duties"] = _cur_duties
+    except Exception:
+        pass
     if duty.startswith("rule_") and len(reason) >= 3:
         closed_now[duty[5:]] = True
     danger_call = ""
@@ -1864,6 +1903,10 @@ def _finish(resp, ctx):
         apply_payload_ctx = {
             "db": db,
             "user": user,
+            "chain": ctx.get("chain") or "",
+            "events_db": ctx.get("events_db") or "",
+            "active_project": ctx.get("active_project") or resp.get("active_project") or "",
+            "now": ctx.get("now"),
             "step_one": bool(step_one),
             "project_due": bool(project_due),
             "compressed": compressed or bool(compressed_at),

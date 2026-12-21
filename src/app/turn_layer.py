@@ -30,7 +30,7 @@ PROTECTED = (
     "board_changed_by", "board_changed_ids", "board_changed_summary",
     "project_changed_by", "project_changed_ids", "project_changed_summary",
     "profile_changed_by", "profile_changed_ids", "profile_changed_summary",
-    "layer_tokens", "layer_mode", "step_one", "reminders", "focus", "deep_search_call",
+    "layer_tokens", "layer_mode", "step_one", "step_one_context", "housekeeping_ack", "reminders", "focus", "deep_search_call",
     "saved", "updated", "answer_check", "unsealed_gaps", "unsealed_gaps_total", "server_time",
 )
 
@@ -210,6 +210,7 @@ SECOND_TURN_STRIP_KEYS = (
     "recalled",
     "while_away",
     "search_options",
+    "step_one_context",
 )
 
 _SEAL_RE = re.compile(r"🔐?\s*SKV\s*\|\s*#[^\n]*")
@@ -751,6 +752,11 @@ def apply_payload(resp, ctx=None):
                     resp["constitution_full"] = text
             except Exception:
                 pass
+        try:
+            from app import step_one_pack as _s1p
+            _s1p.attach_step_one(resp, ctx)
+        except Exception:
+            pass
     polish_json(resp)
     return apply_token_cap(resp, step_one=step_one)
 

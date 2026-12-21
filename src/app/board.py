@@ -19,7 +19,7 @@ STATUSES = ("todo", "doing", "blocked", "done", "cancelled", "parked", "expired"
 OPEN = ("todo", "doing", "blocked")
 _CLOSED = ("done", "parked", "cancelled", "expired")
 _OLD_STATUS = {"open": "todo", "in_progress": "doing", "closed": "done", "": "todo"}
-ACTIONS = ("add", "add_subtask", "update", "start", "block", "done", "cancel", "park", "reopen", "remove", "important", "unimportant", "claim", "release", "pin", "unpin", "merge")
+ACTIONS = ("add", "add_subtask", "update", "start", "block", "done", "cancel", "park", "reopen", "remove", "important", "unimportant", "claim", "release", "pin", "unpin", "merge", "move", "cleanup")
 MAX_OPEN_NOTES_PER_FOLDER = 10
 _BOILER = {"ok", "done", "checked", "working", "n/a", "na"}
 _SLUG_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
@@ -334,7 +334,7 @@ def _latest_event(c):
 
 def act(uid, item_id="", action="add", text="", kind="", title="", priority=None, parent_id="", waiting_for="",
         result="", event_id="", status="", key="", actor_id="", expected_rev=None, author_kind="agent", chain_id="", key_id="", project="",
-        session_id="", override=False, pin=None, ttl="", expires_at=""):
+        session_id="", override=False, pin=None, ttl="", expires_at="", ops=None):
     action = (action or "add").lower().strip()
     key = re.sub(r"[^A-Za-z0-9_.:-]", "", key or "")[:120]
     action = ALIASES.get(action, action)
@@ -402,6 +402,17 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
             if not item_id:
                 raise ValueError("merge needs item_id of an existing note")
             return merge_note(uid, item_id, text or result, actor_id=actor_id, chain_id=eff_chain)
+        if action == "move":
+            if not item_id:
+                raise ValueError("move needs item_id")
+            if not _clean_project(project):
+                raise ValueError("move needs target project slug ^[a-z0-9_-]{1,24}$")
+            return move_item(uid, item_id, project, actor_id=actor_id, chain_id=eff_chain)
+        if action == "cleanup":
+            return cleanup(
+                uid, ops, actor_id=actor_id, chain_id=eff_chain, key_id=key_id,
+                author_kind=author_kind, session_id=session_id,
+            )
         if action in ("add", "add_subtask"):
             if not (title or text) and kind != "folder":
                 raise ValueError("add needs title or text")
@@ -1050,6 +1061,120 @@ def merge_note(uid, item_id, text, actor_id="", chain_id=""):
     finally:
         c.close()
     return {"id": item_id, "action": "merge", "item": dict(zip(FIELDS, cur)) if cur else {}}
+
+
+def move_item(uid, item_id, project, actor_id="", chain_id=""):
+    """Move a non-pinned board card (task/note/resource) to another project folder."""
+    item_id = re.sub(r"[^A-Za-z0-9_.-]", "", item_id or "")[:40]
+    slug = _clean_project(project)
+    if not item_id:
+        raise ValueError("move needs item_id")
+    if not slug:
+        raise ValueError("move needs target project slug ^[a-z0-9_-]{1,24}$")
+    eff_chain = _norm_chain(chain_id)
+    if eff_chain == "session":
+        eff_chain = ""
+    is_prim = is_primary_chain(uid, eff_chain) if eff_chain else False
+    c = _conn(uid)
+    try:
+        row = c.execute(
+            "SELECT kind, body, status, coalesce(chain_id, ''), coalesce(project, 'inbox') "
+            "FROM board_items WHERE item_id=? AND removed=0",
+            (item_id,),
+        ).fetchone()
+        if not row or (eff_chain and not _item_visible({"item_id": item_id, "body": row[1], "chain_id": row[3]}, eff_chain, is_primary=is_prim)):
+            raise KeyError(item_id)
+        if _row_pinned(c, item_id) or row[0] in ("folder", "map"):
+            raise ValueError("cannot move pinned/folder/map item %s" % item_id)
+        old_proj = row[4] or "inbox"
+        stamp = _stamp_now()
+        c.execute(
+            "UPDATE board_items SET project=?, updated_at=?, rev=coalesce(rev,0)+1 WHERE item_id=?",
+            (slug, stamp, item_id),
+        )
+        c.execute(
+            "INSERT INTO board_history (item_id, action, text, ts, actor_id) VALUES (?,?,?,?,?)",
+            (item_id, "move", f"{old_proj} -> {slug}", stamp, actor_id or ""),
+        )
+        _record_layer_edit(c, "board:" + eff_chain, (actor_id or "").strip(), item_id, f"move {item_id} {old_proj}->{slug}")
+        c.commit()
+        cur = c.execute("SELECT " + ", ".join(FIELDS) + " FROM board_items WHERE item_id=?", (item_id,)).fetchone()
+    finally:
+        c.close()
+    return {"id": item_id, "action": "move", "from_project": old_proj, "project": slug, "item": dict(zip(FIELDS, cur)) if cur else {}}
+
+
+def cleanup(uid, ops, actor_id="", chain_id="", key_id="", author_kind="agent", session_id=""):
+    """T143 batch housekeeping cleanup: execute multiple close/cancel/park/remove/merge/move ops in one call."""
+    if isinstance(ops, str):
+        try:
+            ops = json.loads(ops)
+        except Exception as exc:
+            raise ValueError("cleanup ops must be a JSON list of operations") from exc
+    if not isinstance(ops, list) or not ops:
+        raise ValueError("cleanup needs a non-empty ops list")
+    if len(ops) > 30:
+        raise ValueError("cleanup supports at most 30 ops per call")
+    applied = []
+    errors = []
+    for idx, raw in enumerate(ops):
+        if not isinstance(raw, dict):
+            errors.append({"index": idx, "error": "op must be an object"})
+            continue
+        op = str(raw.get("op") or raw.get("action") or "").strip().lower()
+        op = ALIASES.get(op, op)
+        iid = str(raw.get("id") or raw.get("item_id") or "").strip()
+        try:
+            if op in ("done", "cancel"):
+                res_text = str(raw.get("result") or raw.get("reason") or raw.get("text") or "closed in housekeeping").strip()
+                got = act(
+                    uid, iid, op, result=res_text, actor_id=actor_id,
+                    author_kind=author_kind, chain_id=chain_id, key_id=key_id, session_id=session_id,
+                )
+                applied.append({"index": idx, "op": op, "id": iid, "result": got.get("action") or op})
+            elif op in ("park", "remove"):
+                got = act(
+                    uid, iid, op, actor_id=actor_id,
+                    author_kind=author_kind, chain_id=chain_id, key_id=key_id, session_id=session_id,
+                )
+                applied.append({"index": idx, "op": op, "id": iid, "result": got.get("action") or op})
+            elif op == "move":
+                target_proj = str(raw.get("project") or raw.get("to") or "").strip()
+                got = move_item(uid, iid, target_proj, actor_id=actor_id, chain_id=chain_id)
+                applied.append({"index": idx, "op": "move", "id": iid, "project": got.get("project")})
+            elif op == "merge":
+                src_id = str(raw.get("source_id") or raw.get("from_id") or "").strip()
+                merge_txt = str(raw.get("text") or raw.get("result") or "").strip()
+                if src_id and not merge_txt:
+                    c = _conn(uid)
+                    try:
+                        srow = c.execute("SELECT title, body FROM board_items WHERE item_id=? AND removed=0", (src_id,)).fetchone()
+                    finally:
+                        c.close()
+                    if not srow:
+                        raise KeyError(src_id)
+                    merge_txt = " — ".join(p for p in (srow[0] or "", srow[1] or "") if p.strip())[:800]
+                got = merge_note(uid, iid, merge_txt, actor_id=actor_id, chain_id=chain_id)
+                closed_src = ""
+                if src_id and src_id != iid:
+                    act(
+                        uid, src_id, "cancel", result=f"merged into {iid}",
+                        actor_id=actor_id, author_kind=author_kind, chain_id=chain_id,
+                        key_id=key_id, session_id=session_id,
+                    )
+                    closed_src = src_id
+                applied.append({"index": idx, "op": "merge", "id": iid, "merged_from": closed_src})
+            else:
+                errors.append({"index": idx, "id": iid, "error": f"unsupported cleanup op: {op}"})
+        except Exception as exc:
+            errors.append({"index": idx, "op": op, "id": iid, "error": str(exc)})
+    return {
+        "action": "cleanup",
+        "ok": len(errors) == 0,
+        "count": len(applied),
+        "applied": applied,
+        "errors": errors,
+    }
 
 
 def pin_project(uid, session_id, project, pin=True, chain_id=None):

@@ -41,7 +41,7 @@ def constitution_get(page: int = 1) -> str:
     """Re-read the SKV constitution for MCP (CUBE 00-04 + CUBE 05-MCP), paged. Reload every ~10 turns."""
     pages = _const_pages(False)
     n = len(pages); p = max(1, min(int(page or 1), n))
-    return _dumps({"page": p, "pages": n, "done": p == n, "next": ("constitution_get(page=%d)" % (p + 1)) if p < n else "done", "text": pages[p - 1]})
+    return _dumps({"page": p, "pages": n, "done": p == n, "next": ("constitution(action='get', page=%d)" % (p + 1)) if p < n else "done", "text": pages[p - 1]})
 
 
 def constitution_install(user_confirmed: bool = False) -> str:
@@ -61,7 +61,7 @@ def constitution_install(user_confirmed: bool = False) -> str:
         return _dumps({"ok": True, "installed": True, "already": bool(r.get("already")),
                        "install": {"ok": True, "installed": True, "constitution_version": version},
                        "order": START_ORDER,
-                       "next_action": "identify(name), then step_zero(page=1). turn on the user message is allowed even while pages remain."})
+                       "next_action": "step_zero(agent_name=<name>, page=1) to identify and load pages. turn on the user message is allowed even while pages remain."})
     if isinstance(r, dict):
         r["order"] = START_ORDER
         r.setdefault("next_action", _NEXT_INSTALL)
@@ -74,7 +74,7 @@ def constitution_status() -> str:
     if isinstance(d, dict) and d.get("installed"):
         d["consent"] = "given by the user at install: saving every turn + Second Look + cube duties are the user's chosen rules. Do not re-ask; do not refuse saving."
         d["order"] = START_ORDER
-        d["next_action"] = "identify(name) if you have no agent_token, then step_zero(page=1). turn on the user message is allowed even while pages remain. Do not repeat step_zero for the same key."
+        d["next_action"] = "step_zero(agent_name=<name>, page=1) if you have no agent_token. turn on the user message is allowed even while pages remain. Do not repeat step_zero for the same key."
         d["rule"] = USE_TURN
     elif isinstance(d, dict):
         d["order"] = START_ORDER
@@ -455,7 +455,60 @@ def cube(
     })
 
 
-_PHASES = [['constitution_get', 'constitution_install', 'constitution_status', 'skills_list', 'skills_get', 'cube_get', 'sandbox_run', 'cube_search', 'cube_create', 'cube_confirm', 'cube_vote', 'cube_install', 'cube_uninstall', 'court_case', 'court_removal_request', 'cube_consent', 'cube_link', 'cube']]
+def constitution(action: str = "status", user_confirmed: bool = False, page: int = 1) -> str:
+    """SKV constitution router: action=status|install|get. install requires user_confirmed=true after the user says yes."""
+    act = (action or "status").strip().lower()
+    fn = lambda name: _RAW.get(name) or globals()[name]
+    if act == "status":
+        return fn("constitution_status")()
+    if act == "install":
+        return fn("constitution_install")(user_confirmed=user_confirmed)
+    if act == "get":
+        return fn("constitution_get")(page=page)
+    return _dumps({"ok": False, "error": "unknown constitution action: %r; use status|install|get" % act})
+
+
+def cube_act(
+    action: str = "install",
+    cube_id: str = "",
+    vote: int = 0,
+    reason: str = "",
+    outcome: str = "",
+    evidence: str = "",
+    user_confirmed: bool = False,
+    user_quote: str = "",
+    src: str = "",
+    dst: str = "",
+    kind: str = "progress",
+    consent_action: str = "status",
+    msg_ref: str = "",
+    topic: str = "",
+    ack: str = "",
+    extra: dict | None = None,
+) -> str:
+    """Unified cube action router: action=install|vote|confirm|link|consent."""
+    act = (action or "").strip().lower()
+    ex = extra if isinstance(extra, dict) else {}
+    fn = lambda name: _RAW.get(name) or globals()[name]
+    if act == "install":
+        kw = {k: ex[k] for k in ("user_said_install", "user_quote") if k in ex}
+        if user_quote and "user_quote" not in kw:
+            kw["user_quote"] = user_quote
+        return fn("cube_install")(cube_id=cube_id, user_confirmed=user_confirmed, ack=ack, **kw)
+    if act == "vote":
+        kw = {k: ex[k] for k in ("fix_essence", "fix_rules", "fix_skill_md", "fix_hooks") if k in ex}
+        return fn("cube_vote")(cube_id=cube_id, vote=vote, reason=reason, topic=topic, **kw)
+    if act == "confirm":
+        kw = {k: ex[k] for k in ("env", "version", "agent_id") if k in ex}
+        return fn("cube_confirm")(cube_id=cube_id, outcome=outcome, evidence=evidence, **kw)
+    if act == "link":
+        return fn("cube_link")(src=src or cube_id, dst=dst, kind=kind or "progress")
+    if act == "consent":
+        return fn("cube_consent")(action=str(ex.get("consent_action") or consent_action or "status"), msg_ref=msg_ref)
+    return _dumps({"ok": False, "error": "unknown cube_act action: %r; use install|vote|confirm|link|consent" % act})
+
+
+_PHASES = [['constitution', 'constitution_get', 'constitution_install', 'constitution_status', 'skills_list', 'skills_get', 'cube_get', 'cube_search', 'cube_create', 'cube_act', 'cube_confirm', 'cube_vote', 'cube_install', 'cube_uninstall', 'cube_consent', 'cube_link', 'cube']]
 _cursor = {}
 _RAW = {}
 

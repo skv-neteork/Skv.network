@@ -63,15 +63,15 @@ class TestMcpProfiles(unittest.TestCase):
             os.environ.pop("SKV_MCP_PROFILE", None)
             self.assertEqual(mcp_public_tools.active_profile(), "full")
             self.assertEqual(mcp_public_tools.visible_for_profile(), set(mcp_public_tools.VISIBLE))
-            self.assertEqual(len(mcp_public_tools.visible_for_profile("full")), 39)
+            self.assertEqual(len(mcp_public_tools.visible_for_profile("full")), 16)
 
         core = mcp_public_tools.visible_for_profile("core")
-        self.assertEqual(len(core), 9)
+        self.assertEqual(len(core), 7)
         self.assertEqual(
             core,
             {
-                "turn", "step_zero", "identify", "constitution_install",
-                "memory_search", "board_list", "board_act", "cube", "file_lock",
+                "turn", "step_zero", "constitution",
+                "memory_search", "board", "cube", "file_lock",
             },
         )
         self.assertNotIn("memory_recall_later", core)
@@ -82,7 +82,7 @@ class TestMcpProfiles(unittest.TestCase):
         self.assertEqual(secure, core | {"vault_inject"})
 
         team = mcp_public_tools.visible_for_profile("team")
-        self.assertEqual(team, core | {"joint_project", "joint_search"})
+        self.assertEqual(team, core | {"joint"})
 
         # Unknown profile falls back safely to full
         self.assertEqual(mcp_public_tools.active_profile("nonexistent"), "full")

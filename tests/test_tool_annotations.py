@@ -10,9 +10,9 @@ from app.mcp_public_tools import META, SHORT, VISIBLE, annotations, overlay_tool
 
 class ToolAnnotationTests(unittest.TestCase):
     def test_every_visible_tool_has_title_hints_and_a_real_description(self):
-        self.assertEqual(set(META), set(VISIBLE))
-        self.assertEqual(set(SHORT), set(VISIBLE))
-        self.assertEqual(len(VISIBLE), 39)
+        self.assertTrue(set(VISIBLE).issubset(set(META)))
+        self.assertTrue(set(VISIBLE).issubset(set(SHORT)))
+        self.assertEqual(len(VISIBLE), 16)
         for name in VISIBLE:
             title, read_only, destructive, idempotent, open_world = META[name]
             self.assertTrue(title.strip(), name)

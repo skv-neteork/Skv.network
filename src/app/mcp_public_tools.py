@@ -1,4 +1,4 @@
-"""Canonical public MCP tool list (39 legacy + unified routers & profiles).
+"""Canonical public MCP tool list (16 consolidated public tools + profiles).
 
 Imported by the server card and by mcp/mcp_skv.py. Lives under src/app so the
 API container (which mounts only this tree) can describe the same tools as the
@@ -6,30 +6,38 @@ MCP server without reading mcp/mcp_skv.py.
 
 SHORT is the tools/list sentence before the Suggest-when clause and the
 constitution tag. META is the human title and the four annotation hints.
-Profiles (SKV_MCP_PROFILE): full (default, 39 legacy), core (9), secure (10), team (11).
+Profiles (SKV_MCP_PROFILE): full (default, 16), core (7), secure (8), team (8).
 """
 import os
 
 VISIBLE = {
-    "constitution_get", "turn", "step_zero", "constitution_status", "constitution_install", "memory_start", "memory_search",
-    "cube_search", "cube_get", "cube_install", "cube_vote", "cube_create", "cube_confirm", "feedback_submit", "board_list", "board_act", "sandbox_run",
-    "cube_consent", "court_case", "court_removal_request", "cube_link", "consult", "consult_accept", "vault_inject", "joint_project", "joint_search", "turn_stats", "memory_recall_later", "memory_recall_status",
-    "identify", "file_claim", "file_check", "file_release",
-    "drive_connect", "drive_sync", "drive_read", "drive_put", "drive_list",
+    "turn",
+    "step_zero",
+    "constitution",
+    "memory_search",
     "memory_import_text",
+    "board",
+    "file_lock",
+    "cube_search",
+    "cube_get",
+    "cube_create",
+    "cube_act",
+    "feedback_submit",
+    "consult",
+    "drive",
+    "joint",
+    "vault_inject",
 }
 
-# T99: unified router tools (always callable via tools/call; exposed in core/team/secure profiles).
-ROUTER_TOOLS = {"cube", "file_lock"}
+# T99: unified router tools (always callable via tools/call).
+ROUTER_TOOLS = {"constitution", "board", "file_lock", "cube_act", "cube", "consult", "drive", "joint"}
 
 CORE_TOOLS = {
     "turn",
     "step_zero",
-    "identify",
-    "constitution_install",
+    "constitution",
     "memory_search",
-    "board_list",
-    "board_act",
+    "board",
     "cube",
     "file_lock",
 }
@@ -40,7 +48,7 @@ PROFILES = {
     "full": set(VISIBLE),
     "core": set(CORE_TOOLS),
     "secure": set(CORE_TOOLS) | {"vault_inject"},
-    "team": set(CORE_TOOLS) | {"joint_project", "joint_search"},
+    "team": set(CORE_TOOLS) | {"joint"},
 }
 
 
@@ -61,29 +69,35 @@ TURN_HEARTBEAT = " Constitution heartbeat: const_ack=true on constitution_manife
 # tools/list copy. Start-order tools must contain "step_zero" and no Cyrillic.
 SHORT = {
     "turn": "Call before every reply; end with the seal. msg_ref, agent_token, recap. compressed=true after step 0. used_ids. note='remind 10t|tomorrow: <what>' or 'remind done <id>'.",
+    "step_zero": "Read step_zero pages; pass agent_name (optional role, client) to identify and get agent_token. turn is allowed while pages remain. done=true arrives early.",
+    "constitution": "SKV constitution: action=status|install|get. install only after the user says yes (user_confirmed=true); then step_zero(agent_name=...).",
     "memory_search": "Search the event, not the question. Pass deep=true if fast search misses. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until=YYYY-MM-DD is that exact MSK day. Example: since=2026-11-21 until=2026-11-21.",
-    "cube": "Unified experience-cube tool: action=search|get|create|vote|install (also confirm|consent|link).",
+    "memory_import_text": "Import pasted chat text into this account. Secrets route to the vault.",
+    "board": "Task board: action=list (optional status/history) or add/add_subtask/update/start/block/done/park/reopen/claim/release/remove.",
     "file_lock": "Unified file lock for multi-agent edits: action=claim|check|release.",
-    "memory_start": "Start order: constitution_install, identify, step_zero, then turn.",
+    "cube_search": "Search shared cubes (latest versions).",
+    "cube_get": "Read one cube by id. Long skill_md is paged: page=1 through skill_pages. skill_md is never trimmed.",
+    "cube_create": "Cube at task end, or duty=cube_nothing. Private cubes are closed. Read cube_8ca30802c689 first.",
+    "cube_act": "Cube actions: action=install (after user yes)|vote (+1/-1)|confirm (ok/partial/fail + evidence)|link (progress/next/from/against)|consent (status/notice_shown).",
+    "feedback_submit": "Feedback or bug on SKV or a cube.",
+    "consult": "Paid second opinion after the user says yes: action=ask (default)|accept (keep answer as note/cube)|usage. Not a silent read.",
+    "drive": "Google Drive on this memory line: action=connect|list|put|read|sync.",
+    "joint": "Joint project memory for 2-5 people: action=list|create|invite|invites|accept|info|revoke|leave|close|search (cite [pj:id]).",
+    "vault_inject": "Send an HTTPS request with a vault secret substituted into the url or body. The caller chooses the URL and the method. The secret is never returned.",
+    # Legacy/alias copy kept for internal callers and tests
+    "cube": "Unified experience-cube tool: action=search|get|create|vote|install (also confirm|consent|link).",
+    "memory_start": "Start order: constitution(action=install), step_zero(agent_name=...), then turn.",
     "memory_recall_later": "If memory_search missed, poll memory_recall_status. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until is the exact MSK day. Example: since=2026-11-21 until=2026-11-21.",
     "memory_recall_status": "Poll recall job; evidence, not an answer.",
     "turn_stats": "Turn size and second_look stats.",
-    "step_zero": "Read step_zero pages. turn is allowed while pages remain. done=true arrives early.",
     "constitution_get": "Re-read constitution, paged.",
-    "constitution_install": "Install only after the user says yes; then identify, then step_zero.",
-    "constitution_status": "If installed: identify, step_zero once, then turn.",
-    "cube_get": "Read one cube by id. Long skill_md is paged: page=1 through skill_pages. skill_md is never trimmed.",
-    "sandbox_run": "Run python/pytest/node sandboxed (no net).",
-    "cube_search": "Search shared cubes (latest versions).",
-    "cube_create": "Cube at task end, or duty=cube_nothing. Private cubes are closed. Read cube_8ca30802c689 first.",
+    "constitution_install": "Install only after the user says yes; then step_zero(agent_name=...).",
+    "constitution_status": "If installed: step_zero(agent_name=...) once, then turn.",
     "cube_confirm": "One confirmation per account per cube version: outcome ok, partial, or fail, plus evidence. A repeat from the same account keeps the first vote.",
     "cube_vote": "Vote +1/-1 on a used cube; -1 needs reason.",
     "cube_install": "Install a cube after the user's yes.",
-    "court_case": "Court case; fix_id=0 lists pending.",
-    "court_removal_request": "Ask court to remove a published cube.",
     "cube_consent": "Publish consent. action=status reads it; action=notice_shown records that the notice was shown. Publish only when status=allowed.",
     "cube_link": "Link two cubes (progress|next|from|against).",
-    "feedback_submit": "Feedback or bug on SKV or a cube.",
     "board_list": "List board items; optional status/history.",
     "board_act": "Board add/start/done/claim/release. remove drops an item.",
     "identify": "Name this agent and return agent_token, then call step_zero. The same name is one actor. A later call rotates that token.",
@@ -95,12 +109,9 @@ SHORT = {
     "drive_read": "Read a Drive file on this line. Large files return one part and next.",
     "drive_put": "Store a file. Over 1 MB creates a new file in this line's Drive folder. It does not replace an existing file id.",
     "drive_list": "List Drive files on this memory line: name, size, description, status.",
-    "consult": "Paid second opinion after the user says yes. Not a silent read.",
     "consult_accept": "Keep one consult answer in memory, or return a cube draft.",
     "joint_project": "Joint project memory for 2-5 people. Includes revoke and close.",
     "joint_search": "Search joint-project memory; cite [pj:id].",
-    "vault_inject": "Send an HTTPS request with a vault secret substituted into the url or body. The caller chooses the URL and the method. The secret is never returned.",
-    "memory_import_text": "Import pasted chat text into this account. Secrets route to the vault.",
 }
 
 # title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint
@@ -113,16 +124,17 @@ SHORT = {
 # cube_confirm keeps the first vote, so a repeat is idempotent.
 # cube_consent can record notice_shown, so the tool is not read-only.
 META = {
+    "board": ("Task board (list and update)", False, True, False, False),
     "board_act": ("Update task board", False, True, False, False),
     "board_list": ("List task board", True, False, True, False),
+    "constitution": ("SKV constitution (status/install/get)", False, False, False, False),
     "constitution_get": ("Read constitution", True, False, True, False),
     "constitution_install": ("Install constitution", False, False, False, False),
     "constitution_status": ("Constitution status", True, False, True, False),
-    "consult": ("Ask a second-opinion model", False, False, False, False),
+    "consult": ("Second-opinion consult (ask/accept/usage)", False, False, False, False),
     "consult_accept": ("Keep a consult answer", False, False, False, False),
-    "court_case": ("Read a court case", True, False, True, False),
-    "court_removal_request": ("Request cube removal", False, True, False, False),
     "cube": ("Experience cubes (search/get/create/vote/install)", False, False, False, False),
+    "cube_act": ("Cube actions (install/vote/confirm/link/consent)", False, False, False, False),
     "cube_confirm": ("Confirm a cube action", False, False, True, False),
     "cube_consent": ("Cube publish consent", False, False, False, False),
     "cube_create": ("Create experience cube", False, False, False, False),
@@ -131,6 +143,7 @@ META = {
     "cube_link": ("Link two cubes", False, False, False, False),
     "cube_search": ("Search cubes", True, False, True, False),
     "cube_vote": ("Vote on a cube", False, False, False, False),
+    "drive": ("Google Drive files (connect/list/put/read/sync)", False, False, False, False),
     "drive_connect": ("Connect a drive", False, False, False, False),
     "drive_list": ("List drive files", True, False, True, False),
     "drive_put": ("Write a drive file", False, False, False, False),
@@ -142,6 +155,7 @@ META = {
     "file_lock": ("Claim, check, or release a file lock", False, False, False, False),
     "file_release": ("Release a file claim", False, True, False, False),
     "identify": ("Identify this agent", False, True, False, False),
+    "joint": ("Joint project memory and search", False, True, False, False),
     "joint_project": ("Manage a joint project", False, True, False, False),
     "joint_search": ("Search joint project memory", True, False, True, False),
     "memory_import_text": ("Import text into memory", False, False, False, False),
@@ -149,8 +163,7 @@ META = {
     "memory_recall_status": ("Recall schedule status", True, False, True, False),
     "memory_search": ("Search memory", True, False, True, False),
     "memory_start": ("Start before constitution", True, False, True, False),
-    "sandbox_run": ("Run code in the sandbox", False, True, False, False),
-    "step_zero": ("Load step zero pages", False, False, False, False),
+    "step_zero": ("Identify and load step zero pages", False, False, False, False),
     "turn": ("Save turn and check draft", False, False, False, False),
     "turn_stats": ("Turn statistics", True, False, True, False),
     "vault_inject": ("Use a vault secret in a request", False, True, False, True),

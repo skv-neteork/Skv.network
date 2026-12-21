@@ -117,7 +117,35 @@ def drive_queue_process(limit: int = 5, folder: str = "SKV Import") -> str:
     return _dumps(_req("POST", "/import/drive/process", body))
 
 
-_PHASES = [['drive_connect', 'drive_sync', 'drive_read', 'drive_put', 'drive_list', 'drive_queue_list', 'drive_queue_payload', 'drive_queue_complete', 'drive_queue_process']]
+def drive(
+    action: str = "list",
+    file_id: str = "",
+    name: str = "",
+    description: str = "",
+    text: str = "",
+    path: str = "",
+    mime: str = "text/plain",
+    start: int = 0,
+    limit: int = 262144,
+    code: str = "",
+) -> str:
+    """Unified Google Drive router on this memory line: action=connect|list|put|read|sync."""
+    act = (action or "list").strip().lower()
+    fn = lambda name: _RAW.get(name) or globals()[name]
+    if act == "connect":
+        return fn("drive_connect")(code=code)
+    if act == "list":
+        return fn("drive_list")()
+    if act == "put":
+        return fn("drive_put")(name=name, description=description, text=text, path=path, mime=mime)
+    if act == "read":
+        return fn("drive_read")(file_id=file_id, start=start, limit=limit)
+    if act == "sync":
+        return fn("drive_sync")()
+    return _dumps({"ok": False, "error": "unknown drive action: %r; use connect|list|put|read|sync" % act})
+
+
+_PHASES = [['drive', 'drive_connect', 'drive_sync', 'drive_read', 'drive_put', 'drive_list', 'drive_queue_list', 'drive_queue_payload', 'drive_queue_complete', 'drive_queue_process']]
 _cursor = {}
 _RAW = {}
 

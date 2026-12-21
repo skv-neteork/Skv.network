@@ -114,7 +114,42 @@ def map_query(project: str = "", q: str = "", depth: int = 1, include_archived: 
     return _dumps(_req("GET", "/map/query", params=params))
 
 
-_PHASES = [['board_list', 'board_act', 'map_query']]
+def board(
+    action: str = "list",
+    item_id: str = "",
+    title: str = "",
+    text: str = "",
+    kind: str = "",
+    priority: int = 0,
+    parent_id: str = "",
+    waiting_for: str = "",
+    result: str = "",
+    status: str = "",
+    history: int = 0,
+    project: str = "",
+    key: str = "",
+    expected_rev: int = -1,
+    ttl: str = "",
+    expires_at: str = "",
+    event_id: str = "",
+    agent_token: str = "",
+    session_id: str = "",
+) -> str:
+    """Unified task board router: action=list (optional status/history) or add|add_subtask|update|start|block|done|park|reopen|claim|release|remove."""
+    act = (action or "list").strip().lower()
+    fn = lambda name: _RAW.get(name) or globals()[name]
+    if act == "list":
+        return fn("board_list")(history=history, status=status)
+    return fn("board_act")(
+        action=act, item_id=item_id, text=text, title=title, kind=kind,
+        priority=priority, parent_id=parent_id, waiting_for=waiting_for,
+        result=result, event_id=event_id, key=key, agent_token=agent_token,
+        session_id=session_id, expected_rev=expected_rev, project=project,
+        ttl=ttl, expires_at=expires_at,
+    )
+
+
+_PHASES = [['board', 'board_list', 'board_act', 'map_query']]
 _cursor = {}
 _RAW = {}
 

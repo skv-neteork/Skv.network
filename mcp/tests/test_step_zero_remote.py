@@ -206,7 +206,7 @@ class RemoteClientTests(unittest.TestCase):
         self.assertGreaterEqual(float(client.timeouts[0].read), 60)
 
     def test_file_check_is_a_visible_rest_tool(self):
-        self.assertIn("file_check", m.VISIBLE)
+        self.assertIn("file_lock", m.VISIBLE)
         out = json.loads(m.file_check("src/app/x.py", current_hash="abc", agent_token="tok-b"))
         self.assertTrue(out["ok"])
         self.assertEqual(out["path"], "src/app/x.py")

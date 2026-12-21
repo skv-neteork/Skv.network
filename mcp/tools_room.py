@@ -37,20 +37,55 @@ def bind(ns):
         g[n] = ns[n]
 
 
-def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session_id: str = "", context_state: str = "normal", light: bool = False, last_msg_ref: str = "") -> str:
-    """Step 3 of the start order, after constitution_install and identify. Memory pack 8/8/8 plus full CUBE 00-04 and CUBE 05, once.
+def _attach_ident(res: str, ident: Optional[dict]) -> str:
+    if not ident or not isinstance(res, str):
+        return res
+    try:
+        o = json.loads(res)
+        if isinstance(o, dict):
+            if ident.get("agent_token"):
+                o["agent_token"] = ident["agent_token"]
+            if ident.get("agent_id"):
+                o["agent_id"] = ident["agent_id"]
+            if ident.get("session_id"):
+                o.setdefault("session_id", ident["session_id"])
+            o["identified"] = True
+            return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        pass
+    return res
+
+
+def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session_id: str = "", context_state: str = "normal", light: bool = False, last_msg_ref: str = "", agent_name: str = "", role: str = "", client: str = "") -> str:
+    """Step 2 of the start order, after constitution(action=install). Pass agent_name (optional role, client) to identify and receive agent_token, then read PACK888 + constitution pages once.
     PACK888 pages: stable prefix first (constitution, profile, L2, L1, raw), then the fresh tail (open_items and the access counter). Critical marks are CRITICAL: headings inside L2/L1.
     Concatenate the text under each PACK888 line in order. turn on the user message is allowed while pages remain. done=true arrives before the last page. The constitution is inside those pages once, not a second copy.
     The same chat then continues with turn only. Do not call this again on later messages. A rotated key does step_zero once.
-    Pass agent_token. Lost context: light=true (compact one-page refresh), force=true, or turn(context_state=lost)."""
+    Pass agent_token on later calls. Lost context: light=true (compact one-page refresh), force=true, or turn(context_state=lost)."""
+    ident_meta: Optional[dict] = None
+    if (agent_name or "").strip():
+        _id_fn = _RAW.get("identify") or identify
+        _id_raw = _id_fn(name=agent_name.strip(), role=role or "", client_hint=client or "", session_id=session_id or "")
+        try:
+            _id_obj = json.loads(_id_raw) if isinstance(_id_raw, str) else {}
+        except Exception:
+            _id_obj = {}
+        if isinstance(_id_obj, dict) and _id_obj.get("ok") is False:
+            return _id_raw
+        if isinstance(_id_obj, dict):
+            ident_meta = _id_obj
+            if _id_obj.get("agent_token"):
+                agent_token = str(_id_obj["agent_token"])
+            if _id_obj.get("session_id") and not session_id:
+                session_id = str(_id_obj["session_id"])
     if not _room_local():
-        return _step_zero_remote(page, force, agent_token, session_id, context_state, light=bool(light), last_msg_ref=last_msg_ref)
+        return _attach_ident(_step_zero_remote(page, force, agent_token, session_id, context_state, light=bool(light), last_msg_ref=last_msg_ref), ident_meta)
     if _room_local():
         _stopped = _room_block(agent_token, session_id)
         if _stopped:
-            return _stopped
+            return _attach_ident(_stopped, ident_meta)
     _g = _not_installed_reply("step_zero")
-    if _g: return _g
+    if _g: return _attach_ident(_g, ident_meta)
     if light:
         _sz_seen_mark()
         _room_src()
@@ -74,13 +109,13 @@ def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session
         finally:
             if conn is not None:
                 conn.close()
-        return _dumps_step_zero({
+        return _attach_ident(_dumps_step_zero({
             "light": True, "page": 1, "pages": 1, "done": True, "next_page": None,
             "next": out.get("next") or "", "text": out.get("text") or "",
             "profile_version": out.get("profile_version") or "",
             "prev_profile_version": out.get("prev_profile_version") or "",
             "constitution_version": out.get("constitution_version") or "",
-        })
+        }), ident_meta)
     page = int(page or 1)
     if page == 1:
         _DIET.session_reset(COMPACT_DB, _caller_id() or "env")   # new session: the next turn is a full one
@@ -121,11 +156,11 @@ def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session
                    "next": nxt,
                    "text": pages[page - 1]})
     if page != 1:
-        return res
+        return _attach_ident(res, ident_meta)
     res = _t93_orient_page1(res)
     who, info = _tr().get("room_who"), _tr().get("room_info")
     if not isinstance(who, dict) or who.get("implicit") or not who.get("ok") or not info:
-        return res
+        return _attach_ident(res, ident_meta)
     try:
         _room_src()
         from app.room.bridge import mark_pack_seen, open_account
@@ -187,7 +222,7 @@ def step_zero(page: int = 1, force: bool = False, agent_token: str = "", session
                 print("[17f-reset] signal=step_zero_repeat", flush=True)
     except Exception:
         pass
-    return res
+    return _attach_ident(res, ident_meta)
 
 
 def identify(name: str, role: str = "", client_hint: str = "", session_id: str = "") -> str:

@@ -78,7 +78,7 @@ class ToolMapTests(Base):
     def test_every_visible_tool_is_mapped_tagged_and_small(self):
         import mcp_skv as M
         names = {t.name for t in M.mcp._tool_manager.list_tools()}
-        self.assertGreaterEqual(len(names), 30)
+        self.assertGreaterEqual(len(names), 16)
         tot = 0
         reg = CB.registry()
         for n in names:
@@ -268,7 +268,7 @@ class GateTests(Base):
         self.assertFalse(CB.gate_needed("cube_install", {"cube_id": "c"}, lambda c: 1 / 0))
 
     def test_gate_never_covers_reads_or_own_memory(self):
-        self.assertTrue(set(CB.GATED) == {"cube_create", "cube_install", "vault_inject", "joint_project"})
+        self.assertTrue(set(CB.GATED) == {"cube_create", "cube_install", "cube_act", "vault_inject", "joint_project", "joint"})
 
 
 class WrapperTests(Base):
@@ -359,7 +359,7 @@ class KillSwitchServerTests(unittest.TestCase):
         env = dict(os.environ, SKV_CONST_BIND="0", SKV_API_KEY="x")
         out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
         j = json.loads(out.stdout.strip().splitlines()[-1])
-        self.assertTrue(j["cb"]); self.assertEqual(j["tags"], 0); self.assertFalse(j["turn_has_hb"]); self.assertGreater(j["n"], 30)
+        self.assertTrue(j["cb"]); self.assertEqual(j["tags"], 0); self.assertFalse(j["turn_has_hb"]); self.assertGreaterEqual(j["n"], 16)
         self.assertNotIn("gate", j["cube_create"])
 
 

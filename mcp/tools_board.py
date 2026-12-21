@@ -94,7 +94,7 @@ def board_act(
     key="<idempotency key, e.g. the source ev id>": add with a key that already exists returns the old item (idempotent:true), adds nothing.
     claim(item_id, expected_rev) before doing when several agents share the key; pass agent_token. 409 if another agent holds it. release frees it.
     Any identified agent on this memory line may done or cancel; pinned rows stay. kind=result when finished, kind=handoff if you stop midway.
-    project=<slug> puts a new card in that folder. kind=folder creates the folder (and only that call does)."""
+    project=<slug> puts a new card in that folder (auto-creating the chain-scoped folder if needed). action=create_folder (or kind=folder) creates a folder explicitly; action=pin/unpin focuses a project folder."""
     _stopped = _room_block(agent_token, session_id)
     if _stopped:
         return _stopped
@@ -139,7 +139,7 @@ def board(
     session_id: str = "",
     ops: Optional[Union[list, str]] = None,
 ) -> str:
-    """Unified task board router: action=list (optional status/history) or add|add_subtask|update|start|block|done|park|reopen|claim|release|remove|move|cleanup (batch ops)."""
+    """Unified task board router: action=list (optional status/history) or add|add_subtask|update|start|block|done|park|reopen|claim|release|remove|pin|unpin|create_folder|move|cleanup (batch ops)."""
     act = (action or "list").strip().lower()
     fn = lambda name: _RAW.get(name) or globals()[name]
     if act == "list":

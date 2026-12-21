@@ -709,3 +709,97 @@ def test_t146c_turn_l1_draft_strict_chain_isolation(isolated_env, tmp_path):
     assert "Chrome extension" not in own_draft
     assert "T144" not in own_draft
 
+
+def test_t146d_secondary_chain_auto_creates_folder_on_add_and_pin_isolated(isolated_env):
+    """T146d: secondary chain adding/pinning project='chizh-shina' auto-creates chain-scoped folder,
+    never raises 'no folder', stays invisible to primary chain, and does not touch primary session/folders."""
+    from app import board as _bd
+
+    uid = isolated_env["uid"]
+    prim_ch = isolated_env["primary_chain"]
+    sec_ch = "ch_4f88b52216bf4207"
+
+    # Seed primary chain with 'skv' folder + pinned primary session 'mcp'
+    _bd.act(uid, "", "add", "SKV core folder", "folder", "SKV Network", project="skv", chain_id=prim_ch)
+    prim_pin = _bd.act(uid, "", "pin", project="skv", session_id="mcp", chain_id=prim_ch)
+    assert prim_pin["pinned"] is True
+    assert prim_pin["project"] == "skv"
+
+    # 1) Secondary chain creates a task and a note in project='chizh-shina' (no prior folder)
+    t_res = _bd.act(
+        uid, "", "add", "Order winter tires batch", "task", "Winter tires batch",
+        project="chizh-shina", session_id="mcp", chain_id=sec_ch,
+    )
+    assert t_res["id"]
+    n_res = _bd.act(
+        uid, "", "add", "Chizh-Shina shop map and bay schedule details", "note", "Shop map",
+        project="chizh-shina", session_id="mcp", chain_id=sec_ch,
+    )
+    assert n_res["id"]
+
+    # Folder was auto-created on secondary chain
+    assert _bd._folder_exists(uid, "chizh-shina", chain_id=sec_ch) is True
+    # Folder is completely invisible to primary chain
+    assert _bd._folder_exists(uid, "chizh-shina", chain_id=prim_ch) is False
+
+    # 2) Secondary chain pins 'chizh-shina' on same session_id='mcp' -> succeeds (no 422 'no folder')
+    sec_pin = _bd.act(uid, "", "pin", project="chizh-shina", session_id="mcp", chain_id=sec_ch)
+    assert sec_pin["pinned"] is True
+    assert sec_pin["project"] == "chizh-shina"
+
+    # Primary chain session 'mcp' remains pinned to 'skv' and untouched
+    assert _bd.session_project(uid, "mcp", chain_id=prim_ch) == "skv"
+    assert _bd.session_project(uid, "mcp", chain_id=sec_ch) == "chizh-shina"
+
+    # 3) Secondary chain pinning a brand-new slug directly also auto-creates its folder
+    direct_pin = _bd.act(uid, "", "pin", project="brand-new-shop", session_id="mcp2", chain_id=sec_ch)
+    assert direct_pin["pinned"] is True
+    assert direct_pin["project"] == "brand-new-shop"
+    assert direct_pin["folder_created"] is True
+    assert _bd._folder_exists(uid, "brand-new-shop", chain_id=sec_ch) is True
+    assert _bd._folder_exists(uid, "brand-new-shop", chain_id=prim_ch) is False
+
+    # 4) Explicit create_folder action inside board works and is idempotent + chain-isolated
+    cf1 = _bd.act(uid, "", "create_folder", "Tire operations", title="Tire Ops", project="tire-ops", chain_id=sec_ch)
+    assert cf1["action"] == "create_folder"
+    assert cf1["project"] == "tire-ops"
+    assert cf1["created"] is True
+    cf2 = _bd.act(uid, "", "create_folder", project="tire-ops", chain_id=sec_ch)
+    assert cf2["created"] is False
+    assert cf2["idempotent"] is True
+    assert cf2["id"] == cf1["id"]
+    assert _bd._folder_exists(uid, "tire-ops", chain_id=prim_ch) is False
+
+    # 5) Invalid slug still raises ValueError (maps to HTTP 422)
+    with pytest.raises(ValueError):
+        _bd.act(uid, "", "pin", project="bad slug!", session_id="mcp", chain_id=sec_ch)
+    with pytest.raises(ValueError):
+        _bd.act(uid, "", "create_folder", project="../escape", chain_id=sec_ch)
+
+    # 6) Cross-chain slug collision ('skv') creates chain-scoped folder without touching primary P_SKV
+    sec_skv = _bd.act(uid, "", "create_folder", "Secondary SKV", title="Sec SKV", project="skv", chain_id=sec_ch)
+    assert sec_skv["created"] is True
+    assert sec_skv["id"] != "P_SKV"
+    prim_items = _bd.items(uid, include_closed=True, chain_id=prim_ch)
+    prim_projects = {i.get("project") for i in prim_items}
+    assert "chizh-shina" not in prim_projects
+    assert "brand-new-shop" not in prim_projects
+    assert "tire-ops" not in prim_projects
+    prim_skv_folders = [i for i in prim_items if i.get("kind") == "folder" and i.get("project") == "skv"]
+    assert len(prim_skv_folders) == 1
+    assert prim_skv_folders[0]["title"] == "SKV Network"
+
+    # 7) Secondary chain turn with note='pin chizh-shina' also succeeds without 'no folder'
+    turn_res = _bd.apply_turn(
+        uid,
+        user_message="Pin chizh-shina project",
+        note="pin chizh-shina",
+        draft="Pinned chizh-shina.",
+        session_id="mcp",
+        chain_id=sec_ch,
+    )
+    assert turn_res["verdict"] == "pass"
+    assert turn_res["active_project"] == "chizh-shina"
+    assert turn_res["pinned"] is True
+
+

@@ -19,7 +19,7 @@ STATUSES = ("todo", "doing", "blocked", "done", "cancelled", "parked", "expired"
 OPEN = ("todo", "doing", "blocked")
 _CLOSED = ("done", "parked", "cancelled", "expired")
 _OLD_STATUS = {"open": "todo", "in_progress": "doing", "closed": "done", "": "todo"}
-ACTIONS = ("add", "add_subtask", "update", "start", "block", "done", "cancel", "park", "reopen", "remove", "important", "unimportant", "claim", "release", "pin", "unpin", "merge", "move", "cleanup")
+ACTIONS = ("add", "add_subtask", "update", "start", "block", "done", "cancel", "park", "reopen", "remove", "important", "unimportant", "claim", "release", "pin", "unpin", "merge", "move", "cleanup", "create_folder")
 MAX_OPEN_NOTES_PER_FOLDER = 10
 _BOILER = {"ok", "done", "checked", "working", "n/a", "na"}
 _SLUG_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
@@ -34,11 +34,11 @@ MAP_SKV_TEMPLATE = (
 )
 _SKV_TRIGGERS = ("/root/skv-core", "mcp_skv", "graphify", "step_zero", "cube_", "skv.network")
 _TIRE_TRIGGERS = ("шин", "диск", "tire", "rim")
-ALIASES = {"edit": "update", "progress": "start", "undo": "reopen", "subtask": "add_subtask", "close": "done"}
+ALIASES = {"edit": "update", "progress": "start", "undo": "reopen", "subtask": "add_subtask", "close": "done", "new_folder": "create_folder"}
 HINT = ('Board: board_act(action=add|add_subtask|update|start|block|done|park|reopen|remove, item_id, title, text, '
         'priority=1..3, parent_id, waiting_for, result). done needs result=<what was achieved>. Secrets only as [vault:name]. '
         'Recovery tasks cite access:<id>. Closing or removing a task does not remove the access registry.')
-_COLS = {"priority": "INTEGER DEFAULT 2", "parent_id": "TEXT DEFAULT ''", "waiting_for": "TEXT DEFAULT ''",
+_COLS = {"important": "INTEGER DEFAULT 0", "priority": "INTEGER DEFAULT 2", "parent_id": "TEXT DEFAULT ''", "waiting_for": "TEXT DEFAULT ''",
          "result": "TEXT DEFAULT ''", "result_event": "TEXT DEFAULT ''", "created_at": "TEXT DEFAULT ''",
          "created_by": "TEXT DEFAULT ''", "claimed_by": "TEXT DEFAULT ''", "lease_until": "TEXT DEFAULT ''",
          "rev": "INTEGER DEFAULT 0", "project": "TEXT DEFAULT 'inbox'", "pinned": "INTEGER DEFAULT 0",
@@ -168,23 +168,27 @@ def _expire_notes(c, now=None):
 
 def _conn(uid):
     c = _sh.connect(uid)
-    c.execute("CREATE TABLE IF NOT EXISTS board_items (item_id TEXT PRIMARY KEY, kind TEXT, title TEXT, body TEXT, status TEXT, updated_at TEXT, removed INTEGER DEFAULT 0, important INTEGER DEFAULT 0)")
-    c.execute("CREATE TABLE IF NOT EXISTS board_state (id INTEGER PRIMARY KEY CHECK (id=1), session TEXT, recalls INTEGER, last_sent INTEGER, hash TEXT)")
-    c.execute("CREATE TABLE IF NOT EXISTS board_history (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT, action TEXT, text TEXT, ts TEXT)")
-    have = {r[1] for r in c.execute("PRAGMA table_info(board_items)")}
-    if not set(_COLS) <= have:   # one-time v2 migration (additive; old status values mapped, nothing deleted)
-        for k, t in _COLS.items():
-            if k not in have:
-                c.execute(f"ALTER TABLE board_items ADD COLUMN {k} {t}")
-        c.execute("UPDATE board_items SET priority=1 WHERE important=1")
-        c.execute("INSERT INTO board_history (item_id, action, text, ts) VALUES ('*','migrate_v2','statuses open/in_progress/closed -> todo/doing/done',datetime('now'))")
-        c.commit()
-    if c.execute("SELECT 1 FROM board_items WHERE kind='task' AND (status IS NULL OR status IN ('open','in_progress','closed','')) LIMIT 1").fetchone():
-        for o, n in _OLD_STATUS.items():
-            c.execute("UPDATE board_items SET status=? WHERE kind='task' AND coalesce(status,'')=?", (n, o))
-        c.commit()
-    _migrate_projects(c)
-    return c
+    try:
+        c.execute("CREATE TABLE IF NOT EXISTS board_items (item_id TEXT PRIMARY KEY, kind TEXT, title TEXT, body TEXT, status TEXT, updated_at TEXT, removed INTEGER DEFAULT 0, important INTEGER DEFAULT 0)")
+        c.execute("CREATE TABLE IF NOT EXISTS board_state (id INTEGER PRIMARY KEY CHECK (id=1), session TEXT, recalls INTEGER, last_sent INTEGER, hash TEXT)")
+        c.execute("CREATE TABLE IF NOT EXISTS board_history (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT, action TEXT, text TEXT, ts TEXT)")
+        have = {r[1] for r in c.execute("PRAGMA table_info(board_items)")}
+        if not set(_COLS) <= have:   # one-time v2 migration (additive; old status values mapped, nothing deleted)
+            for k, t in _COLS.items():
+                if k not in have:
+                    c.execute(f"ALTER TABLE board_items ADD COLUMN {k} {t}")
+            c.execute("UPDATE board_items SET priority=1 WHERE important=1")
+            c.execute("INSERT INTO board_history (item_id, action, text, ts) VALUES ('*','migrate_v2','statuses open/in_progress/closed -> todo/doing/done',datetime('now'))")
+            c.commit()
+        if c.execute("SELECT 1 FROM board_items WHERE kind='task' AND (status IS NULL OR status IN ('open','in_progress','closed','')) LIMIT 1").fetchone():
+            for o, n in _OLD_STATUS.items():
+                c.execute("UPDATE board_items SET status=? WHERE kind='task' AND coalesce(status,'')=?", (n, o))
+            c.commit()
+        _migrate_projects(c)
+        return c
+    except Exception:
+        c.close()
+        raise
 
 
 def _scrub(uid, text):
@@ -390,13 +394,39 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
             _k = next((r for r in _krows if not eff_chain or _item_visible({"item_id": r[0], "body": r[1], "chain_id": r[2]}, eff_chain, is_primary=is_prim)), None)
             if _k:
                 return {"id": _k[0], "action": action, "idempotent": True, "note": "an item with this key already exists; nothing added"}
+        if action == "create_folder":
+            proj = _clean_project(project)
+            if not proj:
+                raise ValueError("create_folder needs project slug ^[a-z0-9_-]{1,24}$")
+            fid, created = _ensure_project_folder(
+                c, uid, proj, chain_id=eff_chain, title=title, body=text, actor_id=actor_id,
+            )
+            if created:
+                c.execute(
+                    "INSERT INTO board_history (item_id, action, text, ts, actor_id) VALUES (?,?,?,datetime('now'),?)",
+                    (fid, "create_folder", proj, actor_id or ""),
+                )
+                _record_layer_edit(c, "board:" + eff_chain, (actor_id or "").strip(), fid, f"create_folder {proj}")
+                _record_layer_edit(c, "project:" + proj + ":" + eff_chain, (actor_id or "").strip(), fid, f"create_folder {proj}")
+                c.commit()
+            return {
+                "id": fid,
+                "action": "create_folder",
+                "project": proj,
+                "created": created,
+                "idempotent": not created,
+                "note": "folder created" if created else "folder already exists",
+            }
         if action in ("pin", "unpin"):
-            slug = _clean_project(project) or _project_of(c, item_id) or session_project(uid, session_id) or "inbox"
+            if project and not _clean_project(project):
+                raise ValueError("invalid project slug: use ^[a-z0-9_-]{1,24}$")
+            slug = _clean_project(project) or _project_of(c, item_id) or session_project(uid, session_id, chain_id=eff_chain or None) or "inbox"
             want = False if action == "unpin" else True
             if pin is False:
                 want = False
             elif pin is True:
                 want = True
+            c.commit()
             return pin_project(uid, session_id or "s", slug, pin=want, chain_id=eff_chain or None)
         if action == "merge":
             if not item_id:
@@ -422,14 +452,14 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
             if kind == "folder":
                 if not _SLUG_RE.match(proj):
                     raise ValueError("folder needs project slug ^[a-z0-9_-]{1,24}$")
-                item_id = _folder_id(proj)
-                got = c.execute("SELECT item_id, body, coalesce(chain_id, '') FROM board_items WHERE item_id=? AND removed=0", (item_id,)).fetchone()
-                if got:
-                    if eff_chain and not _item_visible({"item_id": got[0], "body": got[1], "chain_id": got[2]}, eff_chain, is_primary=is_prim):
-                        raise ValueError("folder %s belongs to another memory line" % proj)
-                    return {"id": got[0], "action": action, "idempotent": True, "note": "folder already exists"}
+                existing_fid = _find_folder_row(c, uid, proj, chain_id=eff_chain or None)
+                if existing_fid:
+                    return {"id": existing_fid, "action": action, "idempotent": True, "note": "folder already exists"}
+                item_id = _scoped_pin_id(c, _folder_id(proj), eff_chain)
                 title = title or proj
                 text = text or title
+            elif proj and proj != "inbox":
+                _ensure_project_folder(c, uid, proj, chain_id=eff_chain, actor_id=actor_id)
             title, text = _strip_by(title), _strip_by(text)
             if kind == "task" and not override:
                 n_open = _count_open_tasks(c, proj, eff_chain, is_prim)
@@ -464,7 +494,7 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
                 c.execute("UPDATE board_items SET created_by=? WHERE item_id=?", (actor_id, item_id))
             if kind == "folder":
                 _ensure_conn(c, proj, chain_id=eff_chain)
-                if proj != "skv":
+                if proj != "skv" or (eff_chain and not is_prim):
                     _ensure_map_stub(c, proj, chain_id=eff_chain)
             ev = event_id or _latest_event(c)
             try:
@@ -844,31 +874,100 @@ def _row_pinned(c, item_id):
     return bool(row and int(row[0] or 0) == 1)
 
 
+def _scoped_pin_id(c, base_id, chain_id=""):
+    eff = _norm_chain(chain_id)
+    if eff == "session":
+        eff = ""
+    row = c.execute("SELECT coalesce(chain_id, '') FROM board_items WHERE item_id=?", (base_id,)).fetchone()
+    if not row or _norm_chain(row[0]) == eff:
+        return base_id
+    if not eff:
+        return base_id
+    suffix = hashlib.sha1(eff.encode()).hexdigest()[:6]
+    return f"{base_id}_{suffix}"
+
+
+def _find_folder_row(c, uid, slug, chain_id=None):
+    slug = _clean_project(slug)
+    if not slug:
+        return None
+    rows = c.execute(
+        "SELECT item_id, body, coalesce(chain_id, '') FROM board_items "
+        "WHERE removed=0 AND (item_id=? OR (kind='folder' AND lower(coalesce(project,''))=?))",
+        (_folder_id(slug), slug),
+    ).fetchall()
+    if not rows:
+        return None
+    if chain_id in (None, "", "session"):
+        if chain_id == "":
+            for r in rows:
+                if _norm_chain(r[2]) == "":
+                    return r[0]
+            return None
+        return rows[0][0]
+    is_prim = is_primary_chain(uid, chain_id)
+    for r in rows:
+        if _item_visible({"item_id": r[0], "body": r[1], "chain_id": r[2]}, chain_id, is_primary=is_prim):
+            return r[0]
+    return None
+
+
+def _ensure_project_folder(c, uid, slug, chain_id="", title="", body="", actor_id=""):
+    """Ensure a chain-scoped project folder (+ conn + map stub) exists for slug on chain_id.
+    Returns (folder_item_id, created_bool). Never modifies rows of another chain."""
+    slug = _clean_project(slug)
+    if not slug:
+        raise ValueError("folder needs project slug ^[a-z0-9_-]{1,24}$")
+    eff = _norm_chain(chain_id)
+    if eff == "session":
+        eff = ""
+    existing = _find_folder_row(c, uid, slug, chain_id=eff or None)
+    if existing:
+        return existing, False
+    fid = _scoped_pin_id(c, _folder_id(slug), eff)
+    stamp = _stamp_now()
+    ftitle = _strip_by(title) or slug
+    fbody = _strip_by(body) or ftitle
+    c.execute(
+        "INSERT OR REPLACE INTO board_items "
+        "(item_id, kind, title, body, status, updated_at, removed, important, priority, parent_id, project, pinned, created_at, created_by, chain_id) "
+        "VALUES (?,?,?,?, '', ?, 0, 0, 2, '', ?, 1, ?, ?, ?)",
+        (fid, "folder", ftitle, fbody, stamp, slug, stamp, actor_id or "", eff),
+    )
+    _ensure_conn(c, slug, chain_id=eff)
+    if slug != "skv" or (eff and not is_primary_chain(uid, eff)):
+        _ensure_map_stub(c, slug, chain_id=eff)
+    return fid, True
+
+
 def _insert_pin(c, item_id, kind, title, body, project, chain_id=""):
-    row = c.execute("SELECT removed FROM board_items WHERE item_id=?", (item_id,)).fetchone()
+    eff = _norm_chain(chain_id)
+    if eff == "session":
+        eff = ""
+    row = c.execute("SELECT removed, coalesce(chain_id, '') FROM board_items WHERE item_id=?", (item_id,)).fetchone()
     if row:
-        if row[0]:
+        if row[0] and _norm_chain(row[1]) == eff:
             c.execute("UPDATE board_items SET removed=0, pinned=1 WHERE item_id=?", (item_id,))
         return
     stamp = _stamp_now()
     c.execute(
         "INSERT INTO board_items (item_id, kind, title, body, status, updated_at, removed, important, priority, parent_id, project, pinned, created_at, chain_id) "
         "VALUES (?,?,?,?, '', ?, 0, 0, 2, '', ?, 1, ?, ?)",
-        (item_id, kind, title, body, stamp, project, stamp, _norm_chain(chain_id)),
+        (item_id, kind, title, body, stamp, project, stamp, eff),
     )
 
 
 def _ensure_folder_row(c, slug, title, body, chain_id=""):
-    _insert_pin(c, _folder_id(slug), "folder", title, body, slug, chain_id=chain_id)
+    _insert_pin(c, _scoped_pin_id(c, _folder_id(slug), chain_id), "folder", title, body, slug, chain_id=chain_id)
 
 
 def _ensure_conn(c, slug, chain_id=""):
-    _insert_pin(c, _conn_id(slug), "note", "подключения", "подключения: имена сервисов и кто ими владеет", slug, chain_id=chain_id)
+    _insert_pin(c, _scoped_pin_id(c, _conn_id(slug), chain_id), "note", "подключения", "подключения: имена сервисов и кто ими владеет", slug, chain_id=chain_id)
 
 
 def _ensure_map_stub(c, slug, chain_id=""):
     _insert_pin(
-        c, _map_id(slug), "map", slug + " map",
+        c, _scoped_pin_id(c, _map_id(slug), chain_id), "map", slug + " map",
         "цель, части, где файлы, кто что делает, сервисы, решения", slug, chain_id=chain_id,
     )
 
@@ -1087,6 +1186,8 @@ def move_item(uid, item_id, project, actor_id="", chain_id=""):
         if _row_pinned(c, item_id) or row[0] in ("folder", "map"):
             raise ValueError("cannot move pinned/folder/map item %s" % item_id)
         old_proj = row[4] or "inbox"
+        if slug and slug != "inbox":
+            _ensure_project_folder(c, uid, slug, chain_id=eff_chain, actor_id=actor_id)
         stamp = _stamp_now()
         c.execute(
             "UPDATE board_items SET project=?, updated_at=?, rev=coalesce(rev,0)+1 WHERE item_id=?",
@@ -1178,22 +1279,41 @@ def cleanup(uid, ops, actor_id="", chain_id="", key_id="", author_kind="agent", 
 
 
 def pin_project(uid, session_id, project, pin=True, chain_id=None):
-    slug = _clean_project(project)
-    if pin and slug and not _folder_exists(uid, slug, chain_id=chain_id):
-        raise ValueError("no folder %s" % slug)
-    st = _sess_load(uid, session_id)
+    raw_proj = (project or "").strip()
+    slug = _clean_project(raw_proj)
+    if raw_proj and not slug:
+        raise ValueError("invalid project slug: use ^[a-z0-9_-]{1,24}$")
+    eff_chain = _norm_chain(chain_id)
+    if eff_chain == "session":
+        eff_chain = ""
+    folder_created = False
+    if pin and slug and not _folder_exists(uid, slug, chain_id=eff_chain or None):
+        c = _conn(uid)
+        try:
+            fid, folder_created = _ensure_project_folder(c, uid, slug, chain_id=eff_chain)
+            if folder_created:
+                c.execute(
+                    "INSERT INTO board_history (item_id, action, text, ts, actor_id) VALUES (?,?,?,datetime('now'),?)",
+                    (fid, "create_folder", slug, ""),
+                )
+            c.commit()
+        finally:
+            c.close()
+    st = _sess_load(uid, session_id, chain_id=eff_chain or None)
     target = slug or st.get("active_project") or "inbox"
     if pin:
         _sess_save(
             uid, session_id, target,
             st.get("board_h") or "", st.get("turn_n") or 0, st.get("seen") or 0,
             layer_shown=st.get("layer_shown") or 0, pinned=1,
+            chain_id=eff_chain or None,
         )
-        return {"action": "pin", "project": target, "pinned": True}
+        return {"action": "pin", "project": target, "pinned": True, "folder_created": folder_created}
     _sess_save(
         uid, session_id, target,
         st.get("board_h") or "", st.get("turn_n") or 0, st.get("seen") or 0,
         layer_shown=st.get("layer_shown") or 0, pinned=0,
+        chain_id=eff_chain or None,
     )
     return {"action": "unpin", "project": target, "pinned": False}
 
@@ -1276,7 +1396,11 @@ def _folder_exists(uid, slug, chain_id=None):
     slug = _clean_project(slug)
     if not slug:
         return False
-    return _exists(uid, _folder_id(slug), chain_id=chain_id)
+    c = _conn(uid)
+    try:
+        return bool(_find_folder_row(c, uid, slug, chain_id=chain_id))
+    finally:
+        c.close()
 
 
 def _exists(uid, item_id, chain_id=None):
@@ -1372,11 +1496,22 @@ def _mentioned_project(uid, blob, chain_id=None):
     return hits[0].get("project") or "inbox"
 
 
-def session_project(uid, session_id):
+def _sess_key(uid, session_id, chain_id=None):
+    base = session_id or ""
+    eff = _norm_chain(chain_id)
+    if not eff or eff == "session":
+        return base
+    if is_primary_chain(uid, eff):
+        return base
+    return f"{base}::chain:{eff}"
+
+
+def session_project(uid, session_id, chain_id=None):
     try:
+        skey = _sess_key(uid, session_id, chain_id=chain_id)
         c = _conn(uid)
         try:
-            row = c.execute("SELECT active_project FROM board_sess WHERE session=?", (session_id or "",)).fetchone()
+            row = c.execute("SELECT active_project FROM board_sess WHERE session=?", (skey,)).fetchone()
         finally:
             c.close()
         return (row[0] or "") if row else ""
@@ -1431,8 +1566,8 @@ def detect_project(uid, message, search_as, note, prev_project, pinned=False, ch
     parsed = note if isinstance(note, dict) else parse_note(coerce_note(note, ""))
     if parsed.get("op") == "switch" and _folder_exists(uid, parsed.get("project") or "", chain_id=chain_id):
         return parsed["project"]
-    if parsed.get("op") == "pin" and parsed.get("project") and _folder_exists(uid, parsed.get("project") or "", chain_id=chain_id):
-        return parsed["project"]
+    if parsed.get("op") == "pin" and _clean_project(parsed.get("project") or ""):
+        return _clean_project(parsed["project"])
     blob_sa = _as_text(search_as)
     tag = re.search(r"\[project:([a-z0-9_-]{1,24})\]", (blob_sa or "") + " " + (message or ""), re.I)
     if tag and _folder_exists(uid, tag.group(1).lower(), chain_id=chain_id):
@@ -1478,16 +1613,16 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
     ch = _norm_chain(chain_id)
     ch_opt = None if ch in ("", "session") else ch
     is_prim = is_primary_chain(uid, ch_opt) if ch_opt else False
-    prev = session_project(uid, session_id)
-    st = _sess_load(uid, session_id)
+    prev = session_project(uid, session_id, chain_id=ch_opt)
+    st = _sess_load(uid, session_id, chain_id=ch_opt)
     project = detect_project(uid, user_message, search_as, note, prev, pinned=bool(st.get("pinned")), chain_id=ch_opt)
     mutating = parsed["op"] != "noop"
     if mutating and has_agents and (implicit or not (actor_id or "").strip()):
         return _block("IDENTIFY_REQUIRED", code="IDENTIFY_REQUIRED")
     if parsed["op"] == "switch" and not _folder_exists(uid, parsed.get("project") or "", chain_id=ch_opt):
         return _block("no folder %s; create it with board_act action=add kind=folder" % (parsed.get("project") or ""))
-    if parsed["op"] == "pin" and parsed.get("project") and not _folder_exists(uid, parsed.get("project") or "", chain_id=ch_opt):
-        return _block("no folder %s; create it with board_act action=add kind=folder" % (parsed.get("project") or ""))
+    if parsed["op"] == "pin" and parsed.get("project") and not _clean_project(parsed.get("project") or ""):
+        return _block("invalid project slug %s; use ^[a-z0-9_-]{1,24}$" % (parsed.get("project") or ""))
     if parsed["op"] in ("done", "cancel", "update", "merge"):
         if not _exists(uid, parsed["id"], chain_id=ch_opt):
             near = _similar_ids(uid, project, parsed["id"], chain_id=ch_opt)
@@ -1535,8 +1670,8 @@ def commit_note(uid, note, actor_id="", event_id="", session_id="", msg_ref="", 
     parsed = parse_note(note)
     ch = _norm_chain(chain_id)
     ch_opt = None if ch in ("", "session") else ch
-    st = _sess_load(uid, session_id)
-    project = detect_project(uid, user_message, search_as, note, session_project(uid, session_id), pinned=bool(st.get("pinned")), chain_id=ch_opt)
+    st = _sess_load(uid, session_id, chain_id=ch_opt)
+    project = detect_project(uid, user_message, search_as, note, session_project(uid, session_id, chain_id=ch_opt), pinned=bool(st.get("pinned")), chain_id=ch_opt)
     if parsed["op"] == "switch":
         project = parsed["project"] if _folder_exists(uid, parsed["project"], chain_id=ch_opt) else project
         if st.get("pinned") and project:
@@ -1657,12 +1792,14 @@ def _map_debt(rows, project):
 def project_folder_line(uid, project, chain_id=None):
     rows = [i for i in items(uid, True, chain_id=chain_id) if (i.get("project") or "inbox") == project]
     folder = next((i for i in rows if i.get("kind") == "folder"), None)
+    mp = next((i for i in rows if i.get("item_id") == _map_id(project)), None) or next((i for i in rows if i.get("kind") == "map"), None)
+    mid = (mp or {}).get("item_id") or _map_id(project)
     title = (folder or {}).get("title") or project
     tasks = [i for i in rows if i.get("kind") == "task" and i.get("status") in OPEN]
     notes = [i for i in rows if i.get("kind") == "note" and not int(i.get("pinned") or 0) and i.get("status") not in _CLOSED]
-    line = "%s (%s) | map:%s | open:%d tasks, %d notes" % (project, title, _map_id(project), len(tasks), len(notes))
+    line = "%s (%s) | map:%s | open:%d tasks, %d notes" % (project, title, mid, len(tasks), len(notes))
     if len(line.encode()) > 170:
-        line = "%s | map:%s | open:%d tasks, %d notes" % (project, _map_id(project), len(tasks), len(notes))
+        line = "%s | map:%s | open:%d tasks, %d notes" % (project, mid, len(tasks), len(notes))
     return line
 
 
@@ -1671,8 +1808,8 @@ def folder_view(uid, project, compact=False, chain_id=None, now=None):
     open_items = [i for i in all_items if i.get("status") not in _CLOSED and not _is_expired(i.get("expires_at"), now=now)]
     rows = [i for i in all_items if (i.get("project") or "inbox") == project]
     folder = next((i for i in rows if i.get("kind") == "folder"), None)
-    mp = next((i for i in rows if i.get("item_id") == _map_id(project)), None)
-    conn = next((i for i in rows if i.get("item_id") == _conn_id(project)), None)
+    mp = next((i for i in rows if i.get("item_id") == _map_id(project)), None) or next((i for i in rows if i.get("kind") == "map"), None)
+    conn = next((i for i in rows if i.get("item_id") == _conn_id(project)), None) or next((i for i in rows if (i.get("item_id") or "").startswith(_conn_id(project) + "_")), None)
     t_cap = 5 if compact else 12
     c_cap = 2 if compact else 3
     tasks = [i for i in rows if i.get("kind") == "task" and i.get("status") in OPEN][:t_cap]
@@ -1818,7 +1955,7 @@ def project_version(uid, project, chain_id=None):
     for item in sorted(items(uid, True, chain_id=chain_id), key=lambda r: r.get("item_id") or ""):
         if (item.get("project") or "inbox") != proj:
             continue
-        if item.get("kind") in ("folder", "map") or item.get("item_id") == _conn_id(proj):
+        if item.get("kind") in ("folder", "map") or item.get("item_id") == _conn_id(proj) or (item.get("item_id") or "").startswith(_conn_id(proj) + "_"):
             canon.append({k: item.get(k) if item.get(k) is not None else "" for k in _HASH_FIELDS})
     sk = ""
     try:
@@ -1836,9 +1973,10 @@ def project_version(uid, project, chain_id=None):
     return hashlib.sha1(raw.encode()).hexdigest()[:8]
 
 
-def _sess_load(uid, session_id):
+def _sess_load(uid, session_id, chain_id=None):
     empty = {"active_project": "", "board_h": "", "turn_n": 0, "seen": 0, "layer_shown": 0, "pinned": 0, "layer_base": 0, "proj_h": ""}
     try:
+        skey = _sess_key(uid, session_id, chain_id=chain_id)
         c = _conn(uid)
         try:
             cols = {r[1] for r in c.execute("PRAGMA table_info(board_sess)")}
@@ -1848,7 +1986,7 @@ def _sess_load(uid, session_id):
                     fields.append(opt)
             row = c.execute(
                 "SELECT " + ", ".join(fields) + " FROM board_sess WHERE session=?",
-                (session_id or "",),
+                (skey,),
             ).fetchone()
         finally:
             c.close()
@@ -1869,8 +2007,9 @@ def _sess_load(uid, session_id):
     }
 
 
-def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, pinned=None, layer_base=None, proj_h=None):
-    prev = _sess_load(uid, session_id)
+def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, pinned=None, layer_base=None, proj_h=None, chain_id=None):
+    skey = _sess_key(uid, session_id, chain_id=chain_id)
+    prev = _sess_load(uid, session_id, chain_id=chain_id)
     pin_v = int(prev.get("pinned") or 0) if pinned is None else (1 if pinned else 0)
     base_v = int(prev.get("layer_base") or 0) if layer_base is None else int(layer_base or 0)
     proj_v = (prev.get("proj_h") or "") if proj_h is None else (proj_h or "")
@@ -1880,22 +2019,22 @@ def _sess_save(uid, session_id, project, version, turn_n, seen, layer_shown=0, p
         if "proj_h" in cols and "layer_base" in cols:
             c.execute(
                 "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown, pinned, layer_base, proj_h) VALUES (?,?,?,?,?,?,?,?,?)",
-                (session_id or "", project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0), pin_v, base_v, proj_v),
+                (skey, project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0), pin_v, base_v, proj_v),
             )
         elif "pinned" in cols:
             c.execute(
                 "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown, pinned) VALUES (?,?,?,?,?,?,?)",
-                (session_id or "", project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0), pin_v),
+                (skey, project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0), pin_v),
             )
         elif "layer_shown" in cols:
             c.execute(
                 "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen, layer_shown) VALUES (?,?,?,?,?,?)",
-                (session_id or "", project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0)),
+                (skey, project or "", version or "", int(turn_n), int(seen), int(layer_shown or 0)),
             )
         else:
             c.execute(
                 "INSERT OR REPLACE INTO board_sess (session, active_project, board_h, turn_n, seen) VALUES (?,?,?,?,?)",
-                (session_id or "", project or "", version or "", int(turn_n), int(seen)),
+                (skey, project or "", version or "", int(turn_n), int(seen)),
             )
         c.commit()
     finally:
@@ -1910,7 +2049,7 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
             eff_chain = ""
         ver = board_version(uid, chain_id=chain_id, now=now)
         pver = project_version(uid, project, chain_id=chain_id)
-        st = _sess_load(uid, session_id)
+        st = _sess_load(uid, session_id, chain_id=eff_chain or None)
         n = int(st["turn_n"]) + 1
         seen = int(st["seen"])
         is_step_one = (not seen) or bool(compressed)
@@ -1945,6 +2084,7 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
             uid, session_id, project, ver, n, 1,
             layer_shown=layer_shown, pinned=st.get("pinned") or 0,
             layer_base=layer_base, proj_h=pver,
+            chain_id=eff_chain or None,
         )
 
         out = {
@@ -2016,8 +2156,8 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
     if blocked:
         return blocked
     note_n = coerce_note(note, source)
-    st = _sess_load(uid, session_id)
-    project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id), pinned=bool(st.get("pinned")), chain_id=ch_opt)
+    st = _sess_load(uid, session_id, chain_id=ch_opt)
+    project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id, chain_id=ch_opt), pinned=bool(st.get("pinned")), chain_id=ch_opt)
     wrote = None
     note_op = parse_note(note_n).get("op")
     if ok_saved and (saving or note_op not in ("noop", "", None)):
@@ -2070,8 +2210,8 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
             if isinstance(wrote, dict) and wrote.get("error"):
                 payload["board_error"] = wrote["error"]
         note_n = coerce_note(note, source)
-        st = _sess_load(uid, session_id)
-        project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id), pinned=bool(st.get("pinned")), chain_id=ch_opt)
+        st = _sess_load(uid, session_id, chain_id=ch_opt)
+        project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id, chain_id=ch_opt), pinned=bool(st.get("pinned")), chain_id=ch_opt)
         payload.update(slice_for(
             uid, session_id, project,
             compressed=bool(compressed) or str(context_state or "").lower() in ("compressed", "compacted", "reset"),

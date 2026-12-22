@@ -150,6 +150,7 @@ class T149FeedbackFixesTests(unittest.TestCase):
         self.assertEqual(resp.get("layer_mode"), "step_one")
 
     def test_board_list_forwards_project_filter_and_trimmed_msg_accurate(self):
+        import mcp_skv as _m  # noqa: F401 - ensures tools_board.bind() has run
         import tools_board as tb
         import common as cm
         captured = {}
@@ -165,6 +166,32 @@ class T149FeedbackFixesTests(unittest.TestCase):
         big = {"a": "x" * 50000}
         trimmed = cm._dumps(big, limit=200)
         self.assertNotIn("detail/page", trimmed)
+
+    def test_cube_search_supports_cyrillic_and_034_threshold_and_hides_const_noise(self):
+        import mcp_skv as m
+        raw = {
+            "results": [
+                {"cube_id": "cube_const_05_v1", "title": "const", "topic": "const", "content": "old", "score": 0.4},
+                {"cube_id": "cube_const_05_v2", "title": "const", "topic": "const", "content": "new", "score": 0.4},
+                {"cube_id": "cube_abc123", "title": "Опыт создания кубов", "topic": "кубы", "content": "Метод создания куба опыта", "score": 0.65},
+            ]
+        }
+        with mock.patch.object(m, "_caller_id", return_value="u@example.com"), \
+             mock.patch.object(m, "_cube_authors", return_value={}):
+            ranked = m._rank_cubes("метод создания кубов", raw)
+            self.assertEqual(ranked["n"], 1)
+            self.assertEqual(ranked["results"][0]["cube_id"], "cube_abc123")
+            self.assertEqual(ranked["hidden_superseded_versions"], [])
+
+            # Cross-language vector fallback (Russian query -> English cube with strong vector score)
+            raw_xlang = {
+                "results": [
+                    {"cube_id": "cube_en1", "title": "harvesting and authoring cubes", "topic": "cubes", "content": "Turn rework into compact cubes", "score": 0.72},
+                ]
+            }
+            ranked_x = m._rank_cubes("как писать кубы опыта", raw_xlang)
+            self.assertEqual(ranked_x["n"], 1)
+            self.assertEqual(ranked_x["results"][0]["cube_id"], "cube_en1")
 
 
 if __name__ == "__main__":

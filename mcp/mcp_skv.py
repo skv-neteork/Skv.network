@@ -3301,8 +3301,11 @@ def _stem(w: str) -> str:
     return _SYN.get(w[:5], w[:5])
 
 
+_CUBE_WORD_RE = re.compile(r"[a-zа-яё0-9]+")
+
+
 def _expand_q(q: str) -> str:
-    ws = re.findall(r"[a-z0-9]+", (q or "").lower())
+    ws = _CUBE_WORD_RE.findall((q or "").lower())
     if any(_stem(w) == "creat" for w in ws) and not {"author", "create"} <= set(ws):
         return q + " create author"
     return q
@@ -3310,12 +3313,12 @@ def _expand_q(q: str) -> str:
 
 def _rank_cubes(q: str, d: dict) -> dict:
     res = d.get("results") or []
-    qw = {w for w in re.findall(r"[a-z0-9]+", q.lower()) if len(w) > 2 and w not in _STOP}
+    qw = {w for w in _CUBE_WORD_RE.findall((q or "").lower()) if len(w) > 2 and w not in _STOP}
     qstem = {_stem(w) for w in qw}
     def rel(c):
         txt = " ".join(str(c.get(k) or "") for k in ("title", "topic", "content")).lower()
         head = " ".join(str(c.get(k) or "") for k in ("title", "topic")).lower()
-        ws = set(re.findall(r"[a-z0-9]+", txt)); hs = set(re.findall(r"[a-z0-9]+", head))
+        ws = set(_CUBE_WORD_RE.findall(txt)); hs = set(_CUBE_WORD_RE.findall(head))
         ws = {_stem(w) for w in ws}; hs = {_stem(w) for w in hs}
         hit = sum(1 for s in qstem if any(w.startswith(s) for w in ws))
         hh = sum(1 for s in qstem if any(w.startswith(s) for w in hs))
@@ -3330,7 +3333,10 @@ def _rank_cubes(q: str, d: dict) -> dict:
         c["_base"], c["_ver"] = base, ver
         if base not in best or ver > best[base]["_ver"]:
             best[base] = c
-    superseded = [c.get("cube_id") for c in res if best.get(c["_base"]) is not c]
+    superseded = [
+        c.get("cube_id") for c in res
+        if best.get(c["_base"]) is not c and not str(c.get("cube_id") or "").startswith("cube_const_")
+    ]
     ranked = []
     for c in best.values():
         r = rel(c)
@@ -3338,9 +3344,14 @@ def _rank_cubes(q: str, d: dict) -> dict:
         ranked.append(c)
     ranked.sort(key=lambda c: (c["relevance"], float(c.get("score") or 0)), reverse=True)
     top = ranked[0]["relevance"] if ranked else 0
-    # stricter (25.10): off-topic cubes were shown on one shared word; need >=0.5, >=0.7 of the best and >=2 matched stems
-    _mh = 2 if len(qstem) >= 2 else 1
-    keep = [c for c in ranked if c["relevance"] >= 0.5 and c["relevance"] >= 0.7 * top and c.get("_hits", 0) >= _mh][:5]
+    # Lexical match (threshold 0.34, >=1 stem) OR strong cross-language vector match (score >= 0.55)
+    keep = [
+        c for c in ranked
+        if (
+            (c["relevance"] >= 0.34 and c["relevance"] >= 0.7 * top and c.get("_hits", 0) >= 1)
+            or (top < 0.34 and float(c.get("score") or 0) >= 0.55)
+        )
+    ][:5]
     for c in ranked:
         c.pop("_hits", None)
     me = _caller_id().lower()

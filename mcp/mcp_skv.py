@@ -2251,7 +2251,7 @@ def _turn_user_and_chain():
     return user, chain
 
 
-def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap="", note="-", msg_ref="", answer=""):
+def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap="", note="-", msg_ref="", answer="", context_reset=False):
     """Fact diet, window, duties, desk and next_step. After _bl_add so the language rule is visible. Never fails the turn."""
     try:
         o = json.loads(res) if isinstance(res, str) else res
@@ -2275,6 +2275,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "source_event_ids": source_event_ids or "",
             "compressed": bool(compressed),
             "compressed_at": str(compressed_at or ""),
+            "context_reset": bool(context_reset),
             "used_fact_ids": used_fact_ids or "",
             "used_ids": used_ids or "",
             "l1_just_saved": bool(str(l1_summary or "").strip()),
@@ -2344,7 +2345,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         pass
     if isinstance(o, dict):
         o.pop("_mem_v2_done", None)
-        if str(answer or "").strip():
+        if str(answer or "").strip() and not context_reset:
             try:
                 from app.turn_layer import SECOND_TURN_STRIP_KEYS as _ST_KEYS
                 for _k in _ST_KEYS:
@@ -2771,13 +2772,21 @@ def _const_pages(consent: bool, limit: int = 8800) -> list:
 def _udb():
     import sqlite3, os as _os
     uid = _caller_id()
-    base = uid.replace("@", "").replace(".", "")
+    _u_ch, _ch = _turn_user_and_chain()
+    uid_eff = _u_ch or uid
+    base = uid_eff.replace("@", "").replace(".", "")
     for n in (base, base.replace("+", "")):
         p = "/data/skv/metadata_store/%s.db" % n
         if n and _os.path.exists(p):
             try:
                 c = sqlite3.connect("file:%s?mode=ro" % p, uri=True, timeout=5)
                 c.execute("SELECT 1 FROM event_metadata LIMIT 1")
+                if _ch:
+                    try:
+                        from app import memory_lines as _ml
+                        _ml.shadow_conn(c, uid_eff, _ch)
+                    except Exception:
+                        pass
                 return c
             except Exception:
                 continue
@@ -3455,11 +3464,14 @@ def _board_gate(user_message, note, session_id, search_as, agent_token, saving, 
         implicit = (not str(agent_token or "").strip()) or bool(who.get("implicit"))
         has_agents = bool(who.get("multi") or who.get("soft_identify"))
         actor = "" if implicit else (who.get("actor_id") or "")
-        return _bd.gate_note(
+        _blk = _bd.gate_note(
             uid, note, saving=saving, source=source, implicit=implicit, has_agents=has_agents,
             actor_id=actor, user_message=user_message, search_as=search_as, session_id=session_id or "mcp",
             chain_id=info.get("chain_id") or "",
         )
+        if isinstance(_blk, dict) and _blk.get("code") == "NOTE_CAP":
+            return None
+        return _blk
     except Exception as exc:
         print("[board] gate skipped: %s" % type(exc).__name__, flush=True)
         return None
@@ -4067,7 +4079,7 @@ _SCHEMA_DROP_PROPS = {
     "turn": {
         "compact", "answer", "draft_summary", "query", "used_fact_ids",
         "context_compacted", "context_compressed_at", "last_seal", "event_id",
-        "lines", "source_event_ids", "profile_review", "verbose", "kind",
+        "lines", "verbose", "kind",
         "l1_task", "reminder_status", "associations", "duty_status",
     },
     "memory_search": {
@@ -4079,6 +4091,12 @@ _SCHEMA_DROP_PROPS = {
 _SCHEMA_PROP_DESC = {
     "turn": {
         "profile": "String or list of strings (adds, optional RULE:/DECISION:/FACT:/PROHIBITION:/PREFERENCE:/IDENTITY: prefix) or {op: add|supersede|retract|confirm|dismiss, ...} objects.",
+        "profile_review": "With l2_summary: JSON {\"ops\":[...]} or {\"no_changes\":true,\"reason\":\"<why, >=20 chars>\"}; required after the first 3 L2 (else L2 rejected).",
+        "source_event_ids": "Optional comma-separated event IDs covered by l1_summary or l2_summary.",
+        "search_as": "3-8 word semantic query for short user replies (e.g. 'go'/'yes') or '-' for filler.",
+        "recap": "Missed turns to catch up (string or list of {ref, user, answer}) or short turn summary.",
+        "context_state": "Set 'lost' after context loss to trigger recovery.",
+        "context_reset": "Set true after context compaction to receive the full step_one recovery package (ignores compressed=true).",
     },
 }
 

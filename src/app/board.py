@@ -1670,7 +1670,7 @@ def gate_note(uid, note, saving=False, source="", implicit=False, has_agents=Fal
         c = _conn(uid)
         try:
             if _count_open_notes(c, target, ch_opt or "", is_prim) >= MAX_OPEN_NOTES_PER_FOLDER and not _dup_note(c, target, parsed.get("text") or "", ch_opt or "", is_prim):
-                return _block(_note_cap_hint(c, target, parsed.get("text") or "", ch_opt or "", is_prim))
+                return _block(_note_cap_hint(c, target, parsed.get("text") or "", ch_opt or "", is_prim), code="NOTE_CAP")
         finally:
             c.close()
     return None
@@ -2217,13 +2217,24 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
         ch_opt = None if _norm_chain(chain_id) in ("", "session") else _norm_chain(chain_id)
         note_op = parse_note(coerce_note(note, source)).get("op")
         if (saved and saving) or (context and note_op not in ("noop", "", None)):
-            wrote = commit_note(
-                uid, note, actor_id=actor_id, event_id=event_id or payload.get("event_id") or "",
-                session_id=session_id, msg_ref=msg_ref, user_message=user_message, search_as=search_as,
-                chain_id=chain_id, key_id=key_id, author_kind=author_kind, source=source,
+            _cap_blk = gate_note(
+                uid, note, saving=saving, source=source, implicit=implicit, has_agents=has_agents,
+                actor_id=actor_id, user_message=user_message, search_as=search_as,
+                session_id=session_id, chain_id=chain_id,
             )
-            if isinstance(wrote, dict) and wrote.get("error"):
-                payload["board_error"] = wrote["error"]
+            if isinstance(_cap_blk, dict) and _cap_blk.get("code") == "NOTE_CAP":
+                payload["board_note_warning"] = (
+                    str(_cap_blk.get("reason") or "folder note cap reached")
+                    + " | Organize inbox into project folders via board(action='move', ...) or close/merge stale notes."
+                )
+            else:
+                wrote = commit_note(
+                    uid, note, actor_id=actor_id, event_id=event_id or payload.get("event_id") or "",
+                    session_id=session_id, msg_ref=msg_ref, user_message=user_message, search_as=search_as,
+                    chain_id=chain_id, key_id=key_id, author_kind=author_kind, source=source,
+                )
+                if isinstance(wrote, dict) and wrote.get("error"):
+                    payload["board_error"] = wrote["error"]
         note_n = coerce_note(note, source)
         st = _sess_load(uid, session_id, chain_id=ch_opt)
         project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id, chain_id=ch_opt), pinned=bool(st.get("pinned")), chain_id=ch_opt)

@@ -807,11 +807,14 @@ def _board_gate(key, user, note, saving, source, agent_token, session_id, user_m
         uid = who["uid"] or user or ""
         if not uid:
             return None
-        return _bd.gate_note(
+        _blk = _bd.gate_note(
             uid, note, saving=saving, source=source, implicit=who["implicit"], has_agents=who["has_agents"],
             actor_id=who["actor"], user_message=user_message, search_as=search_as, session_id=session_id or "rest",
             chain_id=who.get("chain") or "",
         )
+        if isinstance(_blk, dict) and _blk.get("code") == "NOTE_CAP":
+            return None
+        return _blk
     except Exception as exc:
         print("[board] gate skipped: %s" % type(exc).__name__, flush=True)
         return None

@@ -211,11 +211,10 @@ def _apply_friction(resp, line):
     resp["duties"] = out
 
 
-def _seal_mark(resp, show):
+def _seal_mark(resp, show, mark="[L1 ✗]"):
     seal = resp.get("seal")
     if not isinstance(seal, str) or "SKV" not in seal:
         return
-    mark = "[L1 ✗]"
     if show:
         if mark not in seal:
             resp["seal"] = seal.rstrip() + " " + mark
@@ -1225,10 +1224,10 @@ def _nag_l2(resp, ctx, db, user, session, turn_no, cooldown, limit, rows=None, s
     _save(db, user, sess, "l2", row)
     if show:
         _apply_l2_friction(resp, l2_friction_line(row["ignored"], _pending_n2(resp)))
-        _seal_mark(resp, int(row["ignored"]) >= 3)
+        _seal_mark(resp, int(row["ignored"]) >= 3, mark="[L2 ✗]")
     else:
         _clear_l2(resp, auto=False)
-        _seal_mark(resp, False)
+        _seal_mark(resp, int(row["ignored"]) >= 3, mark="[L2 ✗]")
     return _present(resp, ctx)
 
 

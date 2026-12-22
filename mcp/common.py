@@ -115,7 +115,7 @@ def _dumps(obj: Any, limit: int = RESP_LIMIT) -> str:
     if len(s) > ceiling:
         if ceiling > limit:
             return s
-        s = s[:limit] + "…(trimmed; use detail/page params)"
+        s = s[:limit] + "…(trimmed; narrow with status/project/query filters)"
     return s
 
 

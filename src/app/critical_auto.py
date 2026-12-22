@@ -20,11 +20,29 @@ _NAME = re.compile(r"(?i:меня зовут|зовут|его зовут|её �
 _STOP_NAMES = {"I", "The", "A", "Ok", "Okay"}
 _JUNK_EMAIL_HOST = {"example.com", "example.org", "example.net", "test.com", "localhost"}
 _JUNK_URL = re.compile(r"example\.com|localhost|nssurge|surge", re.I)
-_JUNK_PHONE = re.compile(r"ticket|тикет|firstvds", re.I)
+_JUNK_PHONE = re.compile(r"ticket|тикет|firstvds|координат|широт|долгот|\bgps\b|\blat\b|\blon\b|\blng\b", re.I)
+
+
+def _is_valid_phone(value, context=""):
+    raw = (value or "").strip()
+    if not raw:
+        return False
+    if raw.count("(") != raw.count(")"):
+        return False
+    if "." in raw:
+        # Decimal fractions (GPS coords like 51.325461, versions, metrics) are not phone numbers.
+        # Only dot-separated phone formats like 800.555.1234 (2+ dots, 2-4 digits per group) are allowed.
+        if raw.count(".") < 2 or re.search(r"\d+\.\d{5,}", raw):
+            return False
+        if not re.fullmatch(r"\+?\d{1,4}(?:\.\d{2,4}){2,3}", raw):
+            return False
+    if _JUNK_PHONE.search(context or ""):
+        return False
+    return True
 
 
 def is_junk(kind, value, context=""):
-    """Placeholder mail, ticket phones, and example or surge links are not critical facts."""
+    """Placeholder mail, ticket phones, GPS coords, and example or surge links are not critical facts."""
     kind = (kind or "").strip().lower()
     value = value or ""
     if kind == "email":
@@ -32,7 +50,7 @@ def is_junk(kind, value, context=""):
         host = host.strip(".")
         if local == "test" or host in _JUNK_EMAIL_HOST:
             return True
-    if kind == "phone" and _JUNK_PHONE.search(context or ""):
+    if kind == "phone" and not _is_valid_phone(value, context):
         return True
     if kind == "link" and _JUNK_URL.search(value):
         return True
@@ -40,7 +58,16 @@ def is_junk(kind, value, context=""):
 
 
 def _ctx(text, m, width=40):
-    a, b = max(0, m.start() - width), min(len(text), m.end() + width)
+    n = len(text)
+    a, b = max(0, m.start() - width), min(n, m.end() + width)
+    if a > 0 and not text[a - 1].isspace():
+        sp = text.find(" ", a, m.start())
+        if sp != -1:
+            a = sp + 1
+    if b < n and not text[b].isspace():
+        sp = text.rfind(" ", m.end(), b)
+        if sp != -1:
+            b = sp
     return re.sub(r"\s+", " ", text[a:b]).strip()
 
 
@@ -95,9 +122,13 @@ def ensure(conn):
         conn.execute("ALTER TABLE critical_auto ADD COLUMN demoted INTEGER DEFAULT 0")
     except sqlite3.OperationalError:
         pass
+    try:
+        conn.execute("ALTER TABLE critical_auto ADD COLUMN chain_id TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
 
 
-def capture(conn, event_id, time_str, text, max_per_turn=8):
+def capture(conn, event_id, time_str, text, max_per_turn=8, chain_id=""):
     """Server FALLBACK only: skipped when the agent marked critical facts itself (>>> in the turn)."""
     if ">>>" in (text or ""):
         return 0
@@ -105,10 +136,16 @@ def capture(conn, event_id, time_str, text, max_per_turn=8):
     if not facts:
         return 0
     ensure(conn)
+    ch = (chain_id or "").strip()
+    if ch == "session":
+        ch = ""
     for kind, value, ctx in facts:
-        conn.execute("""INSERT INTO critical_auto (key, kind, value, context, event_id, time_str) VALUES (?,?,?,?,?,?)
-                        ON CONFLICT(key) DO UPDATE SET hits = hits + 1, time_str = excluded.time_str""",
-                     (_norm(kind, value), kind, value[:200], ctx[:160], event_id, time_str))
+        base_key = _norm(kind, value)
+        row_key = f"{ch}::{base_key}" if ch else base_key
+        conn.execute("""INSERT INTO critical_auto (key, kind, value, context, event_id, time_str, chain_id) VALUES (?,?,?,?,?,?,?)
+                        ON CONFLICT(key) DO UPDATE SET hits = hits + 1, time_str = excluded.time_str,
+                        chain_id = CASE WHEN COALESCE(critical_auto.chain_id,'')='' THEN excluded.chain_id ELSE critical_auto.chain_id END""",
+                     (row_key, kind, value[:200], ctx[:160], event_id, time_str, ch))
     try:
         from app import source_links as _sl; _sl.link_all(conn)
     except Exception as _e:
@@ -116,13 +153,23 @@ def capture(conn, event_id, time_str, text, max_per_turn=8):
     return len(facts)
 
 
-def lines(conn, limit=200):
+def lines(conn, limit=200, chain_id=None):
+    ch = (chain_id or "").strip()
+    if ch == "session":
+        ch = ""
     try:
         try:
-            rows = conn.execute(
-                "SELECT kind, value, context, time_str FROM critical_auto WHERE coalesce(demoted,0)=0 ORDER BY time_str DESC, rowid DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if ch:
+                rows = conn.execute(
+                    "SELECT kind, value, context, time_str FROM critical_auto "
+                    "WHERE coalesce(demoted,0)=0 AND coalesce(chain_id,'')=? ORDER BY time_str DESC, rowid DESC LIMIT ?",
+                    (ch, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT kind, value, context, time_str FROM critical_auto WHERE coalesce(demoted,0)=0 ORDER BY time_str DESC, rowid DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
         except sqlite3.OperationalError:
             rows = conn.execute(
                 "SELECT kind, value, context, time_str FROM critical_auto ORDER BY time_str DESC, rowid DESC LIMIT ?",

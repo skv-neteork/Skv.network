@@ -48,7 +48,7 @@ def _step_duty_kind(duty):
     s = text.strip()
     if not s:
         return "other"
-    m = _OVERDUE_RULE_RE.match(s)
+    m = _OVERDUE_RULE_RE.search(s)
     if m:
         return m.group(1).lower()
     low = s.lower()
@@ -84,7 +84,7 @@ def _rule_overdue_counts(resp):
         for r in items:
             if not isinstance(r, str):
                 continue
-            m = _OVERDUE_RULE_RE.match(r.strip())
+            m = _OVERDUE_RULE_RE.search(r.strip())
             if m and m.group(2):
                 k = m.group(1).lower()
                 counts[k] = max(int(counts.get(k) or 0), int(m.group(2)))

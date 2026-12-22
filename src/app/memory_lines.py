@@ -372,8 +372,16 @@ def _shadow(conn, ctx):
     conn.execute("CREATE INDEX temp._ln_vis_e ON _ln_vis(eid)")
     conn.execute("CREATE TEMP VIEW event_metadata AS SELECT rowid AS rowid, * FROM main.event_metadata WHERE rowid IN (SELECT r FROM temp._ln_vis)")
     if "critical_auto" in have:
-        conn.execute("CREATE TEMP VIEW critical_auto AS SELECT rowid AS rowid, * FROM main.critical_auto c "
-                     "WHERE c.event_id IN (SELECT eid FROM temp._ln_vis) OR (c.event_id IS NULL AND _ln_main())")
+        _cca = {r[1] for r in conn.execute("PRAGMA main.table_info(critical_auto)")}
+        if "chain_id" in _cca and me:
+            conn.execute(
+                "CREATE TEMP VIEW critical_auto AS SELECT rowid AS rowid, * FROM main.critical_auto c "
+                "WHERE (CASE WHEN COALESCE(c.chain_id,'') != '' THEN (c.chain_id = _ln_me()) "
+                "ELSE (c.event_id IN (SELECT eid FROM temp._ln_vis) OR (c.event_id IS NULL AND _ln_main())) END)"
+            )
+        else:
+            conn.execute("CREATE TEMP VIEW critical_auto AS SELECT rowid AS rowid, * FROM main.critical_auto c "
+                         "WHERE c.event_id IN (SELECT eid FROM temp._ln_vis) OR (c.event_id IS NULL AND _ln_main())")
     if "summary_l1" in have:
         _c1 = {r[1] for r in conn.execute("PRAGMA main.table_info(summary_l1)")}
         if {"from_rowid", "to_rowid"} <= _c1:
@@ -395,6 +403,22 @@ def _shadow(conn, ctx):
         conn.execute("CREATE TEMP VIEW summary_l2_blocks AS SELECT * FROM main.summary_l2_blocks b WHERE " + _p2)
     if "summary_l2" in have:
         conn.execute("CREATE TEMP VIEW summary_l2 AS SELECT rowid AS rowid, * FROM main.summary_l2 WHERE _ln_main()")
+
+
+def shadow_conn(conn, user_id, chain_id):
+    """Apply chain-scoped TEMP VIEW shadowing on an already-open ro connection (e.g. MCP process)."""
+    ch = str(chain_id or "").strip()
+    uid = str(user_id or "").strip()
+    if conn is None or not uid or not ch or ch == "session":
+        return conn
+    try:
+        mc = main_chain(uid) or ""
+        ctx = make_ctx({"user_id": uid, "chain_id": ch, "main_chain": mc})
+        if ctx is not None:
+            _shadow(conn, ctx)
+    except Exception as e:
+        print(f"[lines] shadow_conn error: {e}", flush=True)
+    return conn
 
 
 def _connect(database, *a, **k):

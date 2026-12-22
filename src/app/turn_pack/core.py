@@ -675,7 +675,7 @@ _STEP_URGENCY = {
     "draft_summary": 30,
 }
 _OVERDUE_RULE_RE = re.compile(
-    r"(?i)^overdue\s+duty\s+(l1|l2|profile|cube|vote|sensitive|critical)\b(?:\s*\(reminded\s+(\d+)\s+times\))?"
+    r"(?i)\boverdue\s+duty\s+(l1|l2|profile|cube|vote|sensitive|critical)\b(?:\s*\(reminded\s+(\d+)\s+times\))?"
 )
 _HANG_PATTERNS = (
     re.compile(r"(?i)\breminded\s+(\d+)\s+times\b"),
@@ -717,7 +717,7 @@ def _collect_step_duties(resp, closed_duty=None):
     for d in flat:
         if isinstance(d, dict) and d.get("id") == "duty_rules":
             for r in d.get("rules") or []:
-                if isinstance(r, str) and _OVERDUE_RULE_RE.match(r.strip()):
+                if isinstance(r, str) and _OVERDUE_RULE_RE.search(r.strip()):
                     rk = _step_duty_kind(r)
                     ck = _canon_kind(rk)
                     if rk != "other" and not closed.get(ck):
@@ -890,6 +890,8 @@ def _load_sess(db, user, session):
         "last_l1_msg_key": str((raw_seen or {}).get("last_l1_msg_key") or "") if isinstance(raw_seen, dict) else "",
         "housekeeping_cooldown_until": int((raw_seen or {}).get("housekeeping_cooldown_until") or 0) if isinstance(raw_seen, dict) else 0,
         "housekeeping_last_ack_at": float((raw_seen or {}).get("housekeeping_last_ack_at") or 0) if isinstance(raw_seen, dict) else 0,
+        "l2_pkg_sig": str((raw_seen or {}).get("l2_pkg_sig") or "") if isinstance(raw_seen, dict) else "",
+        "l2_pkg_turn": int((raw_seen or {}).get("l2_pkg_turn") or 0) if isinstance(raw_seen, dict) else 0,
     }, True
 
 
@@ -956,6 +958,10 @@ def _seen_blob(st):
             blob["housekeeping_cooldown_until"] = int(st.get("housekeeping_cooldown_until") or 0)
         if st.get("housekeeping_last_ack_at"):
             blob["housekeeping_last_ack_at"] = float(st.get("housekeeping_last_ack_at") or 0)
+        if st.get("l2_pkg_sig"):
+            blob["l2_pkg_sig"] = str(st.get("l2_pkg_sig") or "")[:32]
+        if st.get("l2_pkg_turn"):
+            blob["l2_pkg_turn"] = int(st.get("l2_pkg_turn") or 0)
         return blob
     return list(st.get("seen") or [])[-_SEEN_CAP:]
 
@@ -1628,13 +1634,15 @@ def _finish(resp, ctx):
     if _l1_just_here and _l1_msg_key:
         st["last_l1_msg_key"] = _l1_msg_key
     slot = {}
+    _pre_defer_sd = dict(resp.get("summary_due") or {}) if isinstance(resp.get("summary_due"), dict) else {}
+    _ctx_reset = bool(ctx.get("context_reset"))
     try:
         from app.turn_layer import cadence_slot, auto_step_one, defer_summary_on_heavy_slot, suppress_same_turn_summary_due
         auto = auto_step_one(
             st, recap=ctx.get("recap"), first=first, existed=existed,
             now=ctx.get("now"),
         )
-        step_one = first or compressed or bool(compressed_at) or auto
+        step_one = first or compressed or bool(compressed_at) or auto or _ctx_reset
         if step_one:
             st["layer_base"] = turn_no
         layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
@@ -1645,9 +1653,27 @@ def _finish(resp, ctx):
         if _is_second_turn and _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
             suppress_same_turn_summary_due(resp)
     except Exception:
-        step_one = first or compressed or bool(compressed_at)
+        step_one = first or compressed or bool(compressed_at) or _ctx_reset
         profile_due = step_one
         project_due = step_one
+    # Deduplicate unchanged l2_package across turns in the same session (re-send on step_one, change, or every 5 turns).
+    _sd_cur = resp.get("summary_due")
+    if isinstance(_sd_cur, dict) and isinstance(_sd_cur.get("l2_package"), dict):
+        _l2p = _sd_cur["l2_package"]
+        _l2_sig_src = json.dumps(
+            {"ids": _l2p.get("source_l1_ids") or [], "n": len(_l2p.get("l1_blocks") or _l2p.get("items") or _l2p.get("blocks") or [])},
+            sort_keys=True, ensure_ascii=False,
+        )
+        _l2_sig = hashlib.sha1(_l2_sig_src.encode("utf-8", "replace")).hexdigest()[:12]
+        _last_l2_turn = int(st.get("l2_pkg_turn") or 0)
+        if not step_one and st.get("l2_pkg_sig") == _l2_sig and _last_l2_turn > 0 and (turn_no - _last_l2_turn) < 5:
+            _sd_cur = dict(_sd_cur)
+            _sd_cur.pop("l2_package", None)
+            _sd_cur["l2_package_cached"] = True
+            resp["summary_due"] = _sd_cur
+        else:
+            st["l2_pkg_sig"] = _l2_sig
+            st["l2_pkg_turn"] = turn_no
     shaped, counts, core_sent, sd = shape_duties(
         resp.get("duties") or [],
         summary_due=resp.get("summary_due"),
@@ -2028,12 +2054,19 @@ def _finish(resp, ctx):
             classify_guidance,
             detect_seal_violations,
         )
+        _seal_extra = list(pre_settle_candidates)
+        if not closed_now.get("l2") and (
+            _pre_defer_sd.get("l2")
+            or _pre_defer_sd.get("l2_pending")
+            or int(nag.get("l2") or 0) >= 2
+        ):
+            _seal_extra.append(("l2", "l2", _pre_defer_sd or {"l2_pending": int(nag.get("l2") or 0)}))
         violations = detect_seal_violations(
             resp,
             closed_duty=closed_now,
             open_counts=next_duty_counts,
             nag_counts=nag,
-            extra_candidates=pre_settle_candidates,
+            extra_candidates=_seal_extra,
         )
         apply_seal_violations(resp, violations)
         resp["guidance"] = classify_guidance(

@@ -240,9 +240,29 @@ async def remember(req: RememberRequest, request: Request = None):
         cur = conn.cursor()
         if _l1_text:
             cur.execute("CREATE TABLE IF NOT EXISTS summary_l1 (session_id TEXT PRIMARY KEY, user_id TEXT, topic TEXT, summary_text TEXT, summary_json TEXT, message_count INTEGER, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
-            _l1_sid = (req.session_id or "remember") + "_" + str(__import__("time").time_ns())
-            cur.execute("INSERT OR REPLACE INTO summary_l1 (session_id, user_id, topic, summary_text, message_count) VALUES (?,?,?,?,?)",
-                        (_l1_sid, req.user_id, req.topic or "session", req.l1_summary, 1))
+            _norm_l1 = " ".join((req.l1_summary or "").split())
+            _dup_sid = None
+            try:
+                _l1_cols = {r[1] for r in cur.execute("PRAGMA table_info(summary_l1)").fetchall()}
+                _dup_rows = cur.execute(
+                    "SELECT session_id, summary_text" + (", chain_id" if "chain_id" in _l1_cols else "") +
+                    " FROM summary_l1 WHERE created_at >= datetime('now', '-10 minutes') ORDER BY rowid DESC LIMIT 10"
+                ).fetchall()
+                for _dr in _dup_rows:
+                    _d_ch = (_dr[2] or "") if len(_dr) > 2 else ""
+                    if _req_chain_early and _d_ch and _d_ch != _req_chain_early:
+                        continue
+                    if " ".join((_dr[1] or "").split()) == _norm_l1:
+                        _dup_sid = _dr[0]
+                        break
+            except Exception:
+                _dup_sid = None
+            if _dup_sid:
+                _l1_sid = _dup_sid
+            else:
+                _l1_sid = (req.session_id or "remember") + "_" + str(__import__("time").time_ns())
+                cur.execute("INSERT OR REPLACE INTO summary_l1 (session_id, user_id, topic, summary_text, message_count) VALUES (?,?,?,?,?)",
+                            (_l1_sid, req.user_id, req.topic or "session", req.l1_summary, 1))
             saved.append("l1")
         if _l2_text:
             cur.execute("CREATE TABLE IF NOT EXISTS summary_l2 (user_id TEXT PRIMARY KEY, map_json TEXT, themes_json TEXT, timeline_json TEXT, session_count INTEGER, last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")

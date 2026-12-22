@@ -37,10 +37,10 @@ def bind(ns):
         g[n] = ns[n]
 
 
-def board_list(history: int = 0, status: str = "") -> str:
+def board_list(history: int = 0, status: str = "", project: str = "") -> str:
     """Your task board: items with status todo|doing|blocked|done|parked, priority (1 high..3 low), parent_id (subtask of),
     waiting_for (who blocks it; "user" = waiting for the user), result + result_event for done items.
-    status="todo,doing" filters; history=N adds the last N changes. Change items with board_act."""
+    status="todo,doing" filters; project="<slug>" filters by folder; history=N adds the last N changes. Change items with board_act."""
     params: dict[str, Any] = {}
     if USER:
         params["user_id"] = USER
@@ -48,6 +48,8 @@ def board_list(history: int = 0, status: str = "") -> str:
         params["history"] = int(history)
     if status:
         params["status"] = status
+    if project:
+        params["project"] = project
     d = _req("GET", "/board", params=params or None)
     try:
         idx = {x["id"]: x for x in (_req("POST", "/memory/source", _uid_body({"query": "index", "query_text": "index"})) or {}).get("index") or []}
@@ -143,7 +145,7 @@ def board(
     act = (action or "list").strip().lower()
     fn = lambda name: _RAW.get(name) or globals()[name]
     if act == "list":
-        return fn("board_list")(history=history, status=status)
+        return fn("board_list")(history=history, status=status, project=project)
     return fn("board_act")(
         action=act, item_id=item_id, text=text, title=title, kind=kind,
         priority=priority, parent_id=parent_id, waiting_for=waiting_for,

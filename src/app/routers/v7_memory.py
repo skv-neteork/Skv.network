@@ -701,7 +701,7 @@ async def map_query_post(request: Request):
 
 
 @router.get("/board")
-def board_get(request: Request, user_id: str = "", history: int = 0, status: str = ""):
+def board_get(request: Request, user_id: str = "", history: int = 0, status: str = "", project: str = ""):
     from app import board as _board
     uid, chain = _key_line(request, user_id)
     if not uid:
@@ -709,6 +709,9 @@ def board_get(request: Request, user_id: str = "", history: int = 0, status: str
     its = _board.for_line(_board.items(uid, include_closed=True), chain, uid=uid)
     if status:
         its = [i for i in its if i.get("status") in status.split(",")]
+    if project:
+        _proj = project.strip().lower()
+        its = [i for i in its if (i.get("project") or "inbox").strip().lower() == _proj]
     out = {"items": its, "text": _board.render(uid, 2000, chain), "statuses": list(_board.STATUSES),
            "actions": list(_board.ACTIONS), "accesses": _access_view(uid, chain)}
     if history:

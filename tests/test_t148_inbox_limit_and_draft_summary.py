@@ -161,7 +161,8 @@ class T148InboxNoteLimitIsolationTests(unittest.TestCase):
             )
         self.assertIsNone(blocked)
 
-        # Same call on primary chain MUST still be blocked
+        # Same call on primary chain: NOTE_CAP no longer aborts turn save (fb_f20dee860e4c),
+        # so _board_gate returns None while paint_turn attaches board_note_warning on primary only.
         fake_tr_prim = {
             "room_who": {"actor_id": "grok-bot", "implicit": False, "multi": False, "soft_identify": False},
             "room_info": {"user_id": self.uid, "chain_id": self.primary_chain, "key_id": "k1"},
@@ -176,8 +177,22 @@ class T148InboxNoteLimitIsolationTests(unittest.TestCase):
                 saving=True,
                 source="",
             )
-        self.assertIsNotNone(blocked_prim)
-        self.assertTrue(blocked_prim.get("board_note_blocked"))
+        self.assertIsNone(blocked_prim)
+        painted_prim = board.paint_turn(
+            {"saved": True, "seal": "SKV #1"}, self.uid,
+            note="Another primary inbox note exceeding ten open notes limit",
+            user_message="add primary note", search_as="primary note",
+            session_id="s_mcp_prim", chain_id=self.primary_chain, draft="ok",
+        )
+        self.assertIn("board_note_warning", painted_prim)
+        self.assertIn("10 открытых заметок", painted_prim["board_note_warning"])
+        painted_sec = board.paint_turn(
+            {"saved": True, "seal": "SKV #1"}, self.uid,
+            note="Michelin R17 winter tires ordered for Friday appointment",
+            user_message="add tire note", search_as="tire booking note",
+            session_id="s_mcp_sec", chain_id=self.secondary_chain, draft="ok",
+        )
+        self.assertNotIn("board_note_warning", painted_sec)
 
 
 class T148NoPhantomDraftSummaryHintTests(unittest.TestCase):

@@ -25,7 +25,7 @@ PROTECTED = (
     "duty_result",
     "error", "ok", "status", "verdict", "mode", "turn_mode",
     "used_ids", "used_fact_ids", "event_id", "next_step", "guidance",
-    "ctx", "memory", "profile_errors", "board_error",
+    "ctx", "memory", "profile_errors", "board_error", "board_note_warning", "reason",
     "board_version", "active_project", "project_folder", "project_profile", "project_map", "project_map_skeleton", "project_view", "pinned", "agents_alert",
     "board_changed_by", "board_changed_ids", "board_changed_summary",
     "project_changed_by", "project_changed_ids", "project_changed_summary",
@@ -766,7 +766,7 @@ def apply_payload(resp, ctx=None):
     if not isinstance(resp, dict):
         return resp
     ctx = ctx or {}
-    step_one = bool(ctx.get("step_one") or ctx.get("compressed") or ctx.get("first"))
+    step_one = bool(ctx.get("step_one") or ctx.get("compressed") or ctx.get("first") or ctx.get("context_reset"))
     today = ctx.get("today") or date.today()
     chain_id = str(ctx.get("chain") or ctx.get("chain_id") or "").strip()
     is_secondary = False

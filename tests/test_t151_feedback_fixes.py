@@ -187,6 +187,17 @@ class T151FeedbackFixesTests(unittest.TestCase):
         conn.commit()
         conn.close()
 
+        checks = turn_layer.compute_answer_check(
+            user="u_ac",
+            user_message="Ок, что делаем?",
+            answer="Отдам эту задачу билду на реализацию.",
+            db_path=db_path,
+        )
+        self.assertTrue(checks)
+        fact = checks[0]["fact"]
+        self.assertGreater(len(fact), 180)
+        self.assertIn("КОНЕЦ_ФАКТА", fact)
+
         resp = {"verdict": "pass", "saved": True}
         shaped = turn_layer.shape_second_turn(
             resp,
@@ -195,11 +206,8 @@ class T151FeedbackFixesTests(unittest.TestCase):
             answer="Отдам эту задачу билду на реализацию.",
             db_path=db_path,
         )
-        self.assertTrue(shaped.get("review_needed"))
-        self.assertIn("answer_check", shaped)
-        fact = shaped["answer_check"][0]["fact"]
-        self.assertGreater(len(fact), 180)
-        self.assertIn("КОНЕЦ_ФАКТА", fact)
+        self.assertNotIn("answer_check", shaped)
+        self.assertNotIn("review_needed", shaped)
 
 
 if __name__ == "__main__":

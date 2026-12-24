@@ -599,9 +599,10 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
 
 
 def shape_second_turn(resp, user="", user_message="", answer="", own_event_id="", db_path=None, chain_id=None, strip_context=True):
-    """T142: Lightweight 2nd turn (when answer/draft is provided).
+    """Lightweight 2nd turn (when answer/draft is provided).
     When strip_context=True (genuinely a 2nd turn after a prior 1st turn), strips duplicate heavy context layers.
-    When strip_context=False (single-step turn with no prior 1st turn), keeps full L1 context + answer_check + seal."""
+    When strip_context=False (single-step fallback with no prior 1st turn), keeps full context + seal.
+    Never runs answer_check / 3-L1 search on the 2nd turn."""
     if not isinstance(resp, dict) or not str(answer or "").strip():
         return resp
     if strip_context:
@@ -610,27 +611,9 @@ def shape_second_turn(resp, user="", user_message="", answer="", own_event_id=""
     resp["updated"] = bool(resp.get("updated", False))
     if not resp.get("server_time"):
         resp["server_time"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    checks = compute_answer_check(
-        user=user,
-        user_message=user_message,
-        answer=answer,
-        own_event_id=own_event_id or str(resp.get("event_id") or ""),
-        limit=3,
-        db_path=db_path,
-        chain_id=chain_id,
-    )
-    if checks:
-        resp["answer_check"] = checks
-        if any(isinstance(c, dict) and c.get("tier") in ("profile", "critical", "ttl_note") for c in checks):
-            resp["review_needed"] = True
-            resp["review_reason"] = "answer_check matched an active constraint/critical fact; verify draft before sending."
-        else:
-            resp.pop("review_needed", None)
-            resp.pop("review_reason", None)
-    else:
-        resp.pop("answer_check", None)
-        resp.pop("review_needed", None)
-        resp.pop("review_reason", None)
+    resp.pop("answer_check", None)
+    resp.pop("review_needed", None)
+    resp.pop("review_reason", None)
     return resp
 
 

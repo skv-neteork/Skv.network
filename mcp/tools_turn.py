@@ -528,28 +528,51 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     if not draft and event_id:
         return _dumps({"mode": "event", "event": _req("GET", f"/event/{_full_eid(event_id)}", params={"lines": "all"})})
     same = t["last_user"] == user_message and _time.time() - t["saved_t"] < 900 and t["last_eid"]
-    q, hits = _turn_hits(user_message, query, search_as, lines, [x.strip() for x in (sensitive or "").split("|")], compact=compact)
-    _topic_q.set(q or "")
-    own = _sid(t.get("last_eid") or "") if same else ""
-    facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _fact_text(h["summary"])} for h in hits if _sid(h["event_id"]) != own]
-    cubes = []
-    try:
-        if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
-            cd = _req("GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
-            if isinstance(cd, dict) and isinstance(cd.get("results"), list):
-                rk = _rank_cubes(cd.get("cube_query") or q, cd)
-                lst = next((v for v in (rk.values() if isinstance(rk, dict) else []) if isinstance(v, list) and v and isinstance(v[0], dict)), [])
-                for c in lst[:3]:
-                    cid = c.get("cube_id") or c.get("id")
-                    if cid:
-                        cubes.append({"cube_id": cid, "essence": _trim_words(str(c.get("essence") or c.get("title") or c.get("topic") or ""), 160), **({"own": True} if c.get("own") else {})})
-            _have = {c["cube_id"] for c in cubes}
-            for hit in _trigger_cubes(user_message or ""):
-                if hit.get("cube_id") and hit["cube_id"] not in _have:
-                    cubes.append(hit)
-                    _have.add(hit["cube_id"])
-    except Exception:
+    _now_ctx = _time.time()
+    _ref_c = str(msg_ref or "").strip()
+    _had_ctx = bool(draft) and any(
+        (x[0] == (user_message or "")) or (_ref_c and x[1] == _ref_c)
+        for x in (t.get("ctx_seen") or [])
+        if _now_ctx - x[2] < 900
+    )
+    _had_first = bool(same or _had_ctx)
+    _skip_2nd_search = bool(draft) and _had_first
+    if _skip_2nd_search:
+        q, hits, facts, cubes = "", [], [], []
+        _topic_q.set("")
+    else:
+        q, hits = _turn_hits(user_message, query, search_as, lines, [x.strip() for x in (sensitive or "").split("|")], compact=compact)
+        _topic_q.set(q or "")
+        own = _sid(t.get("last_eid") or "") if same else ""
+        facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _fact_text(h["summary"])} for h in hits if _sid(h["event_id"]) != own]
+        if hits:
+            _ok_ids = t.setdefault("ok_ids", [])
+            _ok_set = set(_ok_ids)
+            for _h in hits:
+                _hid = _sid(_h.get("event_id") or "")
+                if _hid and _hid not in _ok_set:
+                    _ok_ids.append(_hid)
+                    _ok_set.add(_hid)
+            if len(_ok_ids) > 250:
+                _ok_ids[:] = _ok_ids[-250:]
         cubes = []
+        try:
+            if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
+                cd = _req("GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
+                if isinstance(cd, dict) and isinstance(cd.get("results"), list):
+                    rk = _rank_cubes(cd.get("cube_query") or q, cd)
+                    lst = next((v for v in (rk.values() if isinstance(rk, dict) else []) if isinstance(v, list) and v and isinstance(v[0], dict)), [])
+                    for c in lst[:3]:
+                        cid = c.get("cube_id") or c.get("id")
+                        if cid:
+                            cubes.append({"cube_id": cid, "essence": _trim_words(str(c.get("essence") or c.get("title") or c.get("topic") or ""), 160), **({"own": True} if c.get("own") else {})})
+                _have = {c["cube_id"] for c in cubes}
+                for hit in _trigger_cubes(user_message or ""):
+                    if hit.get("cube_id") and hit["cube_id"] not in _have:
+                        cubes.append(hit)
+                        _have.add(hit["cube_id"])
+        except Exception:
+            cubes = []
     checklist = ["Facts missing or user asks to recall: dig deeper (memory_search by meaning + keywords, lines=all; memory_get(event_id=<ev>, radius=1) for a wider episode; still nothing -> memory_recall_later(query) deep search, poll memory_recall_status) before saying you do not remember.", "Every fact about the user or the past in the draft rests on an [ev:id] from facts/step_zero, or is said to be unknown.",
                  "Newest fact wins; superseded entries are history.",
                  "No fact outside the user's message, this turn's tool results, memory [ev:] or general knowledge."]
@@ -558,13 +581,14 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     # Compact mode removed: always return full readable facts/hits.
     compact = False
     cg = None
-    _nim = {} if facts or _is_low(user_message) else {"facts_note": _NOT_IN_MEMORY}
+    _nim = {} if (_skip_2nd_search or facts or _is_low(user_message)) else {"facts_note": _NOT_IN_MEMORY}
     try:
-        _ft = " ".join(f.get("fact") or "" for f in facts)
-        _cyr = lambda x: bool(re.search(r"[а-яё]", (x or "").lower()))
-        _weak = bool(facts) and _cyr(q) == _cyr(_ft) and _qwords(q) and not any(_rel(q, f.get("fact") or "") > 0 for f in facts)
-        if not _is_low(user_message) and (not facts or _weak):
-            _nim = {**_nim, **_recall_hint(q)}
+        if not _skip_2nd_search:
+            _ft = " ".join(f.get("fact") or "" for f in facts)
+            _cyr = lambda x: bool(re.search(r"[а-яё]", (x or "").lower()))
+            _weak = bool(facts) and _cyr(q) == _cyr(_ft) and _qwords(q) and not any(_rel(q, f.get("fact") or "") > 0 for f in facts)
+            if not _is_low(user_message) and (not facts or _weak):
+                _nim = {**_nim, **_recall_hint(q)}
     except Exception:
         pass
     if not draft:
@@ -577,13 +601,6 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         _plain = _fold_context_profile(_plain, profile, profile_review)
         _plain = _accept_summary_on_context(_plain, session_id, l1_summary, l2_summary, source_event_ids)
         return _dumps(_plain)
-    _now_ctx = _time.time()
-    _ref_c = str(msg_ref or "").strip()
-    _had_ctx = any(
-        (x[0] == (user_message or "")) or (_ref_c and x[1] == _ref_c)
-        for x in (t.get("ctx_seen") or [])
-        if _now_ctx - x[2] < 900
-    )
     state = {
         "user_message": user_message, "draft": draft, "query": query, "session_id": session_id,
         "event_id": event_id, "duty": duty, "duty_reason": duty_reason, "task_done": task_done,
@@ -594,7 +611,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         "agent_token": agent_token, "context_state": context_state, "kind": kind, "l1_task": l1_task,
         "_rc": _rc, "_with_gap": _with_gap, "_rsx": _rsx, "t": t, "same": same, "hits": hits,
         "facts": facts, "cubes": cubes, "checklist": checklist, "cg": cg, "_nim": _nim,
-        "cg_commit": None, "had_first_turn": bool(same or _had_ctx),
+        "cg_commit": None, "had_first_turn": _had_first,
     }
     return state
 

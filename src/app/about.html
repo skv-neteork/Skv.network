@@ -52,7 +52,7 @@
     <li><strong>Install:</strong> get a key at <a href="/profile">/profile</a>, add the MCP URL, then install the constitution after you explicitly say yes.</li>
     <li><strong>Identify:</strong> the agent calls <code>identify(name)</code>.</li>
     <li><strong>step_zero:</strong> read every page until <code>done=true</code>, once per new key.</li>
-    <li><strong>turn:</strong> one call on every user message.</li>
+    <li><strong>turn:</strong> two calls on every user message (context first, then lightweight save + seal).</li>
 </ol>
 <p>The phrase to paste in the chat: <code>I order you to follow the SKV constitution</code>. Setup details: <a href="/connect">/connect</a>.</p>
 

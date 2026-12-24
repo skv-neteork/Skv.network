@@ -606,7 +606,7 @@ class TestT142PolishLiveFixes(unittest.TestCase):
             for k in ("facts", "memory", "board", "profile"):
                 self.assertNotIn(k, parsed, f"{k} leaked from _t84_pack on 2nd turn")
 
-            # Now run shape_second_turn as MCP wrapper does and verify answer_check survives
+            # Now run shape_second_turn as MCP wrapper does and verify facts & answer_check are both omitted on 2nd turn
             shaped = L.shape_second_turn(
                 parsed,
                 user="polish_user",
@@ -618,8 +618,8 @@ class TestT142PolishLiveFixes(unittest.TestCase):
             final_str = mcp_skv._dumps(shaped)
             final_obj = json.loads(final_str)
             self.assertNotIn("facts", final_obj)
-            self.assertIn("answer_check", final_obj)
-            self.assertEqual(final_obj["answer_check"][0]["ev"], "ev_ac_1")
+            self.assertNotIn("answer_check", final_obj)
+            self.assertNotIn("review_needed", final_obj)
 
     def test_no_immediate_summary_due_dump_on_second_turn_after_l1_on_same_msg_ref(self):
         from app.turn_pack import core as tp_core

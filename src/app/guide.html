@@ -25,7 +25,7 @@
 <li><b>Install</b> the constitution after the owner explicitly consents: <code>constitution_install(user_confirmed=true)</code>.</li>
 <li><b>Identify:</b> <code>identify(name)</code>.</li>
 <li><b>step_zero:</b> read every page until <code>done=true</code>, once per new key. Do not assume a fixed page count.</li>
-<li><b>turn:</b> on every user message, draft privately, then call <code>turn(user_message, draft)</code>. SKV searches memory, saves the turn, runs the Second Look, and returns the seal.</li>
+<li><b>turn:</b> two calls on every user message — 1) <code>turn(user_message)</code> to load memory context; 2) draft privately, then <code>turn(user_message, draft)</code> (lightweight, no search) to save the turn and return the seal.</li>
 </ol>
 <p>Owner phrase: <code>I order you to follow the SKV constitution</code>.</p>
 <h2>Every turn</h2>

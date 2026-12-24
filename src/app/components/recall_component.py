@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
 
 from app.components.registry import register
@@ -536,7 +537,7 @@ def _queue_weak(uid, message, session_ids=None, l1_new=False):
     finally:
         c.close()
     age = _last_job_age(uid)
-    print("[17g-recall] weak=1 gap_s=%s" % ("none" if age is None else int(age)), flush=True)
+    print("[17g-recall] weak=1 gap_s=%s" % ("none" if age is None else int(age)), file=sys.stderr, flush=True)
     state = {
         "uid": uid,
         "message": message or "",
@@ -605,7 +606,7 @@ def safety_net(result, uid, message="", l1_new=False, session_ids=None):
             try:
                 _queue_weak(uid, message, ids, l1_new=l1_new)
             except Exception as exc:
-                print("[17g-recall] skipped: %s" % type(exc).__name__, flush=True)
+                print("[17g-recall] skipped: %s" % type(exc).__name__, file=sys.stderr, flush=True)
         return result
     return on_turn(
         result, uid, message,
@@ -642,7 +643,7 @@ def on_turn(result, uid, message="", l1_new=False, session_ids=None, searched=Fa
             if not due_weak:
                 facts_weak = False
             else:
-                print("[17g-recall] weak=1 gap_s=%s" % ("none" if age is None else int(age)), flush=True)
+                print("[17g-recall] weak=1 gap_s=%s" % ("none" if age is None else int(age)), file=sys.stderr, flush=True)
         user = user_key(uid)
         c = _conn()
         try:
@@ -680,7 +681,7 @@ def on_turn(result, uid, message="", l1_new=False, session_ids=None, searched=Fa
         finally:
             c.close()
     except Exception as exc:
-        print("[recall_component] skipped: %s" % type(exc).__name__, flush=True)
+        print("[recall_component] skipped: %s" % type(exc).__name__, file=sys.stderr, flush=True)
     return result
 
 

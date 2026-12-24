@@ -66,8 +66,8 @@ class TestSingleStepTurnKeepsContext(unittest.TestCase):
         self.assertIn("memory", out)
         self.assertEqual(out["seal"], "SKV | #99·abcd | [READ ✓]")
         self.assertIn("server_time", out)
-        self.assertIn("answer_check", out)
-        self.assertGreaterEqual(len(out["answer_check"]), 1)
+        self.assertNotIn("answer_check", out)
+        self.assertNotIn("review_needed", out)
 
     def test_rest_turn_single_step_keeps_full_context_while_two_step_strips(self):
         tmp = tempfile.TemporaryDirectory()
@@ -114,7 +114,7 @@ class TestSingleStepTurnKeepsContext(unittest.TestCase):
              mock.patch.object(RT, "COMPACT_DB", pack_db, create=True), \
              mock.patch.object(RT, "_seal_key", return_value=b"test-secret-key-ss"), \
              mock.patch.object(RT, "_req", side_effect=fake_req), \
-             mock.patch.object(RT, "_turn_hits", return_value=("nginx", fake_hits)), \
+             mock.patch.object(RT, "_turn_hits", return_value=("nginx", fake_hits)) as mock_hits, \
              mock.patch.object(RT, "_board_paint", side_effect=lambda res, *a, **kw: {**res, "board": {"lines": ["[T1] nginx"]}}), \
              mock.patch.object(RT, "_prof_rel", return_value={"profile": ["[prof:p1] concise"]}), \
              mock.patch("app.memory_v2.constitution_compact", return_value=""), \
@@ -137,8 +137,10 @@ class TestSingleStepTurnKeepsContext(unittest.TestCase):
             self.assertNotIn("_had_first_turn", single)
 
             # Two-step call: 1st turn (context only), then 2nd turn (draft)
+            calls_before_first = mock_hits.call_count
             first = RT.turn("sk_test", "Two-step question about nginx", msg_ref="ts1", session_id="s_ss")
             self.assertEqual(first.get("mode"), "context")
+            self.assertEqual(mock_hits.call_count, calls_before_first + 1)
             second = RT.turn(
                 "sk_test",
                 "Two-step question about nginx",
@@ -146,8 +148,10 @@ class TestSingleStepTurnKeepsContext(unittest.TestCase):
                 msg_ref="ts1",
                 session_id="s_ss",
             )
+            self.assertEqual(mock_hits.call_count, calls_before_first + 1, "2nd turn must not run duplicate memory search")
             self.assertEqual(second.get("verdict"), "pass")
             self.assertTrue(second.get("seal"))
+            self.assertNotIn("answer_check", second)
             for heavy_k in L.SECOND_TURN_STRIP_KEYS:
                 self.assertNotIn(heavy_k, second, f"2nd turn must strip {heavy_k!r}")
 

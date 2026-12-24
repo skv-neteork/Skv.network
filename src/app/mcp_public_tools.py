@@ -68,7 +68,7 @@ TURN_HEARTBEAT = " Constitution heartbeat: const_ack=true on constitution_manife
 
 # tools/list copy. Start-order tools must contain "step_zero" and no Cyrillic.
 SHORT = {
-    "turn": "Call before every reply; end with the seal. msg_ref, agent_token, recap. compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns. used_ids. note='remind 10t|tomorrow: <what>' or 'remind done <id>'.",
+    "turn": "Two-step per user message: 1) turn(user_message) for context; 2) turn(user_message, draft) to save and get the seal (lightweight, no search). msg_ref, agent_token, recap. compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns. used_ids. note='remind 10t|tomorrow: <what>' or 'remind done <id>'.",
     "step_zero": "Read step_zero pages; pass agent_name (optional role, client) to identify and get agent_token. turn is allowed while pages remain. done=true arrives early.",
     "constitution": "SKV constitution: action=status|install|get. install only after the user says yes (user_confirmed=true); then step_zero(agent_name=...).",
     "memory_search": "Search the event, not the question. Pass deep=true if fast search misses. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until=YYYY-MM-DD is that exact MSK day. Example: since=2026-11-21 until=2026-11-21.",

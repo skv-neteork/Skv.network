@@ -1212,39 +1212,60 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     # ext/hook: the same prompt on another site (or sent again in a new reply) is a NEW turn, not a revision -> hash includes the source
     _um_h = "h:" + hashlib.sha256(((user_message or "") + (("|" + str(source)) if ext_src else "")).encode()).hexdigest()  # state keeps a hash, never the raw text
     same = bool(last_user in (_um_h, user_message) and now - (saved_t or 0) < 900 and last_eid)
-    q, hits = _turn_hits(key, user, user_message, query, search_as, sensitive, compact=compact)
-    _TOPIC_Q.set(q or "")
-    own = _sid(last_eid) if same else ""
-    facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _words(h["summary"], 60)} for h in hits if _sid(h["event_id"]) != own]
-    cubes = []
-    try:
-        if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
-            cd = _req(key, "GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
-            for x in ((cd or {}).get("results") or [])[:12] if isinstance(cd, dict) else []:
-                if isinstance(x, dict) and (x.get("cube_id") or x.get("id")):
-                    cubes.append({"cube_id": x.get("cube_id") or x.get("id"), "essence": _words(x.get("essence") or x.get("title") or "", 25),
-                                  "trust": x.get("trust") or "", "shown": x.get("shown") or 0,
-                                  "note": x.get("note") or "", "kind": x.get("kind") or ""})
-            try:
-                from app.turn_layer import pick_cubes as _pick_cubes
-                cubes = _pick_cubes(cubes)
-            except Exception:
-                cubes = cubes[:5]
-            try:
-                from app import cubes_v2 as _cv2
-                _cpath = os.environ.get("SKV_SHARED_DB") or "/data/skv/metadata_store/shared_master.db"
-                if cubes and user and os.path.isfile(_cpath):
-                    _cc = sqlite3.connect(_cpath, timeout=5)
-                    try:
-                        _cv2.ensure(_cc)
-                        _cv2.record_served(_cc, user, cubes, slot="turn", step=0)
-                        _cc.commit()
-                    finally:
-                        _cc.close()
-            except Exception:
-                pass
-    except Exception:
+    _ref_pre = str(msg_ref or "").strip()
+    _had_first_turn = bool(same)
+    if draft and not _had_first_turn:
+        try:
+            if _ref_pre:
+                _ft_row = c.execute(
+                    "select 1 from first_turn_ctx where user=? and t >= ? and (um_h=? or msg_ref=?) limit 1",
+                    (user, now - 900, _um_h, _ref_pre),
+                ).fetchone()
+            else:
+                _ft_row = c.execute(
+                    "select 1 from first_turn_ctx where user=? and t >= ? and um_h=? limit 1",
+                    (user, now - 900, _um_h),
+                ).fetchone()
+            _had_first_turn = bool(_ft_row)
+        except Exception:
+            _had_first_turn = False
+    if draft and _had_first_turn:
+        q, hits, facts, cubes = "", [], [], []
+        _TOPIC_Q.set("")
+    else:
+        q, hits = _turn_hits(key, user, user_message, query, search_as, sensitive, compact=compact)
+        _TOPIC_Q.set(q or "")
+        own = _sid(last_eid) if same else ""
+        facts = [{"ev": _sid(h["event_id"]), "time": h.get("time"), "fact": _words(h["summary"], 60)} for h in hits if _sid(h["event_id"]) != own]
         cubes = []
+        try:
+            if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
+                cd = _req(key, "GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
+                for x in ((cd or {}).get("results") or [])[:12] if isinstance(cd, dict) else []:
+                    if isinstance(x, dict) and (x.get("cube_id") or x.get("id")):
+                        cubes.append({"cube_id": x.get("cube_id") or x.get("id"), "essence": _words(x.get("essence") or x.get("title") or "", 25),
+                                      "trust": x.get("trust") or "", "shown": x.get("shown") or 0,
+                                      "note": x.get("note") or "", "kind": x.get("kind") or ""})
+                try:
+                    from app.turn_layer import pick_cubes as _pick_cubes
+                    cubes = _pick_cubes(cubes)
+                except Exception:
+                    cubes = cubes[:5]
+                try:
+                    from app import cubes_v2 as _cv2
+                    _cpath = os.environ.get("SKV_SHARED_DB") or "/data/skv/metadata_store/shared_master.db"
+                    if cubes and user and os.path.isfile(_cpath):
+                        _cc = sqlite3.connect(_cpath, timeout=5)
+                        try:
+                            _cv2.ensure(_cc)
+                            _cv2.record_served(_cc, user, cubes, slot="turn", step=0)
+                            _cc.commit()
+                        finally:
+                            _cc.close()
+                except Exception:
+                    pass
+        except Exception:
+            cubes = []
     # Static text. Cube ids live on the cubes field. Putting them here changed the
     # checklist hash every turn, so compact mode resent self_check (~500 bytes).
     checklist = ["Facts missing or the user asks to recall: dig deeper (POST /api/v7/memory with lines=all, GET /api/v7/event/{id}, POST /api/v7/memory/dig) before saying you do not remember.",
@@ -1441,22 +1462,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             _sg.record_issued(user, seal_n, seal.split("·")[1][:4], clean, eid, via="rest")
         except Exception:
             pass
-    _had_first_turn = bool(same or (isinstance(saved, dict) and saved.get("updated")))
-    if not _had_first_turn:
-        try:
-            if _ref_clean:
-                _ft_row = c.execute(
-                    "select 1 from first_turn_ctx where user=? and t >= ? and (um_h=? or msg_ref=?) limit 1",
-                    (user, now - 900, _um_h, _ref_clean),
-                ).fetchone()
-            else:
-                _ft_row = c.execute(
-                    "select 1 from first_turn_ctx where user=? and t >= ? and um_h=? limit 1",
-                    (user, now - 900, _um_h),
-                ).fetchone()
-            _had_first_turn = bool(_ft_row)
-        except Exception:
-            _had_first_turn = False
+    _had_first_turn = bool(_had_first_turn or (isinstance(saved, dict) and saved.get("updated")))
     c.close()
     _slq, _sls, _slh = [], {}, {}
     # Extension/web clients (source=guard2_ext:*) cannot write L1/L2: don't hand them summary duties;

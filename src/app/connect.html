@@ -46,7 +46,7 @@ Start order: constitution_install (only after your explicit yes) → identify(na
 <li><b>Grok:</b> <a href="https://grok.com/connectors">grok.com/connectors</a> → New Connector → Custom. Paste your MCP URL. Leave OAuth empty. Enable it and paste the consent phrase.</li>
 <li><b>ChatGPT Plus:</b> Settings → Apps → Advanced → Developer mode → Create app with your MCP URL. Check that turns are actually saved. Paste the consent phrase.</li>
 </ul>
-<p><b>With MCP this is one call per turn:</b> the agent drafts the reply, then calls <code>turn(user_message, draft)</code>. SKV searches memory, saves the turn, runs the Second Look, and returns the verdict and the seal. If the verdict is <i>revise</i>, the agent fixes the draft and calls <code>turn</code> again.</p>
+<p><b>With MCP this is two calls per turn:</b> first the agent calls <code>turn(user_message)</code> to load memory, cubes, board, and profile; then it drafts the reply and calls <code>turn(user_message, draft)</code> (lightweight, no duplicate search) to save the turn and receive the seal. If the verdict is <i>revise</i>, the agent fixes the draft and calls <code>turn</code> again.</p>
 <p><b>What the seal means:</b> the steps were done and the cited sources exist. It does not prove the answer is true. You and the agent's Second Look check that.</p>
 
 <h2>3. Web chats without MCP</h2>

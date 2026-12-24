@@ -307,6 +307,17 @@ def for_line(rows, chain_id, uid="", primary_chain=None):
     return [item for item in (rows or []) if _item_visible(item, chain_id, is_primary=is_prim)]
 
 
+def cross_chain_project_hint(all_items, filtered_items, project: str) -> str:
+    """Return a non-leaking hint when a requested project is empty on this chain but exists on another."""
+    proj = (project or "").strip()
+    if not proj or filtered_items:
+        return ""
+    pl = proj.lower()
+    if any((i.get("project") or "inbox").strip().lower() == pl for i in (all_items or [])):
+        return f"project '{proj}' has no items on this memory chain, but exists on another chain for this account."
+    return ""
+
+
 def items(uid, include_closed=False, chain_id=None, now=None):
     c = _conn(uid)
     try:

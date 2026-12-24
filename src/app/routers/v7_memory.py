@@ -706,7 +706,8 @@ def board_get(request: Request, user_id: str = "", history: int = 0, status: str
     uid, chain = _key_line(request, user_id)
     if not uid:
         raise HTTPException(401, "API key required")
-    its = _board.for_line(_board.items(uid, include_closed=True), chain, uid=uid)
+    all_items = _board.items(uid, include_closed=True)
+    its = _board.for_line(all_items, chain, uid=uid)
     if status:
         its = [i for i in its if i.get("status") in status.split(",")]
     if project:
@@ -714,6 +715,9 @@ def board_get(request: Request, user_id: str = "", history: int = 0, status: str
         its = [i for i in its if (i.get("project") or "inbox").strip().lower() == _proj]
     out = {"items": its, "text": _board.render(uid, 2000, chain, project=project, status=status), "statuses": list(_board.STATUSES),
            "actions": list(_board.ACTIONS), "accesses": _access_view(uid, chain)}
+    _hint = _board.cross_chain_project_hint(all_items, its, project)
+    if _hint:
+        out["hint"] = _hint
     if history:
         out["history"] = _board.history(uid, min(history, 200), chain_id=chain or None)
     return out

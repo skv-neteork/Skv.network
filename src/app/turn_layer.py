@@ -55,7 +55,7 @@ def _recap_empty(recap):
 
 
 def auto_step_one(st, recap=None, first=False, existed=False, now=None, gap_sec=None):
-    """Soft step_one: idle >= gap, or one empty-recap after history. Updates last_at."""
+    """Soft step_one: idle >= gap, or one empty-recap on legacy state without last_at. Updates last_at."""
     st = st if isinstance(st, dict) else {}
     now_ts = time.time() if now is None else float(now)
     gap = STEP_ONE_GAP_SEC if gap_sec is None else int(gap_sec)
@@ -65,7 +65,7 @@ def auto_step_one(st, recap=None, first=False, existed=False, now=None, gap_sec=
         fire = True
     if recap is not None and not _recap_empty(recap):
         st["empty_recap_step"] = 0
-    if existed and (not first) and _recap_empty(recap) and not st.get("empty_recap_step"):
+    if existed and (not first) and (not last) and _recap_empty(recap) and not st.get("empty_recap_step"):
         fire = True
         st["empty_recap_step"] = 1
     st["last_at"] = now_ts

@@ -90,6 +90,79 @@ def _dumps_skill(obj: Any) -> str:
     return json.dumps(trial, ensure_ascii=False, separators=(",", ":"))
 
 
+_KEEP_KEYS = frozenset({
+    "seal", "ok", "error", "status", "verdict", "mode", "turn_mode",
+    "duty", "duties", "duty_now", "event_id", "saved", "updated",
+    "next_step", "hint", "_trimmed", "_dropped_keys",
+})
+
+
+def _hard_shrink(o: Any, cap: int) -> Any:
+    """Last-resort string shrink (ignores L1_L2_MIN_CAP) to guarantee valid JSON <= limit."""
+    if isinstance(o, str):
+        if len(o) <= cap:
+            return o
+        return o[: max(1, cap - 1)] + "…"
+    if isinstance(o, list):
+        return [_hard_shrink(x, cap) for x in o]
+    if isinstance(o, dict):
+        return {k: _hard_shrink(v, cap) for k, v in o.items()}
+    return o
+
+
+def _fit_valid_json(obj: Any, limit: int, seal_first=None) -> str:
+    """Always returns valid JSON <= limit (or minimal valid JSON envelope if limit is tiny)."""
+    def _ser(x):
+        if seal_first is not None and isinstance(x, dict):
+            x = seal_first(x)
+        return json.dumps(x, ensure_ascii=False, separators=(",", ":"))
+
+    if isinstance(obj, dict):
+        work = dict(obj)
+        dropped: list[str] = []
+        # 1. Drop heaviest non-essential top-level keys first.
+        droppable = [k for k in work.keys() if k not in _KEEP_KEYS]
+        droppable.sort(key=lambda k: len(json.dumps(work[k], ensure_ascii=False, separators=(",", ":"))), reverse=True)
+        for k in droppable:
+            work.pop(k, None)
+            dropped.append(k)
+            work["_trimmed"] = True
+            work["_dropped_keys"] = dropped
+            s = _ser(work)
+            if len(s) <= limit:
+                return s
+        # 2. Trim any remaining large list values from the tail.
+        for k, v in list(work.items()):
+            if isinstance(v, list) and len(v) > 1 and k != "_dropped_keys":
+                lo, hi = 0, len(v)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    work[k] = v[:mid]
+                    if len(_ser(work)) <= limit:
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                work[k] = v[:lo]
+                work["_trimmed"] = True
+                s = _ser(work)
+                if len(s) <= limit:
+                    return s
+        # 3. Last-resort string shrink ignoring L1_L2_MIN_CAP.
+        for cap in (60, 30, 16, 8):
+            work = _hard_shrink(work, cap)
+            s = _ser(work)
+            if len(s) <= limit:
+                return s
+        # 4. Minimal valid JSON envelope preserving seal if present.
+        env: dict[str, Any] = {}
+        if "seal" in obj:
+            env["seal"] = obj["seal"]
+        env["_trimmed"] = True
+        env["hint"] = "narrow with status/project/query filters"
+        return _ser(env)
+    return _ser({"_trimmed": True, "hint": "narrow with status/project/query filters"})
+
+
 def _dumps(obj: Any, limit: int = RESP_LIMIT) -> str:
     """Valid compact JSON always: over the limit, trim long strings (keeps every key).
 
@@ -115,7 +188,7 @@ def _dumps(obj: Any, limit: int = RESP_LIMIT) -> str:
     if len(s) > ceiling:
         if ceiling > limit:
             return s
-        s = s[:limit] + "…(trimmed; narrow with status/project/query filters)"
+        return _fit_valid_json(obj, limit, seal_first=seal_first)
     return s
 
 

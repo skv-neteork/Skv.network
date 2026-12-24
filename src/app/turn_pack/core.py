@@ -250,6 +250,9 @@ def _is_summary_copy(duty, summary_due):
         return True
     if isinstance(duty, dict) and duty.get("id") in ("summary_due", "l1_overdue"):
         return True
+    if isinstance(duty, dict) and isinstance(summary_due, dict):
+        if _is_raw_summary(duty) or "l1_package" in duty or "l2_package" in duty:
+            return True
     if isinstance(duty, str) and isinstance(summary_due, str) and duty.strip() == summary_due.strip():
         return True
     if isinstance(duty, str) and isinstance(summary_due, dict):
@@ -264,10 +267,10 @@ def _is_raw_summary(duty):
     if not isinstance(duty, dict) or duty.get("id") or duty.get("kind"):
         return False
     keys = set(duty)
-    marks = {"l1", "l2", "l1_pending", "l1_source_event_ids"}
+    marks = {"l1", "l2", "l1_pending", "l1_source_event_ids", "l1_package", "l2_package"}
     if not (keys & marks):
         return False
-    return keys <= marks | {"source_event_ids"}
+    return keys <= marks | {"source_event_ids", "l2_pending", "l2_source_event_ids", "l2_source_l1_ids"}
 
 
 def _hoist_raw_summary(resp):
@@ -375,7 +378,7 @@ def dedupe_summary_due(resp):
             duties.append(d)
             continue
         if isinstance(d, dict) and isinstance(sd, dict):
-            for k in ("l1", "l1_pending", "l1_source_event_ids", "l2"):
+            for k in ("l1", "l1_pending", "l1_source_event_ids", "l1_package", "l2", "l2_pending", "l2_source_event_ids", "l2_source_l1_ids", "l2_package"):
                 if d.get(k) and not sd.get(k):
                     sd[k] = d.get(k)
             if d.get("do") and not sd.get("l1"):

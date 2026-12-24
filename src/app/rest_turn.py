@@ -45,6 +45,7 @@ def seal_code(user: str, n: int, text: str) -> str:
 def _db():
     c = sqlite3.connect(DB, timeout=10)
     c.execute("create table if not exists st(user text primary key, last_user text, saved_t real, eid text, seal int, final text, verdict text)")
+    c.execute("create table if not exists first_turn_ctx(user text, um_h text, msg_ref text, t real)")
     return c
 
 
@@ -948,8 +949,10 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
     def _out(res):
         try:
             gu = ""
+            _had_first_turn = False
             if isinstance(res, dict):
                 gu = res.pop("_gap_user", "") or ""
+                _had_first_turn = bool(res.pop("_had_first_turn", False))
                 if gu:
                     _apply_seal_gaps(res, gu, agent_token, source, draft, answer, recap, msg_ref, duty, duty_reason)
             if isinstance(res, dict):
@@ -978,6 +981,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                         answer=_ans_txt,
                         own_event_id=str(res.get("event_id") or ""),
                         chain_id=_ch2,
+                        strip_context=_had_first_turn,
                     )
                 except Exception as _exc:
                     print("[rest_turn] second turn shape skipped: %s" % type(_exc).__name__, flush=True)
@@ -1256,6 +1260,15 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     )
     _bchain = (_lookup_ro(key) or {}).get("chain_id") or None
     if not draft:
+        try:
+            c.execute("delete from first_turn_ctx where user=? and t < ?", (user, now - 3600))
+            c.execute(
+                "insert into first_turn_ctx(user, um_h, msg_ref, t) values(?,?,?,?)",
+                (user, _um_h, str(msg_ref or "").strip(), now),
+            )
+            c.commit()
+        except Exception:
+            pass
         c.close()
         body = {"mode": "context", "facts": facts, "cubes": cubes, "self_check": checklist, **_board_rel(user, user_message, chain_id=_bchain), **_prof_rel(user, user_message, "", session_id, False, actor_id=agent_token or session_id or "", chain_id=_bchain or ""),
                 "next": _light_ctx_prefix + "write the draft, run the self_check, then call turn again with user_message and draft; the seal comes only from that call"}
@@ -1428,6 +1441,22 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
             _sg.record_issued(user, seal_n, seal.split("·")[1][:4], clean, eid, via="rest")
         except Exception:
             pass
+    _had_first_turn = bool(same or (isinstance(saved, dict) and saved.get("updated")))
+    if not _had_first_turn:
+        try:
+            if _ref_clean:
+                _ft_row = c.execute(
+                    "select 1 from first_turn_ctx where user=? and t >= ? and (um_h=? or msg_ref=?) limit 1",
+                    (user, now - 900, _um_h, _ref_clean),
+                ).fetchone()
+            else:
+                _ft_row = c.execute(
+                    "select 1 from first_turn_ctx where user=? and t >= ? and um_h=? limit 1",
+                    (user, now - 900, _um_h),
+                ).fetchone()
+            _had_first_turn = bool(_ft_row)
+        except Exception:
+            _had_first_turn = False
     c.close()
     _slq, _sls, _slh = [], {}, {}
     # Extension/web clients (source=guard2_ext:*) cannot write L1/L2: don't hand them summary duties;
@@ -1435,7 +1464,7 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
     ext = str(source or "").startswith(("guard2_ext", "ext", "hook"))
     if ext and isinstance(saved, dict) and saved.get("summary_due"):
         saved = dict(saved); saved.pop("summary_due", None)
-    duties = [saved.get(k) for k in ("summary_due", "cube_duty", "duties", "duty_errors", "reminders") if isinstance(saved, dict) and saved.get(k)]
+    duties = [saved.get(k) for k in ("cube_duty", "duties", "duty_errors", "reminders") if isinstance(saved, dict) and saved.get(k)]
     if isinstance(saved, dict) and saved.get("cube_harvest"):
         duties.insert(0, saved["cube_harvest"])
     if isinstance(saved, dict) and isinstance(saved.get("task_cube"), dict) and saved["task_cube"].get("note") and not ext:
@@ -1492,6 +1521,8 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         out = seal_first(out)
     except Exception:
         pass
+    if isinstance(out, dict):
+        out["_had_first_turn"] = _had_first_turn
     return out
 
 

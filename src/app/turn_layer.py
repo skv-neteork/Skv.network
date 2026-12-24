@@ -471,7 +471,7 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
                             "ev": ev_key,
                             "time": str(upd or exp or ""),
                             "tier": "ttl_note",
-                            "fact": _compact_snippet(text, prefix="[ttl_note] ", max_chars=360),
+                            "fact": _compact_snippet(text, prefix="[ttl_note] ", max_len=360),
                         }))
         except Exception:
             pass
@@ -598,13 +598,15 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
     return [item for _tier, _sc, _rid, item in scored[:min(int(limit or 3), 3)]]
 
 
-def shape_second_turn(resp, user="", user_message="", answer="", own_event_id="", db_path=None, chain_id=None):
+def shape_second_turn(resp, user="", user_message="", answer="", own_event_id="", db_path=None, chain_id=None, strip_context=True):
     """T142: Lightweight 2nd turn (when answer/draft is provided).
-    Strips duplicate heavy context layers, ensures essential control fields, and attaches 0..3 answer_check hits."""
+    When strip_context=True (genuinely a 2nd turn after a prior 1st turn), strips duplicate heavy context layers.
+    When strip_context=False (single-step turn with no prior 1st turn), keeps full L1 context + answer_check + seal."""
     if not isinstance(resp, dict) or not str(answer or "").strip():
         return resp
-    for k in SECOND_TURN_STRIP_KEYS:
-        resp.pop(k, None)
+    if strip_context:
+        for k in SECOND_TURN_STRIP_KEYS:
+            resp.pop(k, None)
     resp["updated"] = bool(resp.get("updated", False))
     if not resp.get("server_time"):
         resp["server_time"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())

@@ -1,7 +1,10 @@
 """MCP tools moved unchanged from mcp_skv.py."""
 from __future__ import annotations
 
+import contextvars
 from typing import Any, Optional, Union
+
+_HAD_FIRST_TURN = contextvars.ContextVar("skv_mcp_had_first_turn", default=False)
 
 
 def bind(ns):
@@ -408,7 +411,12 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
             _store_sum(l1_summary, l2_summary)
     except Exception:
         pass
-    res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)))
+    _hft_tok = _HAD_FIRST_TURN.set(False)
+    try:
+        res = _bl_add(_sz_auto_attach(_turn_core(user_message=user_message, draft=draft, query=query, session_id=session_id, event_id=event_id, duty=duty, duty_reason=duty_reason, task_done=task_done, critical=critical, lines=lines, l1_summary=l1_summary, l2_summary=l2_summary, source_event_ids=source_event_ids, sensitive=sensitive, compact=compact, answer=answer, draft_summary=draft_summary, profile=profile, profile_review=profile_review, msg_ref=msg_ref, note=note, recap=recap, verbose=verbose, search_as=search_as, agent_token=agent_token, context_state=context_state, kind=kind, l1_task=l1_task)))
+        _had_first_turn = bool(_HAD_FIRST_TURN.get())
+    finally:
+        _HAD_FIRST_TURN.reset(_hft_tok)
     _gsrc = answer or draft or ""
     if not _gsrc and recap:
         try:
@@ -432,10 +440,10 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
             if isinstance(_res_t93, str):
                 _parsed = json.loads(_res_t93)
                 if isinstance(_parsed, dict):
-                    _shape_2nd(_parsed, user=_u2, user_message=user_message or "", answer=_ans_txt, own_event_id=str(_parsed.get("event_id") or ""), chain_id=_ch2)
+                    _shape_2nd(_parsed, user=_u2, user_message=user_message or "", answer=_ans_txt, own_event_id=str(_parsed.get("event_id") or ""), chain_id=_ch2, strip_context=_had_first_turn)
                     _res_t93 = _dumps(_parsed)
             elif isinstance(_res_t93, dict):
-                _shape_2nd(_res_t93, user=_u2, user_message=user_message or "", answer=_ans_txt, own_event_id=str(_res_t93.get("event_id") or ""), chain_id=_ch2)
+                _shape_2nd(_res_t93, user=_u2, user_message=user_message or "", answer=_ans_txt, own_event_id=str(_res_t93.get("event_id") or ""), chain_id=_ch2, strip_context=_had_first_turn)
         except Exception as _exc:
             print("[mcp_turn] second turn shape skipped: %s" % type(_exc).__name__, flush=True)
     try:
@@ -534,7 +542,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
                 for c in lst[:3]:
                     cid = c.get("cube_id") or c.get("id")
                     if cid:
-                        cubes.append({"cube_id": cid, "essence": _trim_words(str(c.get("essence") or c.get("title") or c.get("topic") or ""), 25), **({"own": True} if c.get("own") else {})})
+                        cubes.append({"cube_id": cid, "essence": _trim_words(str(c.get("essence") or c.get("title") or c.get("topic") or ""), 160), **({"own": True} if c.get("own") else {})})
             _have = {c["cube_id"] for c in cubes}
             for hit in _trigger_cubes(user_message or ""):
                 if hit.get("cube_id") and hit["cube_id"] not in _have:
@@ -560,11 +568,22 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
     except Exception:
         pass
     if not draft:
+        _ctx_seen = t.setdefault("ctx_seen", [])
+        _now_ctx = _time.time()
+        _ctx_seen[:] = [x for x in _ctx_seen if _now_ctx - x[2] < 900][-20:]
+        _ctx_seen.append((user_message or "", str(msg_ref or "").strip(), _now_ctx))
         _plain = _with_gap({"mode": "context", "facts": facts, **_nim, "cubes": cubes, "self_check": checklist, **_board_relevant(user_message, "", session_id), **_profile_rel(user_message, "", session_id, False),
                        **({} if _rsx else {"next_seal": SEAL_FMT.format(n=_last_seal() + 1)}), "next": "draft, run the self_check, then turn(user_message, draft)", **_rsx})
         _plain = _fold_context_profile(_plain, profile, profile_review)
         _plain = _accept_summary_on_context(_plain, session_id, l1_summary, l2_summary, source_event_ids)
         return _dumps(_plain)
+    _now_ctx = _time.time()
+    _ref_c = str(msg_ref or "").strip()
+    _had_ctx = any(
+        (x[0] == (user_message or "")) or (_ref_c and x[1] == _ref_c)
+        for x in (t.get("ctx_seen") or [])
+        if _now_ctx - x[2] < 900
+    )
     state = {
         "user_message": user_message, "draft": draft, "query": query, "session_id": session_id,
         "event_id": event_id, "duty": duty, "duty_reason": duty_reason, "task_done": task_done,
@@ -575,7 +594,7 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         "agent_token": agent_token, "context_state": context_state, "kind": kind, "l1_task": l1_task,
         "_rc": _rc, "_with_gap": _with_gap, "_rsx": _rsx, "t": t, "same": same, "hits": hits,
         "facts": facts, "cubes": cubes, "checklist": checklist, "cg": cg, "_nim": _nim,
-        "cg_commit": None,
+        "cg_commit": None, "had_first_turn": bool(same or _had_ctx),
     }
     return state
 
@@ -751,7 +770,7 @@ def _turn_core_pack(state):
     session_id = state["session_id"]
     duties = []
     if isinstance(saved, dict):
-        for k in ("summary_due", "cube_duty", "duties", "duty_errors", "reminders", "task_cube"):
+        for k in ("cube_duty", "duties", "duty_errors", "reminders", "task_cube"):
             if saved.get(k):
                 duties.append(_shrink(saved.get(k), 300))
         _append_rules_once(duties, saved)
@@ -832,6 +851,7 @@ def _turn_core_render(state):
         r = copy_l1_error(r, saved)
     except Exception:
         pass
+    _HAD_FIRST_TURN.set(bool(state.get("had_first_turn") or r.get("updated")))
     return _dumps(_diet(_with_gap(r), session_id, verbose, clean, checklist, _slq, prof_extra, facts, cited))
 
 

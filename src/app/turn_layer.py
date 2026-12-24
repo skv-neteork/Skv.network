@@ -26,12 +26,12 @@ PROTECTED = (
     "error", "ok", "status", "verdict", "mode", "turn_mode",
     "used_ids", "used_fact_ids", "event_id", "next_step", "guidance",
     "ctx", "memory", "profile_errors", "board_error", "board_note_warning", "reason",
-    "board_version", "active_project", "project_folder", "project_profile", "project_map", "project_map_skeleton", "project_view", "pinned", "agents_alert",
+    "board_version", "active_project", "project_folder", "project_profile", "project_map", "project_map_text", "project_map_skeleton", "project_view", "map_updated", "pinned", "agents_alert",
     "board_changed_by", "board_changed_ids", "board_changed_summary",
     "project_changed_by", "project_changed_ids", "project_changed_summary",
     "profile_changed_by", "profile_changed_ids", "profile_changed_summary",
     "layer_tokens", "layer_mode", "step_one", "step_one_context", "housekeeping_ack", "reminders", "focus", "deep_search_call",
-    "saved", "updated", "answer_check", "unsealed_gaps", "unsealed_gaps_total", "server_time",
+    "saved", "updated", "answer_check", "review_needed", "review_reason", "unsealed_gaps", "unsealed_gaps_total", "server_time",
 )
 
 _BDAY = re.compile(r"рожден|birthday|годовщин|anniversar|юбиле", re.I)
@@ -198,6 +198,7 @@ SECOND_TURN_STRIP_KEYS = (
     "project_profile",
     "board",
     "project_map",
+    "project_map_text",
     "project_map_skeleton",
     "memory",
     "ctx",
@@ -312,6 +313,17 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
     own_full = str(own_event_id or "").strip()
     own_short = own_full.split("::")[-1] if own_full else ""
     terms_low = [t.lower() for t in terms]
+    terms_stems = []
+    try:
+        from app.search_v2 import stem as _s2_stem
+    except Exception:
+        _s2_stem = None
+    for t in terms_low:
+        st_t = _s2_stem(t) if (_s2_stem and len(t) >= 5) else (t[:-1] if len(t) >= 5 else t)
+        if len(st_t) >= 4:
+            terms_stems.append(st_t)
+        else:
+            terms_stems.append(t)
 
     import sqlite3
     scored = []
@@ -329,6 +341,75 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
                 scope = _ml.chain_scope(conn, None, str(user or ""), ch_clean)
             except Exception:
                 scope = None
+
+        # Tier 4: atomic constraints — active profile rules/prohibitions + critical facts (no 180-char cut)
+        if user:
+            try:
+                from app import profile as _pf
+                _plines = _pf.all_active_lines(str(user), "", chain_id=ch_clean) or []
+                for idx_p, pline in enumerate(_plines):
+                    pstr = str(pline or "").strip()
+                    if not pstr:
+                        continue
+                    plow = pstr.lower()
+                    hits_n = sum(1 for t, st_t in zip(terms_low, terms_stems) if t in plow or st_t in plow)
+                    if hits_n <= 0:
+                        continue
+                    pm = _PROF_ID.search(pstr)
+                    ev_key = ("prof:" + pm.group(1)) if pm else f"prof_{idx_p}"
+                    if ev_key in seen_eids:
+                        continue
+                    seen_eids.add(ev_key)
+                    scored.append((4, hits_n, 100000 - idx_p, {
+                        "ev": ev_key,
+                        "time": "",
+                        "tier": "profile",
+                        "fact": pstr[:400],
+                    }))
+            except Exception:
+                pass
+        try:
+            has_em_c = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_metadata'").fetchone())
+            if has_em_c and (scope is None or bool(scope["allowed_rowids"])):
+                em_cols_c = {r[1] for r in conn.execute("PRAGMA table_info(event_metadata)")}
+                kind_cond = "lower(coalesce(kind,''))='critical' OR " if "kind" in em_cols_c else ""
+                crows = conn.execute(
+                    f"SELECT rowid, event_id, coalesce(time_str,''), coalesce(essence,''), coalesce(raw_dialogue,'') "
+                    f"FROM event_metadata WHERE {kind_cond}essence LIKE '%CRITICAL:%' OR raw_dialogue LIKE '%CRITICAL:%' "
+                    f"ORDER BY rowid DESC LIMIT 80"
+                ).fetchall()
+                for rowid, eid, time_str, essence, raw_dialogue in crows:
+                    if scope is not None and int(rowid) not in scope["allowed_rowids"]:
+                        continue
+                    eid_s = str(eid or "")
+                    short_id = eid_s.split("::")[-1]
+                    if not short_id or short_id in seen_eids or (own_full and (eid_s == own_full or short_id == own_short)):
+                        continue
+                    full_txt = (str(essence or "") + "\n" + str(raw_dialogue or "")).strip()
+                    if full_txt.startswith(("[archived]", "[lightweight]")):
+                        continue
+                    # Extract matching CRITICAL line(s) verbatim without 180-char truncation
+                    clines = [ln.strip() for ln in full_txt.splitlines() if ln.strip()]
+                    best_ln = ""
+                    best_hits = 0
+                    for ln in clines:
+                        llow = ln.lower()
+                        h = sum(1 for t, st_t in zip(terms_low, terms_stems) if t in llow or st_t in llow)
+                        if h > best_hits:
+                            best_hits = h
+                            best_ln = ln
+                    if best_hits <= 0:
+                        continue
+                    seen_eids.add(short_id)
+                    seen_eids.add(eid_s)
+                    scored.append((4, best_hits, int(rowid or 0), {
+                        "ev": short_id,
+                        "time": str(time_str or ""),
+                        "tier": "critical",
+                        "fact": best_ln[:400],
+                    }))
+        except Exception:
+            pass
 
         # Tier 3: active unexpired TTL notes from board_items
         try:
@@ -389,7 +470,8 @@ def compute_answer_check(user, user_message, answer, own_event_id="", limit=3, d
                         scored.append((3, hits_n, int(rowid or 0), {
                             "ev": ev_key,
                             "time": str(upd or exp or ""),
-                            "fact": _compact_snippet(text, prefix="[ttl_note] "),
+                            "tier": "ttl_note",
+                            "fact": _compact_snippet(text, prefix="[ttl_note] ", max_chars=360),
                         }))
         except Exception:
             pass
@@ -537,8 +619,16 @@ def shape_second_turn(resp, user="", user_message="", answer="", own_event_id=""
     )
     if checks:
         resp["answer_check"] = checks
+        if any(isinstance(c, dict) and c.get("tier") in ("profile", "critical", "ttl_note") for c in checks):
+            resp["review_needed"] = True
+            resp["review_reason"] = "answer_check matched an active constraint/critical fact; verify draft before sending."
+        else:
+            resp.pop("review_needed", None)
+            resp.pop("review_reason", None)
     else:
         resp.pop("answer_check", None)
+        resp.pop("review_needed", None)
+        resp.pop("review_reason", None)
     return resp
 
 

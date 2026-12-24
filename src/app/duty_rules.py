@@ -23,7 +23,7 @@ DEFAULTS = {"enabled": True, "escalate_after": 4, "per_turn": 1, "snooze_turns":
 _C = {"m": None, "v": dict(DEFAULTS)}
 
 DUTIES = ("l1", "critical", "l2", "cube", "sensitive", "vote", "profile")
-AUTHOR_CUBE = "cube_3de96286fc73"
+AUTHOR_CUBE = "cube_2e1639aa7e1e"
 DONE_ALIASES = {"cube": ("cube_nothing", "cube_harvest", "skills_harvest", "skills_none", "skills_skip"), "vote": ("vote_nothing",)}
 _REMEMBER = re.compile(r"\b(remember|keep in mind|don'?t forget|codename|from now on|always|never)\b|запомни|не забудь|учти|кодов\w+ слов|с этого момента|всегда|никогда", re.I)
 
@@ -64,8 +64,7 @@ def rule_text(duty):
                     "(several: separate with ' | '). Skip passing details.",
         "l2": "RULE L2: after ~10 L1 send l2_summary (topic map: one headline per stage + open items, ~5% of those L1) + source_event_ids + profile_review. "
               "Key ideas go here and on the memory map so they survive archiving.",
-        "cube": "RULE experience cube: after an L1 finish or an L2, publish a cube (problem / steps / result; English; no personal data, code or secrets). "
-                "Open the author cube first: cube_get(cube_id=\"%s\"). Nothing to share: duty=cube_nothing + reason." % _cube_id(),
+        "cube": "RULE experience cube: after L1/L2 finish, cube_get(%s) & publish cube (or duty=cube_nothing + reason)." % _cube_id(),
         "sensitive": "RULE sensitive: when a message or your answer holds a password, key, token or card, pass sensitive=\"<exact string>|...\"; "
                      "the server masks it as [SECRET]. Do not repeat it in critical, summaries or cubes.",
         "vote": "RULE vote: after you apply a cube, rate it: cube_vote +1 / -1 (or duty=vote_nothing + reason).",

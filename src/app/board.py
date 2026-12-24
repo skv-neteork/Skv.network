@@ -361,6 +361,13 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
         raise ValueError("action must be one of: " + "|".join(ACTIONS) + " (old: edit, progress, undo also work)")
     item_id = re.sub(r"[^A-Za-z0-9_.-]", "", item_id or "")[:40]
     parent_id = re.sub(r"[^A-Za-z0-9_.-]", "", parent_id or "")[:40]
+    _raw_text_len = len(text or "")
+    _raw_title_len = len(title or "")
+    _trunc_warnings = []
+    if _raw_text_len > 2000:
+        _trunc_warnings.append(f"text truncated to 2000 chars (was {_raw_text_len})")
+    if _raw_title_len > 200:
+        _trunc_warnings.append(f"title truncated to 200 chars (was {_raw_title_len})")
     text = _scrub(uid, (text or "")[:2000]); title = _scrub(uid, (title or "")[:200])
     result = _scrub(uid, (result or "")[:1000]); waiting_for = _scrub(uid, (waiting_for or "")[:200])
     if priority not in (None, ""):
@@ -628,6 +635,9 @@ def act(uid, item_id="", action="add", text="", kind="", title="", priority=None
     finally:
         c.close()
     r = {"id": item_id, "action": action, **out}
+    if _trunc_warnings:
+        r["truncated"] = True
+        r["warning"] = "; ".join(_trunc_warnings)
     if cur:
         r["item"] = {k: v for k, v in zip(FIELDS, cur) if v not in (None, "") and k not in ("important",)}
     return r
@@ -644,9 +654,16 @@ def _line(i, body=200):
     return f"- {i['item_id']}{pr}{st}{ttl_tag}{par}{wf} {i['title']}" + (f": {b[:body]}" if b and body else "")
 
 
-def render(uid, tokens=500, chain_id=None):
+def render(uid, tokens=500, chain_id=None, project="", status=""):
     allit = for_line(items(uid, include_closed=True), chain_id, uid=uid)
-    access_text = _access_text(uid, chain_id)
+    if status:
+        _sts = {s.strip() for s in str(status).split(",") if s.strip()}
+        if _sts:
+            allit = [i for i in allit if i.get("status") in _sts]
+    if project:
+        _proj = str(project).strip().lower()
+        allit = [i for i in allit if (i.get("project") or "inbox").strip().lower() == _proj]
+    access_text = _access_text(uid, chain_id) if not project else ""
     if not allit and not access_text:
         return ""
     done = [i for i in allit if i["status"] in ("done", "cancelled")][-5:]
@@ -1468,11 +1485,15 @@ def _as_text(value):
 
 def _trigger_project(uid, blob, chain_id=None):
     low = (blob or "").lower()
+    if not low.strip():
+        return ""
     tables = {}
     for item in items(uid, True, chain_id=chain_id):
         if item.get("kind") != "folder":
             continue
-        slug = item.get("project") or ""
+        slug = (item.get("project") or "").strip().lower()
+        if not slug:
+            continue
         toks = list(_triggers_of(item.get("body") or ""))
         if slug == "skv":
             toks.extend(_SKV_TRIGGERS)
@@ -1485,8 +1506,19 @@ def _trigger_project(uid, blob, chain_id=None):
         keys = [t for t in toks if not t.startswith("/")]
         path_hit = sum(1 for p in paths if p.lower() in low)
         key_hit = sum(1 for k in keys if k.lower() in low)
-        if path_hit >= 1 or key_hit >= 2:
-            best.append((path_hit * 10 + key_hit, slug))
+        slug_hit = 0
+        if slug != "inbox" and len(slug) >= 3:
+            variants = {slug}
+            if "-" in slug or "_" in slug:
+                variants.add(slug.replace("-", "_"))
+                variants.add(slug.replace("_", "-"))
+                variants.add(re.sub(r"[-_]+", " ", slug))
+            for v in variants:
+                if re.search(r"(?<![a-zа-яё0-9_])" + re.escape(v) + r"(?![a-zа-яё0-9_])", low):
+                    slug_hit = 1
+                    break
+        if path_hit >= 1 or slug_hit >= 1 or key_hit >= 2:
+            best.append((path_hit * 10 + slug_hit * 5 + key_hit, slug))
     if not best:
         return ""
     best.sort(reverse=True)
@@ -1804,6 +1836,55 @@ def _map_debt(rows, project):
     return ""
 
 
+def active_map_card(uid, project, chain_id=None, max_chars=1600):
+    """Compact living Project Map card (kind='map') for the active project, or None if empty."""
+    proj = (project or "").strip().lower()
+    if not uid or not proj:
+        return None
+    try:
+        rows = [i for i in items(uid, True, chain_id=chain_id) if (i.get("project") or "inbox").strip().lower() == proj]
+        mp = next((i for i in rows if i.get("item_id") == _map_id(proj)), None) or next((i for i in rows if i.get("kind") == "map"), None)
+        if not mp:
+            return None
+        body = (mp.get("body") or "").strip()
+        if not body or body.lower() in ("(пусто)", "empty", "-"):
+            return None
+        if mp.get("item_id") == "MAP_SKV_CODE":
+            body = body + graph_stale_mark()
+        return {
+            "id": mp.get("item_id") or _map_id(proj),
+            "project": proj,
+            "text": body[:max_chars],
+            "updated_at": str(mp.get("updated_at") or ""),
+        }
+    except Exception:
+        return None
+
+
+def update_project_map(uid, project, text, actor_id="", chain_id=""):
+    """Update (or create) the living Project Map card (kind='map') for `project`."""
+    proj = _clean_project(project) or "inbox"
+    body = (text or "").strip()
+    if not uid or not body:
+        return None
+    eff_chain = _norm_chain(chain_id)
+    if eff_chain == "session":
+        eff_chain = ""
+    rows = [i for i in items(uid, True, chain_id=eff_chain or None) if (i.get("project") or "inbox").strip().lower() == proj]
+    mp = next((i for i in rows if i.get("item_id") == _map_id(proj)), None) or next((i for i in rows if i.get("kind") == "map"), None)
+    if mp:
+        res = act(uid, item_id=mp["item_id"], action="update", text=body, actor_id=actor_id, chain_id=eff_chain)
+        out = {"id": mp["item_id"], "project": proj, "updated": True}
+    else:
+        mid = _map_id(proj)
+        res = act(uid, item_id=mid, action="add", kind="map", title=f"{proj} map", text=body, project=proj, actor_id=actor_id, chain_id=eff_chain)
+        out = {"id": res.get("id") or mid, "project": proj, "created": True}
+    if isinstance(res, dict) and res.get("truncated"):
+        out["truncated"] = True
+        out["warning"] = res.get("warning") or ""
+    return out
+
+
 def project_folder_line(uid, project, chain_id=None):
     rows = [i for i in items(uid, True, chain_id=chain_id) if (i.get("project") or "inbox") == project]
     folder = next((i for i in rows if i.get("kind") == "folder"), None)
@@ -2115,6 +2196,9 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
                 out["project_map"] = mline
         except Exception:
             pass
+        _mcard = active_map_card(uid, project, chain_id=chain_id)
+        if _mcard:
+            out["project_map_text"] = _mcard
 
         if push_board:
             out["board_unchanged"] = False
@@ -2201,7 +2285,8 @@ def apply_turn(uid, user_message="", search_as="", note="-", draft="", answer=""
 
 def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id="s", msg_ref="",
                actor_id="", implicit=False, has_agents=False, chain_id="", key_id="", author_kind="agent",
-               source="", compressed=False, context_state="", event_id="", draft="", answer="", compact=False):
+               source="", compressed=False, context_state="", event_id="", draft="", answer="", compact=False,
+               map_update=""):
     """Attach the board slice after a turn response. A blocked note is left untouched."""
     if not isinstance(payload, dict) or not uid or payload.get("board_note_blocked"):
         return payload
@@ -2238,6 +2323,10 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
         note_n = coerce_note(note, source)
         st = _sess_load(uid, session_id, chain_id=ch_opt)
         project = detect_project(uid, user_message, search_as, note_n, session_project(uid, session_id, chain_id=ch_opt), pinned=bool(st.get("pinned")), chain_id=ch_opt)
+        if str(map_update or "").strip():
+            _mu = update_project_map(uid, project, str(map_update).strip(), actor_id=actor_id, chain_id=ch_opt or "")
+            if _mu:
+                payload["map_updated"] = _mu
         payload.update(slice_for(
             uid, session_id, project,
             compressed=bool(compressed) or str(context_state or "").lower() in ("compressed", "compacted", "reset"),
@@ -2245,6 +2334,17 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
             chain_id=ch_opt,
             actor_id=actor_id or "",
         ))
+        _sd = payload.get("summary_due")
+        if isinstance(_sd, dict) and (_sd.get("l1") or _sd.get("l2")):
+            _mcard = payload.get("project_map_text") or active_map_card(uid, project, chain_id=ch_opt)
+            _sd = dict(_sd)
+            _sd["map_review"] = {
+                "map_id": (_mcard or {}).get("id") or _map_id(project or "inbox"),
+                "project": project or "inbox",
+                "text": (_mcard or {}).get("text") or "",
+                "hint": "Review project map; pass map_update='...' in turn if phase/entrypoints/rules/blockers changed (omit if unchanged).",
+            }
+            payload["summary_due"] = _sd
     except Exception as exc:
         print("[board] paint skipped: %s" % type(exc).__name__, flush=True)
     try:   # T93-ORIENT: own status from 'waiting:' note, one-line alert about a neighbour agent

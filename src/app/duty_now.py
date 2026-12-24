@@ -389,7 +389,7 @@ def author_cube(explicit=""):
             return AUTHOR_CUBE
         return live
     except Exception:
-        return "cube_8ca30802c689"
+        return "cube_2e1639aa7e1e"
 
 
 def _sync_sig(resp):

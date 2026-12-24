@@ -8,7 +8,7 @@ Each recipe has four short fields:
 """
 
 RECIPE_KINDS = ("l1", "l2", "cube", "sync")
-CUBE_OF_CUBES_FALLBACK = "cube_8ca30802c689"
+CUBE_OF_CUBES_FALLBACK = "cube_2e1639aa7e1e"
 NOTHING_MIN = 5
 # Keep the whole recipe object well under the normal turn token cap.
 RECIPE_MAX_CHARS = 900

@@ -287,11 +287,12 @@ def turn(user_message: str, draft: str = "", query: str = "", session_id: str = 
          used_ids: str = "", reminder_status: str = "", associations: str = "",
          l1_ok: bool = False, l1_edit: str = "", l2_ok: bool = False, l2_edit: str = "",
          duty_status: str = "", l1_action: str = "", l2_action: str = "",
-         duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "") -> str:
+         duty_ack: str = "", unsealed_ack: str = "", urgent_context: str = "",
+         map_update: str = "") -> str:
     """Skill+hook (never compressed in chat). Call turn before every user-visible reply.
-    compressed=true after step_zero or a context compress (server also auto-fires step_one after a long gap).
+    compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns.
     Loop: check facts (search more if thin), close duty_now, put hits in used_ids, end with the seal.
-    note: remind <when> <text> / remind done <id>. recap=[{ref,user,answer}]."""
+    note: remind <when> <text> / remind done <id>. recap=[{ref,user,answer}]. map_update updates active project map."""
     # Backwards-compatible: accept and ignore legacy compact parameter.
     compact = False
     _dn_tok = None
@@ -421,7 +422,7 @@ def _turn_mcp(user_message, draft, query, session_id, event_id, duty, duty_reaso
         _fin = _room_rest_finish(res, agent_token, session_id, context_state, kind, _gsrc, duty, duty_reason)
     _ans_txt = str(answer or draft or "").strip()
     _fin = _t84_pack(_fin, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, when, used_ids, reminder_status, associations, search_as, l1_ok=l1_ok, l1_edit=l1_edit, l2_ok=l2_ok, l2_edit=l2_edit, duty_status=duty_status, l1_action=l1_action, l2_action=l2_action, l1_reject=_l1_reject, l2_reject=_l2_reject, draft_summary=draft_summary, recap=recap, note=note, msg_ref=msg_ref, answer=_ans_txt, context_reset=bool(context_reset))
-    _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=compact)
+    _fin = _board_paint(_fin, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=compact, map_update=map_update)
     _res_t93 = _cb_turn(_fin, user_message, msg_ref, session_id, bool(const_ack) or (ack or "").strip().lower() == "const", bool(context_reset), bool(draft or answer))
     _res_t93 = _topics_strip(_res_t93)   # chat mode: drop board/desk/duties/cube reminders (revised 13.12)
     if _ans_txt and not context_reset:

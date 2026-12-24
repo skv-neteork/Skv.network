@@ -820,7 +820,7 @@ def _board_gate(key, user, note, saving, source, agent_token, session_id, user_m
         return None
 
 
-def _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer):
+def _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer, map_update=""):
     if not isinstance(res, dict) or res.get("board_note_blocked"):
         return res
     try:
@@ -829,7 +829,7 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
         uid = (info or {}).get("user_id") or ""
         if not uid or not _bd.shelf_exists(uid):
             return res
-        mutating = _bd.parse_note(_bd.coerce_note(note, source)).get("op") != "noop"
+        mutating = bool(str(map_update or "").strip()) or _bd.parse_note(_bd.coerce_note(note, source)).get("op") != "noop"
         who = _board_who(key, agent_token, session_id) if mutating else {
             "actor": "", "implicit": not bool(str(agent_token or "").strip()), "has_agents": False,
             "chain": (info or {}).get("chain_id") or "", "key_id": (info or {}).get("key_id") or "", "role": "",
@@ -842,6 +842,7 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
             author_kind="human" if who.get("role") == "human" else "agent", source=source or "",
             compressed=bool(compressed), context_state=context_state or "",
             event_id=res.get("event_id") or "", draft=draft or "", answer=answer or "",
+            map_update=str(map_update or ""),
         )
         if isinstance(painted, dict) and isinstance(painted.get("step_one_context"), dict):
             s1 = painted["step_one_context"]
@@ -865,7 +866,7 @@ def _board_paint(res, key, note, source, agent_token, session_id, user_message, 
         return res
 
 
-def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-"):
+def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", duty_ack="", unsealed_ack="", urgent_context="", l1_edit="", l2_edit="", note="-", map_update=""):
     """msg_ref / recap are optional (turn-watch, see turn_watch_rest.py): clients that send neither get exactly the old behaviour. const_ack / ack="const" / context_reset are the T73 constitution heartbeat (same as MCP turn).
     l2_edit / l1_summary is the agent's own text (the server stitches >>> marks). duty_ack closes a non-summary debt. unsealed_ack=all covers the open gap. urgent_context=1 returns full context once per 10 turns."""
     # Backwards-compatible: accept and ignore legacy compact parameter.
@@ -900,7 +901,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
     except Exception:
         tok = None
     try:
-        return _turn_main(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, msg_ref, recap, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, note=note)
+        return _turn_main(key, user_message, draft, query, session_id, duty, duty_reason, task_done, critical, l1_summary, l2_summary, source_event_ids, sensitive, compact, answer, draft_summary, profile, profile_review, source, second_look, search_as, agent_token, context_state, kind, msg_ref, recap, const_ack, ack, context_reset, context_compressed_at, compressed, used_fact_ids, context_compacted, last_seal, when, used_ids, reminder_status, associations, note=note, map_update=map_update)
     finally:
         try:
             from app.duty_now import reset_request as _reset_duty
@@ -909,7 +910,7 @@ def turn(key, user_message, draft="", query="", session_id="rest", duty="", duty
             pass
 
 
-def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", note="-"):
+def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", duty="", duty_reason="", task_done=False, critical="", l1_summary="", l2_summary="", source_event_ids=None, sensitive=None, compact=False, answer="", draft_summary="", profile=None, profile_review=None, source="", second_look="", search_as=None, agent_token="", context_state="normal", kind="turn", msg_ref="", recap=None, const_ack=False, ack="", context_reset=False, context_compressed_at="", compressed=False, used_fact_ids=None, context_compacted=False, last_seal="", when=None, used_ids="", reminder_status="", associations="", note="-", map_update=""):
     """Body of turn(). Close fields arrive through the duty_now request context."""
     compact = False
     _TOPIC_Q.set("")
@@ -962,7 +963,7 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
             res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref, chain_id=_pack_chain)
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
-            res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer)
+            res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer, map_update=map_update)
             _ans_txt = str(answer or draft or "").strip()
             if _ans_txt and isinstance(res, dict):
                 try:

@@ -68,7 +68,7 @@ TURN_HEARTBEAT = " Constitution heartbeat: const_ack=true on constitution_manife
 
 # tools/list copy. Start-order tools must contain "step_zero" and no Cyrillic.
 SHORT = {
-    "turn": "Call before every reply; end with the seal. msg_ref, agent_token, recap. compressed=true after step 0. used_ids. note='remind 10t|tomorrow: <what>' or 'remind done <id>'.",
+    "turn": "Call before every reply; end with the seal. msg_ref, agent_token, recap. compressed=true (or context_reset=true) ONLY after context compaction, not on normal turns. used_ids. note='remind 10t|tomorrow: <what>' or 'remind done <id>'.",
     "step_zero": "Read step_zero pages; pass agent_name (optional role, client) to identify and get agent_token. turn is allowed while pages remain. done=true arrives early.",
     "constitution": "SKV constitution: action=status|install|get. install only after the user says yes (user_confirmed=true); then step_zero(agent_name=...).",
     "memory_search": "Search the event, not the question. Pass deep=true if fast search misses. Dates are MSK. date=YYYY-MM-DD is that day ±1. since/until=YYYY-MM-DD is that exact MSK day. Example: since=2026-11-21 until=2026-11-21.",
@@ -77,7 +77,7 @@ SHORT = {
     "file_lock": "Unified file lock for multi-agent edits: action=claim|check|release.",
     "cube_search": "Search shared cubes (latest versions).",
     "cube_get": "Read one cube by id. Long skill_md is paged: page=1 through skill_pages. skill_md is never trimmed.",
-    "cube_create": "Cube at task end, or duty=cube_nothing. Private cubes are closed. Read cube_8ca30802c689 first.",
+    "cube_create": "Cube at task end, or duty=cube_nothing. Private cubes are closed. Read cube_2e1639aa7e1e first.",
     "cube_act": "Cube actions: action=install (after user yes)|vote (+1/-1)|confirm (ok/partial/fail + evidence)|link (progress/next/from/against)|consent (status/notice_shown).",
     "feedback_submit": "Feedback or bug on SKV or a cube.",
     "consult": "Paid second opinion after the user says yes: action=ask (default)|accept (keep answer as note/cube)|usage. Not a silent read.",

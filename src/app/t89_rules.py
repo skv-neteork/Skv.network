@@ -15,7 +15,7 @@ R05C = (
 )
 CUBE05_ID = "cube_const_05_v24"
 CUBE05_PREV = "cube_const_05_v23"
-AUTHOR_CUBE = "cube_8ca30802c689"
+AUTHOR_CUBE = "cube_2e1639aa7e1e"
 EMPTY_CUBE_HINT = "no cube found; check whether your experience fits cube_create"
 NO_EXACT = "точных совпадений нет"
 PRIVATE_CUBES = "private cubes are closed"
@@ -70,9 +70,46 @@ def weak_score(results, floor=SCORE_FLOOR):
     return best is not None and best < floor
 
 
+def _norm_tokens_for_match(text):
+    """Normalize hyphens/dashes to spaces and return lowercase alphanumeric tokens."""
+    norm = re.sub(r"[-–—]+", " ", (text or "").lower())
+    return re.findall(r"[a-zа-яё0-9]+", norm)
+
+
+def _has_literal_match(query, results):
+    """True when query has a strong literal/stem match in any hit (including hyphen/space variants like 'т-гипотеза' <-> 'т гипотезу')."""
+    q_toks = _norm_tokens_for_match(query)
+    if not q_toks:
+        return False
+    # Significant stems (len >= 3 -> 5-char stem for >=5, else full); also preserve 1-char prefix + next word (e.g. т-гипотеза)
+    sig_stems = [t[:5] if len(t) >= 5 else t for t in q_toks if len(t) >= 3]
+    compounds = [(q_toks[i], q_toks[i + 1][:5]) for i in range(len(q_toks) - 1) if len(q_toks[i]) == 1 and len(q_toks[i + 1]) >= 3]
+    if not sig_stems and not compounds:
+        return False
+    for row in results or []:
+        if not isinstance(row, dict):
+            continue
+        blob = " ".join(str(row.get(k) or "") for k in ("summary", "essence", "text", "snippet", "raw_dialogue"))
+        if not blob.strip():
+            continue
+        r_toks = _norm_tokens_for_match(blob)
+        if not r_toks:
+            continue
+        r_stems = {t[:5] if len(t) >= 5 else t for t in r_toks if len(t) >= 3}
+        if compounds:
+            r_pairs = {(r_toks[i], r_toks[i + 1][:5]) for i in range(len(r_toks) - 1) if len(r_toks[i]) == 1 and len(r_toks[i + 1]) >= 3}
+            if any(cp in r_pairs for cp in compounds):
+                return True
+        if sig_stems and all(s in r_stems for s in sig_stems):
+            return True
+    return False
+
+
 def apply_score_floor(out, results, query=""):
-    """score < 0.01 is not a reliable match. Message is exact. Deep search is offered."""
+    """score < 0.01 is not a reliable match, unless hits contain an exact literal/stem match for query."""
     if not isinstance(out, dict) or not weak_score(results):
+        return out
+    if query and _has_literal_match(query, results):
         return out
     out["reliable_matches"] = False
     out["not_in_memory"] = True

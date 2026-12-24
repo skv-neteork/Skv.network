@@ -802,7 +802,14 @@ _QSTOP = {"the", "and", "for", "with", "that", "this", "what", "which", "from", 
 
 
 def _qwords(text: str) -> set:
-    return {w[:5] for w in re.findall(r"[a-zа-я0-9]+", (text or "").lower()) if len(w) > 3 and w not in _QSTOP}
+    norm = re.sub(r"[-–—]+", " ", (text or "").lower())
+    toks = re.findall(r"[a-zа-яё0-9]+", norm)
+    out = {w[:5] for w in toks if len(w) > 3 and w not in _QSTOP}
+    # Preserve hyphenated prefix compounds like "т-гипотеза" / "т-пары" as normalized pairs
+    for i in range(len(toks) - 1):
+        if len(toks[i]) == 1 and len(toks[i + 1]) >= 3:
+            out.add(toks[i] + "_" + toks[i + 1][:5])
+    return out
 
 
 def _rel(query: str, text: str) -> float:
@@ -3488,7 +3495,7 @@ def _board_gate(user_message, note, session_id, search_as, agent_token, saving, 
         return None
 
 
-def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=False):
+def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, agent_token, compressed, context_state, draft, answer, compact=False, map_update=""):
     """Attach the folder slice. A missing shelf is left untouched so a stubbed test cannot create one."""
     raw = payload
     try:
@@ -3514,6 +3521,7 @@ def _board_paint(payload, user_message, note, session_id, msg_ref, search_as, ag
             compressed=bool(compressed), context_state=context_state or "",
             event_id=o.get("event_id") or "", draft=draft or "", answer=answer or "",
             compact=bool(compact) or bool(o.get("compact")),
+            map_update=str(map_update or ""),
         )
         if isinstance(payload, str):
             return json.dumps(painted, ensure_ascii=False, separators=(",", ":"))
@@ -4108,6 +4116,8 @@ _SCHEMA_PROP_DESC = {
         "recap": "Missed turns to catch up (string or list of {ref, user, answer}) or short turn summary.",
         "context_state": "Set 'lost' after context loss to trigger recovery.",
         "context_reset": "Set true after context compaction to receive the full step_one recovery package (ignores compressed=true).",
+        "compressed": "Set true ONLY once right after context compaction (triggers heavy step_one package); leave false on normal turns.",
+        "map_update": "Optional updated compact map text (~10-15 lines) for the active project (e.g. during L1/L2 review); omit if unchanged.",
     },
 }
 

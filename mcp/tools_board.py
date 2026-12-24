@@ -55,6 +55,9 @@ def board_list(history: int = 0, status: str = "", project: str = "") -> str:
         idx = {x["id"]: x for x in (_req("POST", "/memory/source", _uid_body({"query": "index", "query_text": "index"})) or {}).get("index") or []}
         bl = {k: v for k, v in idx.items() if k.startswith("board:")}
         if isinstance(d, dict):
+            if (project or status) and isinstance(d.get("items"), list):
+                _allowed = {"board:" + str(it.get("item_id") or "") for it in d["items"] if it.get("item_id")}
+                bl = {k: v for k, v in bl.items() if k in _allowed}
             d["source_links"] = {k: {"src": v.get("src"), "status": v.get("status")} for k, v in bl.items()}
             d["links_note"] = "Each item id board:<item_id>: memory_search(query=board:<item_id>) returns its creation/closing events."
     except Exception:

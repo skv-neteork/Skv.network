@@ -712,7 +712,7 @@ def board_get(request: Request, user_id: str = "", history: int = 0, status: str
     if project:
         _proj = project.strip().lower()
         its = [i for i in its if (i.get("project") or "inbox").strip().lower() == _proj]
-    out = {"items": its, "text": _board.render(uid, 2000, chain), "statuses": list(_board.STATUSES),
+    out = {"items": its, "text": _board.render(uid, 2000, chain, project=project, status=status), "statuses": list(_board.STATUSES),
            "actions": list(_board.ACTIONS), "accesses": _access_view(uid, chain)}
     if history:
         out["history"] = _board.history(uid, min(history, 200), chain_id=chain or None)

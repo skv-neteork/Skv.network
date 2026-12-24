@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from datetime import date, datetime, timedelta
 
 try:
@@ -892,6 +893,8 @@ def _load_sess(db, user, session):
         "housekeeping_last_ack_at": float((raw_seen or {}).get("housekeeping_last_ack_at") or 0) if isinstance(raw_seen, dict) else 0,
         "l2_pkg_sig": str((raw_seen or {}).get("l2_pkg_sig") or "") if isinstance(raw_seen, dict) else "",
         "l2_pkg_turn": int((raw_seen or {}).get("l2_pkg_turn") or 0) if isinstance(raw_seen, dict) else 0,
+        "last_compressed": bool((raw_seen or {}).get("last_compressed")) if isinstance(raw_seen, dict) else False,
+        "last_step_one_at": float((raw_seen or {}).get("last_step_one_at") or 0) if isinstance(raw_seen, dict) else 0,
     }, True
 
 
@@ -962,6 +965,10 @@ def _seen_blob(st):
             blob["l2_pkg_sig"] = str(st.get("l2_pkg_sig") or "")[:32]
         if st.get("l2_pkg_turn"):
             blob["l2_pkg_turn"] = int(st.get("l2_pkg_turn") or 0)
+        if st.get("last_compressed"):
+            blob["last_compressed"] = True
+        if st.get("last_step_one_at"):
+            blob["last_step_one_at"] = float(st.get("last_step_one_at") or 0)
         return blob
     return list(st.get("seen") or [])[-_SEEN_CAP:]
 
@@ -1636,15 +1643,30 @@ def _finish(resp, ctx):
     slot = {}
     _pre_defer_sd = dict(resp.get("summary_due") or {}) if isinstance(resp.get("summary_due"), dict) else {}
     _ctx_reset = bool(ctx.get("context_reset"))
+    _now_ts = float(ctx.get("now")) if ctx.get("now") is not None else time.time()
+    _s1_cooldown = max(30, int(os.environ.get("SKV_STEP_ONE_COOLDOWN_SEC", "300") or "300"))
+    _eff_compressed = bool(compressed)
+    if (
+        _eff_compressed
+        and not first
+        and not _ctx_reset
+        and not compressed_at
+        and bool(st.get("last_compressed"))
+        and float(st.get("last_step_one_at") or 0) > 0
+        and (_now_ts - float(st.get("last_step_one_at") or 0)) < _s1_cooldown
+    ):
+        _eff_compressed = False
     try:
         from app.turn_layer import cadence_slot, auto_step_one, defer_summary_on_heavy_slot, suppress_same_turn_summary_due
         auto = auto_step_one(
             st, recap=ctx.get("recap"), first=first, existed=existed,
             now=ctx.get("now"),
         )
-        step_one = first or compressed or bool(compressed_at) or auto or _ctx_reset
+        step_one = first or _eff_compressed or bool(compressed_at) or auto or _ctx_reset
         if step_one:
             st["layer_base"] = turn_no
+            st["last_step_one_at"] = _now_ts
+        st["last_compressed"] = bool(compressed)
         layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
         slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
         profile_due = bool(slot.get("profile"))
@@ -1653,7 +1675,10 @@ def _finish(resp, ctx):
         if _is_second_turn and _l1_msg_key and st.get("last_l1_msg_key") == _l1_msg_key:
             suppress_same_turn_summary_due(resp)
     except Exception:
-        step_one = first or compressed or bool(compressed_at) or _ctx_reset
+        step_one = first or _eff_compressed or bool(compressed_at) or _ctx_reset
+        if step_one:
+            st["last_step_one_at"] = _now_ts
+        st["last_compressed"] = bool(compressed)
         profile_due = step_one
         project_due = step_one
     # Deduplicate unchanged l2_package across turns in the same session (re-send on step_one, change, or every 5 turns).
@@ -1996,7 +2021,8 @@ def _finish(resp, ctx):
             "now": ctx.get("now"),
             "step_one": bool(step_one),
             "project_due": bool(project_due),
-            "compressed": compressed or bool(compressed_at),
+            "compressed": _eff_compressed or bool(compressed_at),
+            "context_reset": _ctx_reset,
             "first": first,
             "today": today,
             "birthday_facts": ctx.get("birthday_facts") or [],

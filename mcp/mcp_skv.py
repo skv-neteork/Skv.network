@@ -4535,6 +4535,13 @@ def main(argv: Optional[list[str]] = None) -> None:
             )
             mcp.run(transport=transport)
     else:
+        import builtins as _builtins
+        _orig_print = _builtins.print
+        def _stdio_safe_print(*args, **kwargs):
+            if kwargs.get("file") is None or kwargs.get("file") is sys.stdout:
+                kwargs["file"] = sys.stderr
+            return _orig_print(*args, **kwargs)
+        _builtins.print = _stdio_safe_print
         print(f"[skv-mcp] transport=stdio base={BASE}", file=sys.stderr)
         mcp.run(transport="stdio")
 

@@ -1249,11 +1249,13 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         try:
             if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
                 cd = _req(key, "GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
-                for x in ((cd or {}).get("results") or [])[:12] if isinstance(cd, dict) else []:
-                    if isinstance(x, dict) and (x.get("cube_id") or x.get("id")):
-                        cubes.append({"cube_id": x.get("cube_id") or x.get("id"), "essence": _words(x.get("essence") or x.get("title") or "", 25),
-                                      "trust": x.get("trust") or "", "shown": x.get("shown") or 0,
-                                      "note": x.get("note") or "", "kind": x.get("kind") or ""})
+                from app.cube_suggest import filter_turn_cubes as _filter_turn_cubes
+                raw_results = ((cd or {}).get("results") or [])[:12] if isinstance(cd, dict) else []
+                cube_q = (cd.get("cube_query") if isinstance(cd, dict) else None) or q
+                for x in _filter_turn_cubes(raw_results, cube_q, raw_query=user_message or "", limit=5):
+                    cubes.append({"cube_id": x["cube_id"], "essence": x["essence"],
+                                  "trust": x.get("trust") or "", "shown": x.get("shown") or 0,
+                                  "note": x.get("note") or "", "kind": x.get("kind") or ""})
                 try:
                     from app.turn_layer import pick_cubes as _pick_cubes
                     cubes = _pick_cubes(cubes)

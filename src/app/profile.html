@@ -599,6 +599,17 @@
                     <div id="my-features"></div>
                     <div id="feature-try" class="reveal-box" style="display:none;white-space:pre-wrap"></div>
                 </div>
+                <div class="profile-section" id="joint-projects-section">
+                    <div class="profile-section-title">Joint projects</div>
+                    <p style="color:#8b949e;font-size:13px;margin:0 0 10px">Share one dedicated memory line with 2–5 people. Each member gets their own project key; personal keys stay private.</p>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+                        <input id="joint-new-title" class="form-input" placeholder="New project title" maxlength="120" style="flex:1;min-width:180px">
+                        <button type="button" class="btn btn-primary btn-small" id="btn-joint-create" onclick="jointCreate()">Create project</button>
+                    </div>
+                    <div id="joint-invites"></div>
+                    <div id="joint-list"></div>
+                    <div id="joint-status" style="margin-top:8px;color:#8b949e;font-size:13px"></div>
+                </div>
                 <div class="profile-section">
                     <div class="profile-section-title">Statistics</div>
                     <div class="stats-row">
@@ -864,6 +875,7 @@ Start order: constitution_install (only after your explicit yes) → identify(na
             fillUrlChains(profile.api_keys || []);
             loadUrlTokens();
             loadFeatures();
+            loadJointProjects();
         }
 
         function esc(s) {
@@ -1153,6 +1165,130 @@ Start order: constitution_install (only after your explicit yes) → identify(na
                 featureRows = [];
                 box.textContent = '—';
                 if (shown) shown.style.display = 'none';
+            }
+        }
+        async function loadJointProjects() {
+            const list = document.getElementById('joint-list');
+            const invBox = document.getElementById('joint-invites');
+            if (!list || !invBox) return;
+            try {
+                const data = await apiCall('/api/v7/joint/projects', 'GET');
+                const invs = data.invites || [];
+                if (invs.length) {
+                    invBox.innerHTML = '<div style="margin-bottom:10px;font-size:13px;color:#e3b341">Pending invites</div>' + invs.map(i => `
+                        <div class="key-item">
+                            <div class="key-top">
+                                <div>
+                                    <div class="key-name">${esc(i.title || i.project_id)}</div>
+                                    <div class="key-meta">from ${esc(i.owner || '')} · ${esc(i.project_id)}</div>
+                                </div>
+                                <div class="key-actions">
+                                    <button type="button" class="key-btn" onclick="jointAccept('${esc(i.project_id)}')">Accept</button>
+                                </div>
+                            </div>
+                        </div>`).join('');
+                } else {
+                    invBox.innerHTML = '';
+                }
+                const projs = data.projects || [];
+                if (!projs.length) {
+                    list.innerHTML = '<div class="empty-state">No active joint projects.</div>';
+                    return;
+                }
+                list.innerHTML = projs.map(p => {
+                    const isOwner = p.role === 'owner';
+                    const inviteBtn = isOwner
+                        ? `<button type="button" class="key-btn" onclick="jointInvite('${esc(p.project_id)}','${esc(p.title || '')}')">Invite</button>` : '';
+                    const exitBtn = isOwner
+                        ? `<button type="button" class="key-btn danger" onclick="jointClose('${esc(p.project_id)}','${esc(p.title || '')}')">Close</button>`
+                        : `<button type="button" class="key-btn danger" onclick="jointLeave('${esc(p.project_id)}','${esc(p.title || '')}')">Leave</button>`;
+                    const meta = [
+                        esc(p.role || 'member'),
+                        (p.members || 1) + ' member' + ((p.members || 1) === 1 ? '' : 's'),
+                        p.key_name ? 'key ' + esc(p.key_name) : '',
+                        esc(p.project_id)
+                    ].filter(Boolean).join(' · ');
+                    return `<div class="key-item">
+                        <div class="key-top">
+                            <div>
+                                <div class="key-name">${esc(p.title || p.project_id)}</div>
+                                <div class="key-meta">${meta}</div>
+                            </div>
+                            <div class="key-actions">${inviteBtn}${exitBtn}</div>
+                        </div>
+                    </div>`;
+                }).join('');
+            } catch (e) {
+                invBox.innerHTML = '';
+                list.innerHTML = '<div class="empty-state">Could not load joint projects.</div>';
+            }
+        }
+        async function jointCreate() {
+            const inp = document.getElementById('joint-new-title');
+            const st = document.getElementById('joint-status');
+            const btn = document.getElementById('btn-joint-create');
+            const title = (inp && inp.value || '').trim();
+            if (!title) { if (st) st.textContent = 'Enter a project title.'; return; }
+            if (btn) { btn.disabled = true; btn.textContent = 'Creating...'; }
+            try {
+                const d = await apiCall('/api/v7/joint/projects', 'POST', { title });
+                if (inp) inp.value = '';
+                if (st) st.textContent = 'Created “' + (d.title || title) + '”. Save the project key now.';
+                if (d.project_key) openRevealModal(d.project_key);
+                const profile = await apiCall('/api/v7/profile', 'GET');
+                renderProfile(profile);
+            } catch (e) {
+                if (st) st.textContent = e.message;
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = 'Create project'; }
+            }
+        }
+        async function jointInvite(pid, title) {
+            const st = document.getElementById('joint-status');
+            const email = prompt('Invite user by email to “' + (title || pid) + '”:');
+            if (email == null) return;
+            const trimmed = email.trim();
+            if (!trimmed) { if (st) st.textContent = 'Enter an email address.'; return; }
+            try {
+                const d = await apiCall('/api/v7/joint/projects/' + encodeURIComponent(pid) + '/invite', 'POST', { email: trimmed });
+                if (st) st.textContent = 'Invited ' + (d.invited || trimmed) + ' (expires ' + (d.expires_at || 'in 7 days') + ').';
+                loadJointProjects();
+            } catch (e) {
+                if (st) st.textContent = e.message;
+            }
+        }
+        async function jointAccept(pid) {
+            const st = document.getElementById('joint-status');
+            try {
+                const d = await apiCall('/api/v7/joint/projects/' + encodeURIComponent(pid) + '/accept', 'POST', {});
+                if (st) st.textContent = 'Joined “' + (d.title || pid) + '”. Save your project key now.';
+                if (d.project_key) openRevealModal(d.project_key);
+                const profile = await apiCall('/api/v7/profile', 'GET');
+                renderProfile(profile);
+            } catch (e) {
+                if (st) st.textContent = e.message;
+            }
+        }
+        async function jointLeave(pid, title) {
+            if (!skvConfirm('Leave “' + (title || pid) + '”? Your contributions will be hidden from the project immediately.')) return;
+            const st = document.getElementById('joint-status');
+            try {
+                await apiCall('/api/v7/joint/projects/' + encodeURIComponent(pid) + '/leave', 'POST', {});
+                if (st) st.textContent = 'Left “' + (title || pid) + '”.';
+                loadJointProjects();
+            } catch (e) {
+                if (st) st.textContent = e.message;
+            }
+        }
+        async function jointClose(pid, title) {
+            if (!skvConfirm('Close “' + (title || pid) + '” for all members?')) return;
+            const st = document.getElementById('joint-status');
+            try {
+                await apiCall('/api/v7/joint/projects/' + encodeURIComponent(pid) + '/close', 'POST', {});
+                if (st) st.textContent = 'Closed “' + (title || pid) + '”.';
+                loadJointProjects();
+            } catch (e) {
+                if (st) st.textContent = e.message;
             }
         }
         function renderFeatureCard(f) {

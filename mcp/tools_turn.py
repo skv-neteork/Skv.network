@@ -558,19 +558,36 @@ def _turn_core_precheck(user_message: str, draft: str = "", query: str = "", ses
         cubes = []
         try:
             if q and not _is_low(user_message) and not _topics_chat():   # chat mode skips the work-only cube search
+                _is_noise = None
+                _fmt_ess = lambda s, n=240: " ".join(str(s or "").split())[:n]
+                try:
+                    from app.cube_suggest import filter_turn_cubes as _filter_turn_cubes, is_turn_noise_cube as _is_noise, format_turn_essence as _fmt_ess
+                except Exception:
+                    _filter_turn_cubes = None
                 cd = _req("GET", "/api/cubes/search", params={"query": q[:200]}, base=SITE)
                 if isinstance(cd, dict) and isinstance(cd.get("results"), list):
-                    rk = _rank_cubes(cd.get("cube_query") or q, cd)
+                    _cube_q = cd.get("cube_query") or q
+                    rk = _rank_cubes(_cube_q, cd)
                     lst = next((v for v in (rk.values() if isinstance(rk, dict) else []) if isinstance(v, list) and v and isinstance(v[0], dict)), [])
+                    if _filter_turn_cubes is not None:
+                        lst = _filter_turn_cubes(lst, _cube_q, raw_query=user_message or "", limit=3)
+                    else:
+                        lst = lst[:3]
                     for c in lst[:3]:
                         cid = c.get("cube_id") or c.get("id")
                         if cid:
-                            cubes.append({"cube_id": cid, "essence": _trim_words(str(c.get("essence") or c.get("title") or c.get("topic") or ""), 160), **({"own": True} if c.get("own") else {})})
+                            ess = c.get("essence") or _fmt_ess(str(c.get("title") or c.get("topic") or ""), 240)
+                            cubes.append({"cube_id": cid, "essence": ess, **({"own": True} if c.get("own") else {})})
                 _have = {c["cube_id"] for c in cubes}
                 for hit in _trigger_cubes(user_message or ""):
-                    if hit.get("cube_id") and hit["cube_id"] not in _have:
+                    cid = hit.get("cube_id")
+                    if cid and cid not in _have:
+                        if _is_noise and _is_noise(cid, hit.get("kind") or "", hit.get("topic") or "", hit.get("essence") or "", query=user_message or ""):
+                            continue
+                        hit = dict(hit)
+                        hit["essence"] = _fmt_ess(hit.get("essence") or "", 240)
                         cubes.append(hit)
-                        _have.add(hit["cube_id"])
+                        _have.add(cid)
         except Exception:
             cubes = []
     checklist = ["Facts missing or user asks to recall: dig deeper (memory_search by meaning + keywords, lines=all; memory_get(event_id=<ev>, radius=1) for a wider episode; still nothing -> memory_recall_later(query) deep search, poll memory_recall_status) before saying you do not remember.", "Every fact about the user or the past in the draft rests on an [ev:id] from facts/step_zero, or is said to be unknown.",

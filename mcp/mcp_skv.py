@@ -2042,8 +2042,8 @@ def _trigger_cubes(message: str) -> list:
         out = []
         for hit in _cs.trigger_cubes(message or "")[:3]:
             cid = hit.get("id") or hit.get("cube_id")
-            if cid:
-                out.append({"cube_id": cid, "essence": str(hit.get("essence") or "")[:180], "trigger": hit.get("trigger") or ""})
+            if cid and not _cs.is_turn_noise_cube(cid, hit.get("kind") or "", hit.get("topic") or "", hit.get("essence") or "", query=message or ""):
+                out.append({"cube_id": cid, "essence": _cs.format_turn_essence(hit.get("essence") or "", _cs.TURN_ESSENCE_MAX), "trigger": hit.get("trigger") or ""})
         return out
     except Exception:
         return []
@@ -3353,12 +3353,12 @@ def _rank_cubes(q: str, d: dict) -> dict:
         ranked.append(c)
     ranked.sort(key=lambda c: (c["relevance"], float(c.get("score") or 0)), reverse=True)
     top = ranked[0]["relevance"] if ranked else 0
-    # Lexical match (threshold 0.34, >=1 stem) OR strong cross-language vector match (score >= 0.55)
+    # Lexical match (threshold 0.34, >=1 stem) OR strong cross-language vector match (vector_score >= 0.65)
     keep = [
         c for c in ranked
         if (
             (c["relevance"] >= 0.34 and c["relevance"] >= 0.7 * top and c.get("_hits", 0) >= 1)
-            or (top < 0.34 and float(c.get("score") or 0) >= 0.55)
+            or (top < 0.34 and 0.65 <= float(c.get("vector_score") or 0) <= 1.0)
         )
     ][:5]
     for c in ranked:

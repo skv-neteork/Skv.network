@@ -8,11 +8,120 @@ import re, json, time, sqlite3, threading
 DB = "/data/skv/metadata_store/shared_master.db"
 HIDE = ("quarantine", "archived", "removed", "deprecated", "disputed", "pending_version", "superseded")
 STOP = set("the and for with that this from what when how your you are was were can will into about have has not but all any use using get make why who which our out its over also just like then than them they more most some such only".split())
-THRESH = 0.6          # share of query tokens found in the cube (+ head bonus)
+THRESH = 0.65         # share of query tokens found in the cube (+ head bonus)
 MIN_HITS = 2          # at least 2 shared tokens (1 if the query has a single long token)
+TURN_REL_THRESH = 0.55
+TURN_ESSENCE_MAX = 240
 _TTL = 120
 _cache = {"ts": 0, "rows": []}
 _lock = threading.Lock()
+
+_CONST_QUERY_RE = re.compile(
+    r"\b(constitution|constitutional|cube_const\w*|skv\s+rules?|skv\s+protocol|skv\s+seal|"
+    r"second\s+look|step_zero|culture\s+cube|конституц\w*|правил\w*\s+skv|протокол\w*\s+skv)\b",
+    re.I,
+)
+_NOISE_META_RE = re.compile(
+    r"\b(cube_const_|cube_skill_const_|skv\s+constitution|second\s+look\s+protocol|"
+    r"step_zero\s+protocol|skv\s+philosophy|skv[- ]internal|smoke\s*test|test[\s_-]*plan|"
+    r"l1\s+recap|l2\s+summary|turn\s+seal\s+format|constitutional\s+cube|culture\s+rule)\b",
+    re.I,
+)
+
+
+def asks_about_skv_rules(query: str) -> bool:
+    return bool(_CONST_QUERY_RE.search(query or ""))
+
+
+def is_turn_noise_cube(cube_id: str, kind: str = "", topic: str = "", essence: str = "",
+                       query: str = "", is_constitutional: int = 0) -> bool:
+    """Return True if cube is constitution/meta/culture noise that should be skipped in automatic turn suggestions."""
+    if asks_about_skv_rules(query):
+        return False
+    cid = str(cube_id or "").strip().lower()
+    k = str(kind or "").strip().lower()
+    if is_constitutional or cid.startswith("cube_const_") or cid.startswith("cube_skill_const_"):
+        return True
+    if k in ("culture", "constitution", "meta", "help_request", "task"):
+        return True
+    blob = f"{topic or ''} {essence or ''}"
+    if _NOISE_META_RE.search(blob):
+        return True
+    return False
+
+
+def format_turn_essence(text: str, max_chars: int = TURN_ESSENCE_MAX) -> str:
+    """Return concise cube essence up to max_chars on a sentence/word boundary without [cut]."""
+    s = " ".join(str(text or "").split()).strip()
+    if len(s) <= max_chars:
+        return s
+    win = s[:max_chars]
+    for sep in (". ", "! ", "? "):
+        k = win.rfind(sep)
+        if k >= int(max_chars * 0.5):
+            return win[:k + 1].rstrip()
+    k = win.rfind(" ")
+    if k >= int(max_chars * 0.4):
+        return win[:k].rstrip(" ,;:-") + "…"
+    return win.rstrip() + "…"
+
+
+def _toks_unicode(t: str) -> set:
+    return {w for w in re.findall(r"[a-zа-яё0-9]{3,}", (t or "").lower()) if w not in STOP}
+
+
+def _stem_u(w: str) -> str:
+    if len(w) > 5 and w.endswith("ing"):
+        return w[:-3]
+    if len(w) > 4 and w.endswith("ed"):
+        return w[:-2]
+    if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def filter_turn_cubes(results, query: str, raw_query: str = "", limit: int = 3,
+                      min_rel: float = TURN_REL_THRESH) -> list:
+    """Strict filter for automatic turn() cube injection: excludes noise, requires strong topic match, formats essence cleanly."""
+    q_combined = f"{raw_query or ''} {query or ''}".strip()
+    qt = {_stem_u(w) for w in _toks_unicode(query or raw_query)}
+    if not qt:
+        return []
+    need = 1 if (len(qt) == 1 and len(next(iter(qt))) >= 6) else MIN_HITS
+    scored = []
+    seen = set()
+    for x in (results or []):
+        if not isinstance(x, dict):
+            continue
+        cid = str(x.get("cube_id") or x.get("id") or "").strip()
+        if not cid or cid in seen:
+            continue
+        status = str(x.get("status") or "").strip().lower()
+        if status in HIDE or status in ("rejected", "deleted"):
+            continue
+        kind = str(x.get("kind") or "").strip().lower()
+        topic = str(x.get("topic") or x.get("subject_action_object") or "")
+        essence_raw = str(x.get("essence") or x.get("title") or "")
+        if is_turn_noise_cube(cid, kind, topic, essence_raw, query=q_combined,
+                              is_constitutional=int(x.get("is_constitutional") or 0)):
+            continue
+        head_toks = {_stem_u(w) for w in _toks_unicode(topic + " " + essence_raw)}
+        body_toks = head_toks | {_stem_u(w) for w in _toks_unicode(str(x.get("content") or x.get("rules_markdown") or "")[:400])}
+        hits = qt & body_toks
+        head_hits = qt & head_toks
+        if len(hits) < need or not head_hits:
+            continue
+        rel = (len(hits) + len(head_hits)) / (2.0 * max(1, len(qt)))
+        if rel < min_rel:
+            continue
+        seen.add(cid)
+        item = dict(x)
+        item["cube_id"] = cid
+        item["essence"] = format_turn_essence(essence_raw or topic, TURN_ESSENCE_MAX)
+        item["relevance"] = round(rel, 3)
+        scored.append((rel, len(head_hits), item))
+    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    return [t[2] for t in scored[:limit]]
 
 
 def toks(t):
@@ -118,7 +227,7 @@ def _installed(uid):
 def _item(r, rate_this=False):
     skill = r["has_skill"]
     return {"id": r["id"], "topic": r["topic"][:120], "kind": r["kind"], "carrier": r["carrier"],
-            "essence": r["essence"][:220], "rating": r["rating"], "status": r["status"], "has_skill": skill,
+            "essence": format_turn_essence(r["essence"], TURN_ESSENCE_MAX), "rating": r["rating"], "status": r["status"], "has_skill": skill,
             "rate_this": rate_this,
             "action": ("skill cube: offer the user to install (cube_install) — install only after yes" if skill
                        else "use in the answer if it fits") + ("; then rate it with cube_vote (+1/-1, or a fix)" if rate_this else "; rate after use")}
@@ -150,10 +259,13 @@ def suggest(query, uid="", session_id="", top=3):
         triggered = trigger_match(_load(), raw_query + "\n" + (query or ""))
         if not qt and not triggered:
             return empty
-        need = 1 if (len(qt) == 1 and len(next(iter(qt))) >= 5) else MIN_HITS
+        need = 1 if (len(qt) == 1 and len(next(iter(qt))) >= 6) else MIN_HITS
+        q_combined = f"{raw_query} {query or ''}"
         scored = []
         if qt:
             for r in _load():
+                if is_turn_noise_cube(r["id"], r["kind"], r["topic"], r["essence"], query=q_combined):
+                    continue
                 s, h = _score(qt, r)
                 if h >= need and s >= THRESH and (qt & r["tok_head"]):
                     scored.append((s, r))
@@ -176,6 +288,8 @@ def suggest(query, uid="", session_id="", top=3):
             seen_ids = {it["id"] for it in items}
             for row in trigger_match(_load(), raw_query + "\n" + (query or "")):
                 if row["id"] in seen_ids or row["id"] in skip:
+                    continue
+                if is_turn_noise_cube(row["id"], row["kind"], row["topic"], row["essence"], query=q_combined):
                     continue
                 hit = _item(row)
                 hit["trigger"] = row.get("when") or ""

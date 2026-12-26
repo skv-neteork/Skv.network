@@ -8,6 +8,7 @@ import time
 from datetime import date
 
 STEP_ONE_GAP_SEC = max(60, int(os.environ.get("SKV_STEP_ONE_GAP_SEC", "3600") or "3600"))
+IDLE_DELTA_GAP_SEC = max(60, int(os.environ.get("SKV_IDLE_DELTA_GAP_SEC", "43200") or "43200"))
 
 LAYER_EVERY = 10
 CADENCE_PROFILE_TURN = 8
@@ -30,7 +31,7 @@ PROTECTED = (
     "board_changed_by", "board_changed_ids", "board_changed_summary",
     "project_changed_by", "project_changed_ids", "project_changed_summary",
     "profile_changed_by", "profile_changed_ids", "profile_changed_summary",
-    "layer_tokens", "layer_mode", "step_one", "step_one_context", "housekeeping_ack", "reminders", "focus", "deep_search_call",
+    "layer_tokens", "layer_mode", "step_one", "step_one_context", "idle_delta", "housekeeping_ack", "reminders", "focus", "deep_search", "deep_search_call",
     "saved", "updated", "answer_check", "review_needed", "review_reason", "unsealed_gaps", "unsealed_gaps_total", "server_time",
 )
 
@@ -70,6 +71,139 @@ def auto_step_one(st, recap=None, first=False, existed=False, now=None, gap_sec=
         st["empty_recap_step"] = 1
     st["last_at"] = now_ts
     return fire
+
+
+def idle_delta_due(st, first=False, existed=False, now=None, gap_sec=None):
+    """Return (due, prev_last_at) when >=12h elapsed in the same session, and update st['last_at']."""
+    st = st if isinstance(st, dict) else {}
+    now_ts = time.time() if now is None else float(now)
+    gap = IDLE_DELTA_GAP_SEC if gap_sec is None else int(gap_sec)
+    prev_last = float(st.get("last_at") or 0)
+    due = bool((not first) and existed and prev_last > 0 and (now_ts - prev_last) >= gap)
+    st["last_at"] = now_ts
+    return due, prev_last
+
+
+def _norm_ts_str(ts):
+    s = str(ts or "").strip().replace("T", " ").replace("Z", "")
+    if "." in s:
+        s = s.split(".", 1)[0]
+    if len(s) > 10 and "+" in s[10:]:
+        s = s[:10] + s[10:].split("+", 1)[0]
+    s = s.strip()
+    if len(s) == 10:
+        return s + " 00:00:00"
+    if len(s) == 16:
+        return s + ":00"
+    return s[:19]
+
+
+def _clip_word_boundary(text, max_chars):
+    """Clip text to <= max_chars without cutting mid-word."""
+    s = str(text or "")
+    if max_chars <= 0:
+        return ""
+    if len(s) <= max_chars:
+        return s
+    head = s[:max_chars]
+    # If we are in the middle of a word, back up to the last whitespace.
+    if not s[max_chars].isspace() and head and not head[-1].isspace():
+        sp = head.rfind(" ")
+        if sp > 0:
+            head = head[:sp].rstrip(" ,;:-")
+    else:
+        head = head.rstrip()
+    return head
+
+
+def build_idle_delta(user, since_ts, actor_id="", chain_id="", events_db="", now=None, limit=8):
+    """Compact delta after >=12h idle in the same session: other agents' events + board changes.
+
+    Returns None if nothing changed since `since_ts` (so caller omits the field completely).
+    """
+    from datetime import datetime, timezone
+    if not user or not since_ts:
+        return None
+    since_str = datetime.fromtimestamp(float(since_ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    actor_low = str(actor_id or "").strip().lower()
+    ch = str(chain_id or "").strip()
+
+    events = []
+    try:
+        import sqlite3
+        from app import step_one_pack as _s1p
+        conn = _s1p._open_events_conn(user, events_db=events_db)
+        if conn is not None:
+            try:
+                cols = _s1p._table_cols(conn, "event_metadata")
+                if cols:
+                    ts_col = "time_str" if "time_str" in cols else ("created_at" if "created_at" in cols else "")
+                    actor_col = next((c for c in ("actor_agent_id", "actor_id", "author_id") if c in cols), "")
+                    ess_col = "essence" if "essence" in cols else ("raw_dialogue" if "raw_dialogue" in cols else "''")
+                    if ts_col and actor_col:
+                        ch_sql, ch_params = _s1p._chain_filter_sql(cols, ch, user=user)
+                        sql = (
+                            f"SELECT event_id, {ts_col}, {actor_col}, {ess_col} "
+                            f"FROM event_metadata WHERE {actor_col} IS NOT NULL AND {actor_col} != '' "
+                            f"{ch_sql} ORDER BY rowid DESC LIMIT 80"
+                        )
+                        rows = conn.execute(sql, ch_params).fetchall()
+                        for eid, ts_val, row_actor, ess in rows:
+                            norm_t = _norm_ts_str(ts_val)
+                            if not norm_t or norm_t <= since_str:
+                                continue
+                            ra = str(row_actor or "").strip()
+                            if not ra:
+                                continue
+                            if actor_low and ra.lower() == actor_low:
+                                continue
+                            events.append({
+                                "ev": _s1p._short_eid(eid),
+                                "actor": ra,
+                                "time": norm_t,
+                                "summary": _clip_word_boundary(re.sub(r"\s+", " ", str(ess or "")).strip(), 140),
+                            })
+                            if len(events) >= limit:
+                                break
+                        events.reverse()
+            finally:
+                conn.close()
+    except Exception:
+        events = []
+
+    board_changes = []
+    try:
+        from app import board as _bd
+        if _bd.shelf_exists(user):
+            ch_opt = None if ch in ("", "session") else ch
+            all_items = _bd.items(user, True, chain_id=ch_opt, now=now)
+            for it in all_items:
+                if not isinstance(it, dict):
+                    continue
+                ut = _norm_ts_str(it.get("updated_at") or "")
+                if not ut or ut <= since_str:
+                    continue
+                board_changes.append({
+                    "id": str(it.get("item_id") or ""),
+                    "kind": str(it.get("kind") or ""),
+                    "status": str(it.get("status") or ""),
+                    "project": str(it.get("project") or "inbox"),
+                    "title": _clip_word_boundary(str(it.get("title") or it.get("body") or "").strip(), 100),
+                    "updated_at": ut,
+                })
+            board_changes.sort(key=lambda x: x.get("updated_at") or "")
+            board_changes = board_changes[-limit:]
+    except Exception:
+        board_changes = []
+
+    if not events and not board_changes:
+        return None
+    out = {"since": since_str}
+    if events:
+        out["events"] = events
+    if board_changes:
+        out["board_changes"] = board_changes
+    return out
 
 
 def layers_due(turn_n, last_shown, step_one=False):
@@ -758,17 +892,19 @@ def apply_token_cap(resp, step_one=False, normal=TOKEN_NORMAL, step=TOKEN_STEP_O
         while lines and estimate_tokens(resp) > cap + 1.0:
             lines.pop()
             resp["board"] = dict(resp["board"], lines=lines)
-    # Last resort: clip long string fields except protected.
+    # Last resort: clip long string fields except protected (never mid-word).
     if estimate_tokens(resp) > cap + 1.0:
         for k, v in list(resp.items()):
             if k in PROTECTED or not isinstance(v, str) or len(v) < 80:
                 continue
-            lo, hi, best = 40, len(v), v[:40]
+            lo, hi = 40, len(v)
+            best = _clip_word_boundary(v, 40)
             while lo <= hi:
                 mid = (lo + hi) // 2
-                resp[k] = v[:mid]
+                cand = _clip_word_boundary(v, mid)
+                resp[k] = cand
                 if estimate_tokens(resp) <= cap + 1.0:
-                    best = v[:mid]
+                    best = cand
                     lo = mid + 1
                 else:
                     hi = mid - 1
@@ -945,8 +1081,94 @@ def _jacc(a, b):
     return len(ta & tb) / float(len(ta | tb))
 
 
+def _is_empty_inbox_board(b):
+    """True when `b` is an empty list/dict or an inbox folder_view with no open items."""
+    if b is None or b == [] or b == {}:
+        return True
+    if isinstance(b, list):
+        return len(b) == 0
+    if isinstance(b, dict):
+        proj = str(b.get("project") or "inbox").strip().lower()
+        if proj != "inbox":
+            return False
+        if (b.get("map") or "").strip() or (b.get("connections") or "").strip():
+            return False
+        lines = b.get("lines") or []
+        if not isinstance(lines, list) or not lines:
+            return True
+        meta_prefixes = ("other_projects:", "archive:", "map_review:")
+        return all(
+            not str(ln or "").strip() or str(ln or "").strip().lower().startswith(meta_prefixes)
+            for ln in lines
+        )
+    return False
+
+
+def _strip_map_from_view(view, map_id="", map_text="", has_top_map=False):
+    """Remove duplicate map text from a folder_view dict (`map` and `[MAP_...] ...` in `lines`)."""
+    if not isinstance(view, dict):
+        return view
+    v = dict(view)
+    v_map_id = str(map_id or v.get("map_id") or "").strip()
+    v_map_text = str(v.get("map") or "").strip()
+    prefix = ("[%s]" % v_map_id) if v_map_id else ""
+    if has_top_map:
+        v.pop("map", None)
+    if (has_top_map or v_map_text) and isinstance(v.get("lines"), list):
+        new_lines = []
+        for ln in v["lines"]:
+            s = str(ln or "").strip()
+            if prefix and s.startswith(prefix):
+                continue
+            if map_text and len(map_text) >= 24 and map_text[:60] in s:
+                continue
+            new_lines.append(ln)
+        v["lines"] = new_lines
+    return v
+
+
+def dedup_project_map(resp):
+    """Ensure full project map text appears once (not repeated in project_map_text + view.map + view.lines)."""
+    if not isinstance(resp, dict):
+        return resp
+    pmt = resp.get("project_map_text")
+    map_id = ""
+    map_text = ""
+    map_proj = ""
+    if isinstance(pmt, dict):
+        map_id = str(pmt.get("id") or "").strip()
+        map_text = str(pmt.get("text") or "").strip()
+        map_proj = str(pmt.get("project") or "").strip().lower()
+    elif isinstance(pmt, str) and pmt.strip():
+        map_text = pmt.strip()
+    has_top_map = bool(map_text)
+
+    for key in ("project_view", "board"):
+        v = resp.get(key)
+        if isinstance(v, dict):
+            vp = str(v.get("project") or "").strip().lower()
+            same_proj = (not map_proj) or (not vp) or (vp == map_proj)
+            resp[key] = _strip_map_from_view(
+                v,
+                map_id=map_id if same_proj else "",
+                map_text=map_text if same_proj else "",
+                has_top_map=has_top_map and same_proj,
+            )
+    s1 = resp.get("step_one_context")
+    if isinstance(s1, dict) and isinstance(s1.get("board"), dict):
+        vp = str(s1["board"].get("project") or "").strip().lower()
+        same_proj = (not map_proj) or (not vp) or (vp == map_proj)
+        s1["board"] = _strip_map_from_view(
+            s1["board"],
+            map_id=map_id if same_proj else "",
+            map_text=map_text if same_proj else "",
+            has_top_map=has_top_map and same_proj,
+        )
+    return resp
+
+
 def polish_json(resp):
-    """Live-turn JSON cleanups: profile dupes, stale board list, near-dup memory hits."""
+    """Live-turn JSON cleanups: profile dupes, stale board list, map dedup, empty inbox board, near-dup hits."""
     if not isinstance(resp, dict):
         return resp
     proj = resp.get("project_profile") or []
@@ -963,6 +1185,42 @@ def polish_json(resp):
                     continue
                 kept.append(line)
             resp["profile"] = kept
+            prof = kept
+    # Deduplicate identical rule strings in profile and between profile & profile_strict.
+    if isinstance(prof, list) and prof:
+        seen_p = set()
+        uniq_p = []
+        for line in prof:
+            key = str(line).strip()
+            if key and key in seen_p:
+                continue
+            if key:
+                seen_p.add(key)
+            uniq_p.append(line)
+        resp["profile"] = uniq_p
+        prof = uniq_p
+    pstrict = resp.get("profile_strict")
+    if isinstance(pstrict, list):
+        prof_norm = {str(x).strip() for x in (prof or []) if str(x).strip()} if isinstance(prof, list) else set()
+        seen_s = set()
+        uniq_s = []
+        for line in pstrict:
+            key = str(line).strip()
+            if not key or key in prof_norm or key in seen_s:
+                continue
+            seen_s.add(key)
+            uniq_s.append(line)
+        if uniq_s:
+            resp["profile_strict"] = uniq_s
+        else:
+            resp.pop("profile_strict", None)
+    # Drop empty inbox board when active_project is set and project_view is included.
+    active_proj = str(resp.get("active_project") or "").strip().lower()
+    if active_proj and active_proj != "inbox" and isinstance(resp.get("project_view"), dict) and resp.get("project_view"):
+        if "board" in resp and _is_empty_inbox_board(resp.get("board")):
+            resp.pop("board", None)
+    # Deduplicate project map text across project_map_text, project_view.map, and project_view.lines.
+    dedup_project_map(resp)
     if (
         resp.get("board_unchanged") is True
         and isinstance(resp.get("board"), list)

@@ -2246,6 +2246,11 @@ def slice_for(uid, session_id, project, compressed=False, compact=False, chain_i
                     out["project_changed_ids"] = list(pmeta.get("changed_ids") or [])
                 if pmeta.get("changed_summary"):
                     out["project_changed_summary"] = pmeta.get("changed_summary")
+        try:
+            from app.turn_layer import dedup_project_map as _dedup_pm
+            _dedup_pm(out)
+        except Exception:
+            pass
         return out
     except Exception:
         return fallback
@@ -2345,6 +2350,11 @@ def paint_turn(payload, uid, note="-", user_message="", search_as="", session_id
             chain_id=ch_opt,
             actor_id=actor_id or "",
         ))
+        try:
+            from app.turn_layer import polish_json as _polish_turn
+            _polish_turn(payload)
+        except Exception:
+            pass
         _sd = payload.get("summary_due")
         if isinstance(_sd, dict) and (_sd.get("l1") or _sd.get("l2")):
             _mcard = payload.get("project_map_text") or active_map_card(uid, project, chain_id=ch_opt)

@@ -1659,17 +1659,38 @@ def _finish(resp, ctx):
         and (_now_ts - float(st.get("last_step_one_at") or 0)) < _s1_cooldown
     ):
         _eff_compressed = False
+    _idle_due = False
+    _idle_since = 0.0
     try:
-        from app.turn_layer import cadence_slot, auto_step_one, defer_summary_on_heavy_slot, suppress_same_turn_summary_due
-        auto = auto_step_one(
-            st, recap=ctx.get("recap"), first=first, existed=existed,
-            now=ctx.get("now"),
+        from app.turn_layer import (
+            build_idle_delta,
+            cadence_slot,
+            defer_summary_on_heavy_slot,
+            idle_delta_due,
+            suppress_same_turn_summary_due,
         )
-        step_one = first or _eff_compressed or bool(compressed_at) or auto or _ctx_reset
+        _idle_due, _idle_since = idle_delta_due(
+            st, first=first, existed=existed, now=_now_ts,
+        )
+        # T154: full step_one fires ONLY on new session/first turn, compressed=true, or explicit context_reset=true.
+        step_one = first or _eff_compressed or bool(compressed_at) or _ctx_reset
         if step_one:
             st["layer_base"] = turn_no
             st["last_step_one_at"] = _now_ts
         st["last_compressed"] = bool(compressed)
+        if _idle_due and not step_one:
+            _delta = build_idle_delta(
+                user=user,
+                since_ts=_idle_since,
+                actor_id=str(ctx.get("actor") or ""),
+                chain_id=str(ctx.get("chain") or ""),
+                events_db=str(ctx.get("events_db") or ""),
+                now=_now_ts,
+            )
+            if _delta:
+                resp["idle_delta"] = _delta
+            else:
+                resp.pop("idle_delta", None)
         layer_base = int(st.get("layer_base") or st.get("layer_shown") or 0)
         slot = cadence_slot(turn_no, base_turn=layer_base, step_one=step_one)
         profile_due = bool(slot.get("profile"))
@@ -1983,6 +2004,31 @@ def _finish(resp, ctx):
         _sd_fin = resp.get("summary_due") if isinstance(resp.get("summary_due"), dict) else {}
         if not (_sd_fin.get("l1") or _sd_fin.get("l1_package")):
             closed_now["l1"] = True
+    # T154: when recap=[...] was submitted and saved (recap_saved > 0), recalculate/clear
+    # unsealed_gaps duty before building guidance.mandatory / next_step for this same response.
+    if int(resp.get("recap_saved") or 0) > 0:
+        _rem_n = None
+        _rem_duty = None
+        if user:
+            try:
+                from app import seal_gap as _sg_recalc
+                _rem_n, _rem_duty = _sg_recalc.open_duty(user, str(ctx.get("actor") or ""))
+            except Exception:
+                _rem_n, _rem_duty = None, None
+        _cur_duties = list(resp.get("duties") or [])
+        _had_unsealed = any(_step_duty_kind(d) == "unsealed" for d in _cur_duties)
+        if _rem_n is not None and _rem_n > 0 and _rem_duty is not None:
+            _filtered = [d for d in _cur_duties if _step_duty_kind(d) != "unsealed"]
+            resp["duties"] = [_rem_duty] + _filtered
+            resp["unsealed_gaps"] = int(_rem_n)
+        elif _had_unsealed or int(resp.get("unsealed_gaps") or 0) > 0:
+            resp["duties"] = [d for d in _cur_duties if _step_duty_kind(d) != "unsealed"]
+            resp["unsealed_gaps"] = 0
+            closed_now["unsealed"] = True
+            prev_duty_counts.pop("unsealed", None)
+        else:
+            closed_now["unsealed"] = True
+            prev_duty_counts.pop("unsealed", None)
     pre_settle_candidates = _collect_step_duties(resp, closed_duty=closed_now)
     pre_settle_kinds = {ck for ck, _rk, _it in pre_settle_candidates}
     nag = {}

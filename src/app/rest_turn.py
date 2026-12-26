@@ -619,7 +619,7 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
     return result
 
 
-def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids="", msg_ref="", chain_id=""):
+def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", agent_token="", answer_text="", when=None, recap="", note="-", reminder_status="", used_ids="", msg_ref="", chain_id="", context_reset=False):
     """T84 pack after the watch. Pops the stashed account id so it never leaves the server."""
     if not isinstance(res, dict):
         return res
@@ -650,6 +650,7 @@ def _pack_turn(res, message, session, duty, duty_reason, source_event_ids, compr
             "source_event_ids": source_event_ids or [],
             "compressed": bool(compressed),
             "compressed_at": str(compressed_at or ""),
+            "context_reset": bool(context_reset),
             "used_fact_ids": used_fact_ids or "",
             "used_ids": used_ids or "",
             "answer": answer_text or "",
@@ -737,13 +738,20 @@ def _apply_seal_gaps(res, user, agent_token, source, draft, answer, recap, msg_r
         if str(source or "").startswith(("guard2_ext", "ext", "hook")) and (draft or answer):
             items.append({"ref": msg_ref or "visible", "text": answer or draft})
         if items:
-            note = _sg.observe(user, agent_token or "", items, duty=duty, duty_reason=duty_reason)
+            _closed_by_recap = int(res.get("recap_saved") or 0) > 0
+            note = _sg.observe(user, agent_token or "", items, duty=duty, duty_reason=duty_reason, close_refs=_closed_by_recap)
         else:
             note = {"unsealed_gaps": 0, "unsealed_gaps_total": _sg.total(_sg.scope(user, agent_token or "")), "duty": None}
         res["unsealed_gaps"] = int(note.get("unsealed_gaps") or 0)
         res["unsealed_gaps_total"] = int(note.get("unsealed_gaps_total") or 0)
+        existing_duties = [
+            d for d in (res.get("duties") or [])
+            if not (isinstance(d, dict) and str(d.get("id") or d.get("kind") or "").strip().lower() == "unsealed_gap")
+        ]
         if note.get("duty"):
-            res["duties"] = [note["duty"]] + list(res.get("duties") or [])
+            res["duties"] = [note["duty"]] + existing_duties
+        elif int(res.get("recap_saved") or 0) > 0 and existing_duties != list(res.get("duties") or []):
+            res["duties"] = existing_duties
     except Exception:
         res.setdefault("unsealed_gaps", 0)
         res.setdefault("unsealed_gaps_total", 0)
@@ -963,10 +971,10 @@ def _turn_main_impl(key, user_message, draft="", query="", session_id="rest", du
                     pass
             was_blocked = isinstance(res, dict) and bool(res.get("board_note_blocked"))
             _pack_chain = ((_lookup_ro(key) or {}).get("chain_id") or "") if key else ""
-            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref, chain_id=_pack_chain)
+            res = _pack_turn(res, user_message, session_id, duty, duty_reason, source_event_ids, context_compressed_at, compressed, used_fact_ids, l1_summary, l2_summary, agent_token, answer or draft or "", when, recap=recap, note=note, reminder_status=reminder_status, used_ids=used_ids, msg_ref=msg_ref, chain_id=_pack_chain, context_reset=bool(context_reset))
             if was_blocked and isinstance(res, dict):
                 res["board_note_blocked"] = True
-            res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, compressed, context_state, draft, answer, map_update=map_update)
+            res = _board_paint(res, key, note, source, agent_token, session_id, user_message, search_as, msg_ref, bool(compressed) or bool(context_reset), context_state, draft, answer, map_update=map_update)
             _ans_txt = str(answer or draft or "").strip()
             if _ans_txt and isinstance(res, dict):
                 try:

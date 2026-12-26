@@ -315,7 +315,23 @@ def _duty(rows):
     }
 
 
-def observe(user, agent_token, items, duty="", duty_reason=""):
+def open_duty(user, agent_token=""):
+    """Return (open_count, duty_dict_or_none) for the caller's scope."""
+    scope_key = scope(user, agent_token)
+    try:
+        c = _connect()
+        if c is None:
+            return 0, None
+        try:
+            left = _open_rows(c, scope_key)
+            return len(left), _duty(left)
+        finally:
+            c.close()
+    except Exception:
+        return 0, None
+
+
+def observe(user, agent_token, items, duty="", duty_reason="", close_refs=False):
     """Classify each previous answer. Open a gap once per new text. A later sight of the same text closes it.
 
     The detecting call does not close the rows it just opened. duty=unsealed_gap_nothing closes
@@ -335,6 +351,10 @@ def observe(user, agent_token, items, duty="", duty_reason=""):
                 (scope_key, cutoff),
             )
             pre = {r[0] for r in _open_rows(c, scope_key)}
+            pre_by_ref = {}
+            for r_th, r_ref, _r_why in _open_rows(c, scope_key):
+                if r_ref:
+                    pre_by_ref.setdefault(str(r_ref).strip(), set()).add(r_th)
             opened_now = set()
             new_n = 0
             results = []
@@ -352,10 +372,19 @@ def observe(user, agent_token, items, duty="", duty_reason=""):
                     if th in pre:
                         _close_hash(c, scope_key, th)
                         pre.discard(th)
+                    if close_refs and ref and ref.strip() in pre_by_ref:
+                        for match_th in list(pre_by_ref.pop(ref.strip(), ())):
+                            _close_hash(c, scope_key, match_th)
+                            pre.discard(match_th)
                     continue
                 if th in pre:
                     _close_hash(c, scope_key, th)
                     pre.discard(th)
+                    continue
+                if close_refs and ref and ref.strip() in pre_by_ref:
+                    for match_th in list(pre_by_ref.pop(ref.strip(), ())):
+                        _close_hash(c, scope_key, match_th)
+                        pre.discard(match_th)
                     continue
                 if th in opened_now:
                     continue

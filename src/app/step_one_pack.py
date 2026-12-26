@@ -623,4 +623,9 @@ def attach_step_one(resp, ctx=None):
         resp["board"] = pkg["board"]
     if pkg.get("constitution", {}).get("rules") and not resp.get("constitution_full"):
         resp["constitution_full"] = pkg["constitution"]["rules"]
+    try:
+        from app.turn_layer import dedup_project_map as _dedup_pm
+        _dedup_pm(resp)
+    except Exception:
+        pass
     return resp

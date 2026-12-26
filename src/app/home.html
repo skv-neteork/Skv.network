@@ -179,6 +179,39 @@
             border: 1px solid #374151;
         }
         .btn-gray:hover { background: #374151; }
+        .demo-showcase {
+            margin: 48px auto 0;
+            max-width: 860px;
+            text-align: center;
+        }
+        .demo-heading {
+            font-size: 24px;
+            font-weight: 700;
+            color: white;
+            letter-spacing: -0.01em;
+            margin-bottom: 8px;
+        }
+        .demo-subline {
+            font-size: 14px;
+            color: #9ca3af;
+            max-width: 640px;
+            margin: 0 auto 20px;
+            line-height: 1.55;
+        }
+        .demo-frame {
+            border-radius: 14px;
+            overflow: hidden;
+            background: #070a12;
+            border: 1px solid rgba(139, 92, 246, 0.28);
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55), 0 0 36px rgba(124, 58, 237, 0.16), 0 0 0 1px rgba(16, 185, 129, 0.08);
+        }
+        .demo-frame video {
+            display: block;
+            width: 100%;
+            height: auto;
+            aspect-ratio: 16 / 9;
+            background: #0B0F19;
+        }
         .section { margin-top: 72px; }
         .section-title {
             font-size: 26px;
@@ -545,6 +578,16 @@
                 <code class="mono" style="color:#c4b5fd;">https://skv.network/mcp/k/demo/</code>
                 — a shared sandbox, wiped daily, nothing private.
             </p>
+        </section>
+
+        <section id="demo" class="demo-showcase" aria-labelledby="demo-heading">
+            <h2 id="demo-heading" class="demo-heading">See SKV Network in 45 seconds</h2>
+            <p class="demo-subline">One shared persistent memory &amp; Joint Projects across Claude, Cursor, Codex, and Grok — free via MCP.</p>
+            <div class="demo-frame">
+                <video controls playsinline preload="metadata" poster="/media/skv-demo-poster.jpg">
+                    <source src="/media/skv-demo.mp4" type="video/mp4">
+                </video>
+            </div>
         </section>
 
         <section id="network" class="section">

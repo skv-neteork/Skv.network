@@ -61,7 +61,8 @@ from fastapi.responses import HTMLResponse
 async def homepage_v8():
     """Serve the SKV homepage (home.html)."""
     try:
-        with open("app/home.html", "r", encoding="utf-8") as _f:
+        _home_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "home.html")
+        with open(_home_path, "r", encoding="utf-8") as _f:
             return HTMLResponse(_f.read())
     except:
         pass
@@ -231,7 +232,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "/evolver", "/services",
         }:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
-        response.headers["Content-Security-Policy"] = "default-src 'self' https://chat.deepseek.com https://cdnjs.cloudflare.com; script-src 'self' 'unsafe-inline' cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' cdnjs.cloudflare.com fonts.googleapis.com fonts.gstatic.com; connect-src 'self' https://chat.deepseek.com; font-src 'self' fonts.gstatic.com cdnjs.cloudflare.com"
+        response.headers["Content-Security-Policy"] = "default-src 'self' https://chat.deepseek.com https://cdnjs.cloudflare.com; script-src 'self' 'unsafe-inline' cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' cdnjs.cloudflare.com fonts.googleapis.com fonts.gstatic.com; connect-src 'self' https://chat.deepseek.com; font-src 'self' fonts.gstatic.com cdnjs.cloudflare.com; media-src 'self'"
         return response
 
 app = FastAPI(
@@ -257,6 +258,18 @@ def _icon_route(_name, _mt):
     return _h
 for _n, _mt in [("favicon.ico", "image/x-icon"), ("favicon.svg", "image/svg+xml"), ("apple-touch-icon.png", "image/png"), ("favicon-32.png", "image/png"), ("logo-512.png", "image/png")]:
     app.add_api_route("/" + _n, _icon_route(_n, _mt), methods=["GET", "HEAD"], include_in_schema=False)
+
+# Media assets (static files in app/media)
+def _media_route(_name, _mt):
+    async def _h():
+        return _IconFile(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "media", _name),
+            media_type=_mt,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    return _h
+for _mn, _mmt in [("skv-demo.mp4", "video/mp4"), ("skv-demo-poster.jpg", "image/jpeg")]:
+    app.add_api_route("/media/" + _mn, _media_route(_mn, _mmt), methods=["GET", "HEAD"], include_in_schema=False)
 app.add_middleware(AuthMiddleware)
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse

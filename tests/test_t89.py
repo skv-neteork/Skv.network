@@ -35,10 +35,9 @@ class Summaries(unittest.TestCase):
 
     def test_ordinary_reply_gets_deep_search_hint(self):
         line = tp.next_step_for({"facts": [], "duties": []}, "как сделать кубы?")
-        self.assertTrue(line.startswith("search first"))
-        self.assertIn("memory_recall_later", line)
+        self.assertEqual(line, "answer")
         past = tp.next_step_for({"facts": [], "duties": []}, "hello there")
-        self.assertIn("memory_recall_later", past)
+        self.assertEqual(past, "answer")
 
     def test_next_step_is_last_after_constitution(self):
         obj = {"facts": [1], "constitution": {"rule": "x"}, "next_step": "summary_build(level=1)"}
@@ -52,7 +51,7 @@ class SearchFloor(unittest.TestCase):
         t89.apply_score_floor(out, [{"score": 0.009}], "кубы")
         self.assertFalse(out["reliable_matches"])
         self.assertEqual(out["message"], "точных совпадений нет")
-        self.assertEqual(out["offer"], "memory_recall_later")
+        self.assertEqual(out["offer"], "memory_search(deep=true)")
         self.assertIn("deep_search", out)
 
     def test_a_real_score_stays(self):

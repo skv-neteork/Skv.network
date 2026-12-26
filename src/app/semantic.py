@@ -227,8 +227,12 @@ class IndexStore:
             e = self._load(tag, name)
             if not e or not e["ids"]:
                 return []
+            arr = np.asarray([vec], dtype=np.float32)
+            expected_dim = MODELS.get(tag, {}).get("dim")
+            if arr.ndim != 2 or (expected_dim and arr.shape[1] != expected_dim):
+                return []
             k = min(k, len(e["ids"]))
-            labels, dists = e["index"].knn_query(np.asarray([vec], dtype=np.float32), k=k)
+            labels, dists = e["index"].knn_query(arr, k=k)
             return [(e["ids"][l], float(1.0 - d)) for l, d in zip(labels[0], dists[0]) if l < len(e["ids"])]
 
     def add(self, tag, name, ids, vecs, save=True):

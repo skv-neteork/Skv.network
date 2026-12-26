@@ -40,7 +40,7 @@ class HiddenSuperseded(unittest.TestCase):
         self.assertIn("superseded", CS.HIDE)
 
     def test_auto_attach_live_author(self):
-        self.assertIn("cube_8ca30802c689", DEFAULT_AUTO_ATTACH)
+        self.assertIn("cube_2e1639aa7e1e", DEFAULT_AUTO_ATTACH)
         self.assertNotIn("cube_688c0ebbb3be", DEFAULT_AUTO_ATTACH)
 
 

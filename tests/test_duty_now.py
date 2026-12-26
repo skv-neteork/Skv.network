@@ -270,7 +270,7 @@ class DutyNow(unittest.TestCase):
             # Higher-priority L1 wins duty_now -> finish_rate_hint must un-nudge in SHARED_DB.
             resp = {
                 "saved": True,
-                "summary_due": {"l1": "write L1"},
+                "summary_due": {"l1": "write L1", "l1_source_event_ids": ["remember_1"]},
                 "duties": ["• RATE: new cubes cube_aa11bb22cc33 were opened/used by you."],
                 "rate_nudged_now": just,
             }
@@ -574,7 +574,7 @@ class DutyNow(unittest.TestCase):
         tok = D.set_request(l1_summary="Stage 1: checked the logs and verified the output cleanly.")
         try:
             ctx_res = D.apply(
-                {"mode": "context", "facts": [{"fact": "x"}], "summary_due": {"l1": "write L1"}},
+                {"mode": "context", "facts": [{"fact": "x"}], "summary_due": {"l1": "write L1", "l1_source_event_ids": ["remember_1"]}},
                 {"state": {}, "message": "hi"},
             )
             self.assertNotIn("duty_result", ctx_res)
@@ -618,7 +618,7 @@ class DutyNow(unittest.TestCase):
         self.assertIn("shorter than 40 characters", l1_err)
         self.assertIsNone(l2_err)
 
-        resp = copy_l1_error({"saved": True, "summary_due": {"l1": "L1 due (16)"}}, {"l1_error": l1_err})
+        resp = copy_l1_error({"saved": True, "summary_due": {"l1": "L1 due (16)", "l1_source_event_ids": ["remember_1"]}}, {"l1_error": l1_err})
         state = {}
         tok = D.set_request(l1_summary="too short")
         try:

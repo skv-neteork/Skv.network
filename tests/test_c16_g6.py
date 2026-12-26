@@ -82,7 +82,7 @@ class G6(unittest.TestCase):
 
     def test_attach_adds_l1_vector_row_and_l2(self):
         import types
-        old = (ctx_lists._STORE, ctx_lists._index_ready, ctx_lists.for_turn)
+        old = (ctx_lists._STORE, ctx_lists._index_ready, ctx_lists.for_turn, ctx_lists._LAST_VEC)
         fake = types.SimpleNamespace(search_l1=lambda user, vec, k=2: [("l1:1", 0.8), ("l1:7", 0.2)])
         import app
         app.semantic = fake
@@ -96,7 +96,7 @@ class G6(unittest.TestCase):
             os.environ["SKV_CTX_V2"] = "1"
             reply = ctx_lists.attach({}, "u1", message="duty_rules counters reset", session_id="s6")
         finally:
-            ctx_lists._STORE, ctx_lists._index_ready, ctx_lists.for_turn = old
+            ctx_lists._STORE, ctx_lists._index_ready, ctx_lists.for_turn, ctx_lists._LAST_VEC = old
             os.environ.pop("SKV_CTX_V2", None)
             del app.semantic
         lines = " | ".join(reply.get("ctx", {}).get("lines", []))

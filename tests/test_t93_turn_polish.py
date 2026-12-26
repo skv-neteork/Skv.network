@@ -38,9 +38,13 @@ class AutoStepOne(unittest.TestCase):
             self.assertEqual(quiet.get("layer_mode"), "normal")
             idle = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
             tp.finish(idle, dict(ctx, now=t0 + 10 + 3600, recap=[{"ref": "t2", "user": "u", "answer": "b"}]))
-            self.assertTrue(idle.get("step_one"))
-            idle["layer_mode"] = idle.get("layer_mode")
-            self.assertEqual(idle.get("layer_mode"), "step_one")
+            # T154: idle gap no longer triggers full step_one; only first/compressed/context_reset do.
+            self.assertNotIn("step_one", idle)
+            self.assertEqual(idle.get("layer_mode"), "normal")
+            reset = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
+            tp.finish(reset, dict(ctx, now=t0 + 20 + 3600, compressed=True))
+            self.assertTrue(reset.get("step_one"))
+            self.assertEqual(reset.get("layer_mode"), "step_one")
         finally:
             os.unlink(path)
 
@@ -57,7 +61,8 @@ class AutoStepOne(unittest.TestCase):
             tp.finish(r1, ctx)
             r2 = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
             tp.finish(r2, dict(ctx, now=t0 + 5, recap=""))
-            self.assertTrue(r2.get("step_one"))
+            # T154: empty recap does not fire step_one.
+            self.assertNotIn("step_one", r2)
             r3 = {"facts": facts, "profile": ["rule one"], "verdict": "pass"}
             tp.finish(r3, dict(ctx, now=t0 + 10, recap=""))
             self.assertNotIn("step_one", r3)
@@ -76,12 +81,13 @@ class AutoStepOne(unittest.TestCase):
             tp.finish({"facts": facts, "profile": ["r"], "verdict": "pass"}, ctx)
             c1 = {"facts": facts, "profile": ["r"], "verdict": "pass"}
             tp.finish(c1, dict(ctx, now=t0 + 5, recap=""))
-            self.assertTrue(c1.get("step_one"))
+            # T154: empty recap does not fire step_one; explicit context_reset does.
+            self.assertNotIn("step_one", c1)
             ok = {"facts": facts, "profile": ["r"], "verdict": "pass"}
             tp.finish(ok, dict(ctx, now=t0 + 10, recap=[{"ref": "t1", "user": "x", "answer": "z"}]))
             self.assertNotIn("step_one", ok)
             c2 = {"facts": facts, "profile": ["r"], "verdict": "pass"}
-            tp.finish(c2, dict(ctx, now=t0 + 15, recap=""))
+            tp.finish(c2, dict(ctx, now=t0 + 15, context_reset=True))
             self.assertTrue(c2.get("step_one"))
         finally:
             os.unlink(path)
@@ -220,9 +226,9 @@ class JsonPolish(unittest.TestCase):
         long_q = 'say "hello" (' + ("x" * 200) + ")"
         resp = D.attach_facts_hint({"facts": []}, message=long_q)
         call = resp.get("deep_search_call") or ""
-        self.assertTrue(call.startswith("memory_recall_later(query="))
-        self.assertTrue(call.endswith(")"))
-        inner = call[len("memory_recall_later(query="):-1]
+        self.assertTrue(call.startswith("memory_search(query="))
+        self.assertTrue(call.endswith(", deep=true)"))
+        inner = call[len("memory_search(query="):-len(", deep=true)")]
         import json
         json.loads(inner)
 

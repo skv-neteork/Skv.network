@@ -280,7 +280,7 @@ class TestGb36C10(unittest.TestCase):
             for n in range(1, 5):
                 DC.settle(resp, {"nag_limit": 5, "draft_rows": rows}, path, "u", "l2only", n)
                 if n == 3:
-                    self.assertIn("[L1 ✗]", resp["seal"])
+                    self.assertIn("[L2 ✗]", resp["seal"])
                     self.assertIn("ERROR: PENDING_L1_CONFIRMATION", resp["summary_due"]["l2"])
                 resp["summary_due"] = {"l2": line, "l2_pending": 4}
                 resp["seal"] = "🔐 SKV | #4·abcd | [READ ✓]"

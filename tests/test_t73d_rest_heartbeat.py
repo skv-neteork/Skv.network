@@ -175,7 +175,7 @@ class TurnInnerWiring(unittest.TestCase):
         RT._turn_inner = _REAL_TURN_INNER
         RT._req = _REAL_REQ
         self._req = RT._req
-        due = {"l1": "send l1 at task start/end"}
+        due = {"l1": "send l1 at task start/end", "l1_source_event_ids": ["remember_1"]}
         reminders = "MISSED? L1 summary — raw waiting"
 
         def fake_req(key, method, path, body=None, params=None, base=None):
@@ -195,11 +195,17 @@ class TurnInnerWiring(unittest.TestCase):
         self.due, self.reminders = due, reminders
         self._prof = mock.patch("app.profile.precheck", return_value={})
         self._prof.start()
+        self._old_tpdb = os.environ.get("SKV_TURN_PACK_DB")
+        os.environ["SKV_TURN_PACK_DB"] = os.path.join(self.tmp, "tp.db")
         # board / profile.relevant / room already fail soft
         os.environ.pop("SKV_CONST_BIND", None)
 
     def tearDown(self):
         self._prof.stop()
+        if self._old_tpdb is None:
+            os.environ.pop("SKV_TURN_PACK_DB", None)
+        else:
+            os.environ["SKV_TURN_PACK_DB"] = self._old_tpdb
         RT._req = _REAL_REQ
         RT._turn_inner = _REAL_TURN_INNER
         RT._next_seal = self._next
@@ -211,13 +217,15 @@ class TurnInnerWiring(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_saved_turn_has_heartbeat_and_l1_both_places(self):
-        r = RT.turn("sk_x", "hello", "Hello back.", search_as="-")
-        self.assertEqual(r["verdict"], "pass")
-        self.assertTrue(r["saved"])
-        self.assertIn("constitution", r)
-        self.assertIn("constitution_manifest", r)
-        self.assertEqual(set(r["constitution"]), {"v", "hash", "rule", "stale"})
-        self.assertLessEqual(len(json.dumps(r["constitution"], separators=(",", ":"))), 120)
+        r1 = RT.turn("sk_x", "hello", "Hello back.", search_as="-")
+        self.assertEqual(r1["verdict"], "pass")
+        self.assertTrue(r1["saved"])
+        self.assertIn("constitution", r1)
+        self.assertIn("constitution_manifest", r1)
+        self.assertEqual(set(r1["constitution"]), {"v", "hash", "rule", "stale"})
+        self.assertLessEqual(len(json.dumps(r1["constitution"], separators=(",", ":"))), 120)
+        # Turn 2 (non-step_one) surfaces the deferred L1 duty_now.
+        r = RT.turn("sk_x", "hello 2", "Hello back 2.", search_as="-")
         self.assertEqual(r["duty_now"]["kind"], "l1")
         self.assertNotIn("summary_due", r)
         self.assertNotIn("duties", r)
@@ -246,7 +254,8 @@ class TurnInnerWiring(unittest.TestCase):
 
     def test_kill_switch_leaves_turn_working(self):
         os.environ["SKV_CONST_BIND"] = "0"
-        r = RT.turn("sk_x", "hello", "Hello back.", session_id="off", search_as="-")
+        RT.turn("sk_x", "hello", "Hello back.", session_id="off", search_as="-")
+        r = RT.turn("sk_x", "hello 2", "Hello back 2.", session_id="off", search_as="-")
         self.assertEqual(r["verdict"], "pass")
         self.assertTrue(r["saved"])
         self.assertNotIn("constitution", r)

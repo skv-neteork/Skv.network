@@ -136,7 +136,7 @@ class TestT86B(unittest.TestCase):
         self.assertFalse(first["board_unchanged"])
         self.assertEqual(first["active_project"], "skv")
         blob = "\n".join(first["board"]["lines"])
-        self.assertIn("MAP_SKV_CODE", blob)
+        self.assertEqual(first["board"].get("map_id"), "MAP_SKV_CODE")
         self.assertIn("подключения", blob)
         self.assertLess(len(first["project_folder"].encode()), 180)
 

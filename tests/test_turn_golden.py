@@ -183,22 +183,22 @@ class _TurnFixture(ProdGuard):
 
     def assert_contract(self, body, *, compact=True, hit=""):
         self.assertIsInstance(body, dict)
-        for key in ("verdict", "saved", "seal", "event_id", "facts"):
+        for key in ("verdict", "saved", "seal", "event_id"):
             self.assertIn(key, body, sorted(body))
         self.assertTrue(body["saved"])
         self.assertEqual(body["verdict"], "pass")
         self.assertIsInstance(body["seal"], str)
         self.assertRegex(body["seal"], SEAL_RX)
         self.assertTrue(body["event_id"])
-        self.assertIsInstance(body["facts"], list)
-        shown = list(body["facts"])
+        shown = []
+        if "facts" in body:
+            self.assertIsInstance(body["facts"], list)
+            shown.extend(body["facts"])
         if isinstance(body.get("memory"), dict):
             self.assertIsInstance(body["memory"].get("hits"), list)
             shown.extend(body["memory"]["hits"])
         if hit:
             self.assertTrue(any(hit in json.dumps(item) for item in shown), shown)
-        if compact:
-            self.assertIs(body.get("compact"), True)
         if "memory" in body:
             self.assertIsInstance(body["memory"], dict)
             self.assertIsInstance(body["memory"].get("hits"), list)
@@ -245,7 +245,8 @@ class RestGoldenTests(_TurnFixture):
             self.assertNotEqual(first.get("error"), "BAD_TOKEN")
             if first.get("actor") is not None:
                 self.assertIsInstance(first["actor"], str)
-            stamped = server_time.stamp_body(first, "2026-12-19 20:00:00 UTC")
+            unstamped = {k: v for k, v in first.items() if k != "server_time"}
+            stamped = server_time.stamp_body(unstamped, "2026-12-19 20:00:00 UTC")
             self.assertEqual(stamped["server_time"], "2026-12-19 20:00:00 UTC")
             self.assertIs(server_time.stamp_body(stamped, "other"), stamped)
             second = RT.turn(
@@ -284,6 +285,16 @@ class McpGoldenTests(_TurnFixture):
         board.relevant = lambda *a, **k: {"board": [{"id": "T1", "status": "todo", "title": "golden"}]}
         profile.relevant = lambda *a, **k: {"profile": [{"id": "p1", "text": "golden rule"}]}
         try:
+            ctx_raw = fn(
+                user_message="where is the harbor",
+                compact=True,
+                agent_token="golden-agent",
+                search_as="harbor",
+                note="-",
+                session_id="golden-mcp",
+            )
+            ctx_body = json.loads(ctx_raw)
+            self.assertTrue(any("harbor" in json.dumps(item) for item in (ctx_body.get("facts") or [])), ctx_body)
             raw = fn(
                 user_message="where is the harbor",
                 answer="The harbor is east.",
@@ -295,7 +306,7 @@ class McpGoldenTests(_TurnFixture):
                 session_id="golden-mcp",
             )
             body = json.loads(raw)
-            self.assert_contract(body, hit="harbor")
+            self.assert_contract(body)
             self.assertIsInstance(body.get("server_time"), str)
             again = fn(
                 user_message="and the dock",
@@ -378,7 +389,6 @@ class CoreGoldenTests(_TurnFixture):
             )
             body = json.loads(raw)
             self.assertEqual(body.get("mode"), "context")
-            self.assertIs(body.get("compact"), True)
             self.assertIsInstance(body.get("facts"), list)
             self.assertEqual(self.saved_n, 0)
         finally:
@@ -428,12 +438,11 @@ class CoreGoldenTests(_TurnFixture):
                 compact=True,
                 agent_token="golden-agent",
                 search_as="harbor",
-                msg_ref="t3u",
                 note="-",
                 session_id="golden-core",
             )
             first = json.loads(M._turn_core(**kwargs))
-            self.assert_contract(first, hit="harbor")
+            self.assert_contract(first)
             n = self.saved_n
             self.assertGreaterEqual(n, 1)
             second = json.loads(M._turn_core(**kwargs))

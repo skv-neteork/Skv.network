@@ -174,13 +174,13 @@ class TestT93Block3(unittest.TestCase):
             def __init__(self, *a, **k):
                 super().__init__(a)
 
-        ns = {"HTTPException": HTTPException}
+        ns = {"HTTPException": HTTPException, "Request": object, "_key_line": lambda req, u: (u, "")}
         exec(text[start:end], ns)
         with patch("app.board.session_project", return_value="skv") as sp, patch(
             "app.profile.relevant", return_value={"profile": ["ok"]}
         ) as rel:
             out = ns["profile_relevant"](
-                user_id="u1", q="architecture", session="sess1", active_project=""
+                None, user_id="u1", q="architecture", session="sess1", active_project=""
             )
         sp.assert_called_once_with("u1", "sess1")
         self.assertEqual(rel.call_args.kwargs.get("active_project"), "skv")

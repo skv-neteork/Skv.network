@@ -70,6 +70,11 @@ class DutyRulesTests(unittest.TestCase):
             self.rules(events={"l1"}, applicable={"l1": True})
         r = self.rules(done={"l1"}, applicable={"l1": True})
         self.assertFalse(any(x.startswith("Overdue duty l1") for x in r))
+        # T147: L1 compliance pauses for close_pause turns before soft reminder returns.
+        pause = int(DR.cfg("close_pause"))
+        for _ in range(pause):
+            r = self.rules(events={"l1"}, applicable={"l1": True})
+            self.assertFalse(any(x.startswith("Overdue duty l1") for x in r))
         r = self.rules(events={"l1"}, applicable={"l1": True})
         self.assertTrue(any(x.startswith("RULE L1") for x in r))
         self.assertFalse(any(x.startswith("Overdue duty l1") for x in r))

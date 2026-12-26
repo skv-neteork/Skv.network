@@ -10,7 +10,7 @@ from app.room import schema as room_schema
 from app.access_registry import ensure as ar_ensure
 
 UID = "u_t93o"
-CHAIN = "chain1"
+CHAIN = "main"
 
 
 def _ts(minutes_ago):

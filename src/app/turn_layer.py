@@ -1037,7 +1037,17 @@ def apply_payload(resp, ctx=None):
             pass
     if step_one:
         resp["step_one"] = True
-        if not resp.get("constitution_full"):
+        try:
+            from app import step_one_pack as _s1p
+            _s1p.attach_step_one(resp, ctx)
+        except Exception:
+            pass
+        _has_s1_const = bool(
+            isinstance(resp.get("step_one_context"), dict)
+            and isinstance(resp["step_one_context"].get("constitution"), dict)
+            and resp["step_one_context"]["constitution"].get("rules")
+        )
+        if not _has_s1_const and not resp.get("constitution_full"):
             try:
                 from app.memory_v2 import constitution_compact
                 text = constitution_compact() or ""
@@ -1045,11 +1055,6 @@ def apply_payload(resp, ctx=None):
                     resp["constitution_full"] = text
             except Exception:
                 pass
-        try:
-            from app import step_one_pack as _s1p
-            _s1p.attach_step_one(resp, ctx)
-        except Exception:
-            pass
     polish_json(resp)
     return apply_token_cap(resp, step_one=step_one)
 

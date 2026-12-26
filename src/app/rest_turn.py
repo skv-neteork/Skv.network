@@ -1462,6 +1462,17 @@ def _turn_inner(key, user_message, draft="", query="", session_id="rest", duty="
         if _l2_drop_err:
             _gout["l2_error"] = {"error": _l2_drop_err}
         return _stamp_user(_hb(_decorate(_gout, user, user_message, [], launch_ok=False)), user)
+    # T182: strip any ephemeral Telegram message blocks before saving to long-term memory
+    try:
+        from app.telegram_guard import scrub_ephemeral_telegram_blocks as _scrub_tg
+        if isinstance(user_message, str) and "<untrusted_telegram_message" in user_message:
+            user_message = _scrub_tg(user_message)
+        if isinstance(clean, str) and "<untrusted_telegram_message" in clean:
+            clean = _scrub_tg(clean)
+        if isinstance(note, str) and "<untrusted_telegram_message" in note:
+            note = _scrub_tg(note)
+    except Exception:
+        pass
     seal_n = last_seal if (same and last_verdict == "pass" and last_seal) else _next_seal(key, user, same)
     # Web extension: the model only saw SKV memory if the user inserted the memory block (or the reply cites [ev:]).
     # Otherwise the seal must not claim READ: [READ ?] + a warning naming how many facts the model did not see.

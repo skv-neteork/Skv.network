@@ -27,6 +27,10 @@ PRIVATE = [
     ("agent_reputation", "user_id"), ("solution_confirms", "user_id"), ("task_cubes", "user_id"), ("task_notified", "user_id"), ("feedback_reports", "user_id"),
     ("sys_grants", "owner"), ("sys_audit", "user_id"), ("court_judges", "user_id"),
     ("jp_members", "user_id"), ("jp_events", "user_id"), ("project_members", "user_id"),
+    ("service_connections", "owner_id"), ("connection_setup_tokens", "owner_id"), ("user_connection_settings", "owner_id"),
+    ("tg_account_allowlist", "owner_id"), ("tg_connections", "owner_id"), ("tg_allowed_chats", "owner_id"),
+    ("tg_drafts", "owner_id"), ("tg_audit_log", "owner_id"), ("tg_identity_ledger", "bound_owner_id"),
+    ("tg_emergency_tokens", "owner_id"),
 ]
 # shared contributions: keep the row, drop the author
 ANONYMIZE = [

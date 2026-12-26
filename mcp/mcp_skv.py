@@ -4492,6 +4492,15 @@ def _install_wrappers() -> None:
 for _n in (set(VISIBLE) | {"cube", "file_lock"}):
     if not (TOOL_HELP.get(_n) or "").strip():
         TOOL_HELP[_n] = SHORT_DESC.get(_n) or _n
+_TG_HELP = (
+    "\n\nPersonal Telegram (opt-in, protocol='telegram', connection='telegram_personal'):\n"
+    "- register: action='register', connection='telegram_personal', protocol='telegram' (Mode A /v/setup/<token> only; Mode B forbidden).\n"
+    "- call virtual paths: GET /status, GET /chats (whitelisted only), POST /messages {peer_id, limit<=20, days<=30} (redacted pre-LLM, ephemeral), "
+    "POST /drafts {peer_id, text, reply_to_msg_id?} (returns confirm_url for human confirmation; no auto-send), POST /drafts/cancel {draft_id}.\n"
+    "- disable: action='disable', connection='telegram_personal' (full instant revoke + LogOutRequest)."
+)
+if _TG_HELP.strip() not in (TOOL_HELP.get("vault_inject") or ""):
+    TOOL_HELP["vault_inject"] = ((TOOL_HELP.get("vault_inject") or "").rstrip() + _TG_HELP).strip()
 try:
     from app.feature_offer import SUGGEST as _B19_SUGGEST
 except Exception:

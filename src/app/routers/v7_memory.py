@@ -940,11 +940,14 @@ def memory_export_create(request: Request, user_id: str = ""):
 
 
 @router.get("/memory/export/{token}")
-def memory_export_download(token: str):
-    """Stream the generated export ZIP via short-lived download token."""
+def memory_export_download(token: str, request: Request, user_id: str = ""):
+    """Stream the generated export ZIP via short-lived download token (strictly bound to owner account)."""
     from fastapi.responses import FileResponse
     from app import memory_export as _me
-    rec = _me.resolve_export_download(token)
+    uid, _chain = _key_line(request, user_id)
+    if not uid:
+        raise HTTPException(401, "API key required")
+    rec = _me.resolve_export_download(token, user_id=uid)
     if not rec:
         raise HTTPException(404, "Export link expired or not found")
     return FileResponse(

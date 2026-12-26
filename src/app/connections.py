@@ -16,8 +16,8 @@ from urllib.parse import urlparse
 from app import vault
 
 CONN_ID_RX = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
-PROTOCOLS = ("rest", "mcp", "oauth")
-AUTH_TYPES = ("bearer", "api_key_header", "api_key_query", "basic", "oauth", "none")
+PROTOCOLS = ("rest", "mcp", "oauth", "telegram")
+AUTH_TYPES = ("bearer", "api_key_header", "api_key_query", "basic", "oauth", "none", "mtproto")
 SETUP_TTL_S = 600  # 10 minutes
 PUBLIC_BASE = (os.environ.get("SKV_PUBLIC_URL") or "https://skv.network").rstrip("/")
 
@@ -195,6 +195,13 @@ def get_connection(owner_id: str, chain_id: str, conn_id: str) -> dict | None:
 
 def disable_connection(owner_id: str, chain_id: str, conn_id: str) -> dict:
     cid = check_conn_id(conn_id)
+    row = get_connection(owner_id, chain_id, cid)
+    if not row:
+        raise KeyError(f"Connection '{cid}' not found on this memory line")
+    if row.get("protocol") == "telegram":
+        from app import telegram_worker
+        res = telegram_worker.revoke_telegram_connection(owner_id, chain_id or "", cid, actor="disable_connection")
+        return {"ok": True, "connection": cid, "status": "disabled", "revoked": True, "logged_out": res.get("logged_out", False)}
     c = vault._db()
     try:
         _ensure_schema(c)
@@ -243,13 +250,23 @@ def register_connection(
     if proto not in PROTOCOLS:
         raise ValueError(f"protocol must be one of: {', '.join(PROTOCOLS)}")
     atype = (auth_type or "bearer").strip().lower()
-    if atype not in AUTH_TYPES:
-        raise ValueError(f"auth_type must be one of: {', '.join(AUTH_TYPES)}")
-    clean_url, host = validate_base_url(base_url)
+    if proto == "telegram":
+        if (secret_value or "").strip() or (username or "").strip() or (password or "").strip():
+            raise PermissionError("Mode B is strictly prohibited for Telegram Personal")
+        from app import telegram_store
+        telegram_store.require_allowlisted(owner_id)
+        atype = "mtproto"
+        clean_url = "https://mtproto.telegram.org"
+        host = "mtproto.telegram.org"
+        vname = vault.check_name(f"tg_session_{cid}")
+    else:
+        if atype not in AUTH_TYPES:
+            raise ValueError(f"auth_type must be one of: {', '.join(AUTH_TYPES)}")
+        clean_url, host = validate_base_url(base_url)
+        vname = "" if atype == "none" else _vault_name_for(cid)
     afield = (auth_field or "").strip()[:64]
     purp = (purpose or "").strip()[:200]
     ep_json = json.dumps(endpoints or [], ensure_ascii=False)[:2048]
-    vname = "" if atype == "none" else _vault_name_for(cid)
     vref = f"[vault:{vname}]" if vname else ""
 
     has_direct_secret = bool((secret_value or "").strip() or (password or "").strip())

@@ -27,3 +27,5 @@ aiohttp>=3.9.0
 fastembed>=0.8.0
 hnswlib
 bcrypt>=4.0.0
+telethon==1.37.0
+PySocks==1.7.1

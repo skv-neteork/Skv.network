@@ -282,7 +282,7 @@ class ConnectionRegister(BaseModel):
     conn_id: str
     service: str = ""
     protocol: str = "rest"
-    base_url: str
+    base_url: str = ""
     auth_type: str = "bearer"
     auth_field: str = ""
     purpose: str = ""
@@ -373,6 +373,13 @@ async def connections_call(req: ConnectionCall, request: Request):
         raise HTTPException(403, str(e))
     except ValueError as e:
         raise HTTPException(422, str(e))
+    except Exception as e:
+        from app.routers.telegram_router import _map_tg_error
+        if isinstance(e, PermissionError) or type(e).__name__ in (
+            "FrozenAccountError", "RateLimitExceededError", "ProxyUnavailableError", "DraftConflictError"
+        ):
+            raise _map_tg_error(e)
+        raise
 
 
 @router.delete("/api/v7/connections/{conn_id}")
@@ -411,6 +418,9 @@ async def connection_setup_page(token: str):
     """Mode A one-time secure form for saving a service secret directly into SKV Vault."""
     from app import connections
     info = connections.peek_setup_token(token) if vault.available() else None
+    if info and info.get("auth_type") == "mtproto":
+        from app.routers.telegram_router import render_telegram_setup_html
+        return render_telegram_setup_html(token, info)
     if not info:
         body = _GONE
     else:

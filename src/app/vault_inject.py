@@ -90,8 +90,6 @@ def inject(user_id, name, purpose, method, url, body="", headers=None, ip=""):
         raise ValueError("https url required")
     if parsed.port not in (None, 443):
         raise ValueError("port 443 only")
-    if _private(parsed.hostname):
-        raise ValueError("host blocked")
     c = vault._db()
     try:
         secret = vault._get(c, user_id, name)
@@ -111,6 +109,8 @@ def inject(user_id, name, purpose, method, url, body="", headers=None, ip=""):
                     "using the profile session key." % (name, name, host))
             raise DomainNotAllowed("Host %s is not in the allowed domains of secret '%s' (%s). Only the owner can change them."
                                    % (host, name, ", ".join(allowed)))
+        if _private(parsed.hostname):
+            raise ValueError("host blocked")
         vault.log(user_id, name, "inject_intent", purpose, ip, True, c, host=host)
         c.commit()
     finally:
@@ -159,6 +159,20 @@ def inject_connection(user_id, chain_id, conn_id, purpose, path="", method="", b
         raise KeyError(f"Connection '{conn_id}' not found on this memory line")
     if row["status"] != "active":
         raise ValueError(f"Connection '{conn_id}' is {row['status']} (complete setup or re-enable first)")
+
+    if row["protocol"] == "telegram":
+        from app import telegram_worker
+        return telegram_worker.dispatch_connection_call(
+            user_id,
+            chain_id,
+            conn_id,
+            purpose,
+            path=path,
+            method=method,
+            body=body,
+            headers=headers,
+            ip=ip,
+        )
 
     base = row["base_url"].rstrip("/")
     rel = (path or "").strip()

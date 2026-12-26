@@ -83,7 +83,7 @@ SHORT = {
     "consult": "Paid second opinion after the user says yes: action=ask (default)|accept (keep answer as note/cube)|usage. Not a silent read.",
     "drive": "Google Drive on this line & backups: action=connect|list|put|read|sync|search|status|backup|export.",
     "joint": "Joint project memory for 2-5 people: action=list|create|invite|invites|accept|info|revoke|leave|close|search (cite [pj:id]).",
-    "vault_inject": "Call HTTPS/MCP APIs with Vault secrets or manage service connections: action=call|list|register|disable. Secret is never returned.",
+    "vault_inject": "Call HTTPS/MCP/Telegram connections with Vault secrets: action=call|list|register|disable. Secret is never returned.",
     # Legacy/alias copy kept for internal callers and tests
     "cube": "Unified experience-cube tool: action=search|get|create|vote|install (also confirm|consent|link).",
     "memory_start": "Start order: constitution(action=install), step_zero(agent_name=...), then turn.",

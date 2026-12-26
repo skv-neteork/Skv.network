@@ -543,6 +543,8 @@ app.include_router(v7_batch_router)
 app.include_router(room_http_router)
 from app.routers.vault_router import router as vault_router
 app.include_router(vault_router)
+from app.routers.telegram_router import router as telegram_router
+app.include_router(telegram_router)
 from app.routers.sysperm_router import router as sysperm_router
 app.include_router(sysperm_router)
 app.include_router(tensor_router)

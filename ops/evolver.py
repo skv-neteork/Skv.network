@@ -379,6 +379,28 @@ def feedback_since(hours=24, limit=30, db=None):
     return "\n".join(lines) + "\n"
 
 
+def tg_security_since(hours=24, db=None):
+    """T182: Daily digest summary of Personal Telegram active connections and circuit breaker incidents."""
+    try:
+        c = sqlite3.connect(db or DB, timeout=30)
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "tg_connections" not in tables:
+            c.close()
+            return "Telegram: 0 active, 0 frozen incidents in %dh.\n" % int(hours)
+        active = c.execute("SELECT COUNT(*) FROM tg_connections WHERE status='active'").fetchone()[0]
+        frozen_cnt = 0
+        if "tg_audit_log" in tables:
+            cutoff = int(__import__("time").time()) - int(hours) * 3600
+            frozen_cnt = c.execute(
+                "SELECT COUNT(*) FROM tg_audit_log WHERE action='freeze' AND ts_epoch>=?",
+                (cutoff,),
+            ).fetchone()[0]
+        c.close()
+        return "Telegram: %d active, %d frozen incidents in %dh.\n" % (int(active), int(frozen_cnt), int(hours))
+    except Exception as e:
+        return "Telegram: (error %s)\n" % str(e)[:80]
+
+
 DRIVE_SLOTS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
@@ -447,7 +469,7 @@ def drive_probe_error(log_path=None, now=None):
     return "unreadable drive log"
 
 
-def send_digest(now=None, force=False, mail_fn=None, state_dir=None, court_fn=None, health_fn=None, backup_fn=None, drive_fn=None, feedback_fn=None):
+def send_digest(now=None, force=False, mail_fn=None, state_dir=None, court_fn=None, health_fn=None, backup_fn=None, drive_fn=None, feedback_fn=None, tg_fn=None):
     """Once a day (first hourly run after 09:00). Stamp lives on durable disk so a reboot cannot resend."""
     now = now or datetime.now()
     today = now.strftime("%Y-%m-%d")
@@ -464,8 +486,9 @@ def send_digest(now=None, force=False, mail_fn=None, state_dir=None, court_fn=No
         court = (court_fn or court_cases)()
         drive = (drive_fn or drive_status)()
         fb = (feedback_fn or feedback_since)()
+        tg_sec = (tg_fn or tg_security_since)()
         body = ("SKV daily digest " + today + "\n\nNew events since last digest:\n" + (events or "(none)")
-                + "\n\n" + court + "\n\n" + fb + "\nServer: " + (", ".join((health_fn or health)()) or "ok")
+                + "\n\n" + court + "\n\n" + fb + "\n" + tg_sec + "\nServer: " + (", ".join((health_fn or health)()) or "ok")
                 + "\nBackup: " + (backup_fn or backup_status)() + "\n" + drive + "\n")
         ok = (mail_fn or mail)("SKV day", body)
         if ok:

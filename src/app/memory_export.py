@@ -534,11 +534,13 @@ def create_export_download(user_id: str, db_path: str, *, chain_id: str = "", ou
     }
 
 
-def resolve_export_download(token: str) -> dict | None:
+def resolve_export_download(token: str, user_id: str | None = None) -> dict | None:
     cleanup_expired_exports()
     rec = _DOWNLOAD_TOKENS.get(token)
     if not rec or time.time() > rec["expires_at"] or not os.path.exists(rec["zip_path"]):
         _DOWNLOAD_TOKENS.pop(token, None)
+        return None
+    if user_id is not None and (rec.get("user_id") or "").strip().lower() != str(user_id).strip().lower():
         return None
     return rec
 

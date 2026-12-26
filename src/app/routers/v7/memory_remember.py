@@ -81,6 +81,14 @@ async def remember(req: RememberRequest, request: Request = None):
                 _prof_extra.update(_prof.failed_ack(req.profile or req.profile_review, "precheck_failed"))
             except Exception:
                 _prof_extra["profile_results"] = [{"op_index": 0, "op": "", "status": "rejected", "error": "precheck_failed", "hint": "profile precheck failed, so the op was not written."}]
+    try:   # T182: ephemeral Telegram reads must never leak into SKV long-term memory
+        from app.telegram_guard import scrub_ephemeral_telegram_blocks as _scrub_tg
+        for _f in ("query", "response", "critical", "l1_summary", "l2_map", "cube_rules", "cube_evidence", "topic", "cube_topic", "cube_essence", "note"):
+            _v = getattr(req, _f, None)
+            if isinstance(_v, str) and "<untrusted_telegram_message" in _v:
+                setattr(req, _f, _scrub_tg(_v))
+    except Exception:
+        pass
     try:   # secrets never stay in memory: move them to the vault, keep [vault:<name>] references
         from app import vault as _vault
         if _vault.available():

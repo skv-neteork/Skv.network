@@ -15,7 +15,7 @@ EXPECTED_PARAMS = {
     "cube_create": ["ack", "agent_token", "author_cube", "carrier", "cube_id", "cube_publish", "essence", "evidence", "hooks", "kind", "msg_ref", "rules", "session_id", "skill_md", "supersedes", "topic"],
     "cube_get": ["cube_id", "page"],
     "cube_search": ["community_only", "exclude_own", "query"],
-    "drive": ["action", "cadence", "code", "description", "file_id", "limit", "mime", "mode", "name", "path", "retention_count", "start", "text", "user_confirmed"],
+    "drive": ["action", "cadence", "code", "content_b64", "description", "file_id", "force_drive", "limit", "mime", "mode", "name", "path", "query", "retention_count", "start", "summary", "tags", "text", "user_confirmed"],
     "feedback_submit": ["agent_token", "component", "cube_id", "description", "event_id", "rating", "severity", "title", "type"],
     "file_lock": ["action", "agent_token", "base_hash", "current_hash", "minus", "new_hash", "old_hash", "path", "plus", "session_id", "task_id"],
     "joint": ["ack", "action", "email", "limit", "project_id", "query", "title"],

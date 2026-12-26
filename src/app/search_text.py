@@ -382,23 +382,49 @@ def _vault_hits(uid, query, stems, limit=3):
     return [o for _, o in out[:limit]]
 
 
+def _fmt_drive_size(n: int) -> str:
+    n = int(n or 0)
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}MB"
+    if n >= 1_000:
+        return f"{n / 1_000:.0f}KB"
+    return f"{n}B"
+
+
 def _drive_hits(uid, query, limit=3):
-    """Files of the caller's memory line only. No row and no chain means no hit."""
+    """T177: Ultra-compact Drive hits (<=3 hits, <=220 chars each, strictly chain-isolated)."""
+    cap = max(1, min(int(limit or 3), 3))
     try:
         from app import drive_files as _df
         pair = _df.CALL_CHAIN.get()
         if not pair or str(pair[0]).lower() != str(uid or "").lower():
             return []
-        hits = _df.search(uid, pair[1], query, limit=limit)
+        hits = _df.search(uid, pair[1], query, limit=cap)
     except Exception as exc:
         print(f"[search_text] drive skipped: {type(exc).__name__}", flush=True)
         return []
     out = []
-    for hit in hits:
-        out.append({"event_id": hit.get("event_id") or ("drive:" + str(hit.get("drive_file_id") or "")),
-                    "score": hit.get("score") or 0, "source": "drive",
-                    "summary": (hit.get("memory_text") or "")[:_summary_chars()],
-                    "metadata": {"time_str": hit.get("scanned_at") or ""}})
+    for hit in hits[:cap]:
+        fid = str(hit.get("drive_file_id") or "")
+        name = str(hit.get("name") or "file")[:40]
+        kind = str(hit.get("media_kind") or "file")
+        sz = _fmt_drive_size(hit.get("size") or 0)
+        loc = str(hit.get("locator") or "").strip()
+        loc_s = f" @{loc}" if loc else ""
+        link = str(hit.get("web_link") or "").strip()
+        raw_snip = " ".join(str(hit.get("snippet") or hit.get("description") or hit.get("memory_text") or "").split())
+        prefix = f"[drive:{fid}] {name} ({kind}, {sz}){loc_s}: "
+        suffix = f" | {link}" if link else ""
+        room = max(20, 220 - len(prefix) - len(suffix))
+        snip = raw_snip if len(raw_snip) <= room else (raw_snip[: max(1, room - 1)].rstrip() + "…")
+        summary = (prefix + snip + suffix)[:220]
+        out.append({
+            "event_id": hit.get("event_id") or ("drive:" + fid),
+            "score": hit.get("score") or 0,
+            "source": "drive",
+            "summary": summary,
+            "metadata": {"time_str": hit.get("scanned_at") or "", "locator": loc, "web_link": link},
+        })
     return out
 
 

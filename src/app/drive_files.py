@@ -280,7 +280,54 @@ def exchange_code(code: str):
             token = json.loads(response.read().decode("utf-8"))
     except Exception:
         return {"ok": False, "error": "oauth_exchange_failed", "hint": CONNECT_HINT}
+    if isinstance(token, dict) and token.get("expires_in") and not token.get("expires_at"):
+        token["expires_at"] = int(time.time()) + int(token["expires_in"])
     return {"ok": True, "token": token}
+
+
+def refresh_access_token_if_needed(user_id: str, token_obj: dict, tokens_store=None, now: Optional[float] = None) -> str:
+    """T177: Refresh expired per-user Google Drive OAuth access token using refresh_token in Vault."""
+    if not isinstance(token_obj, dict):
+        return ""
+    access = token_obj.get("access_token") or token_obj.get("token") or ""
+    refresh_tok = (token_obj.get("refresh_token") or "").strip()
+    expires_at = float(token_obj.get("expires_at") or 0)
+    cur_t = time.time() if now is None else float(now)
+    # Still valid with 60s buffer (or no refresh_token available)
+    if access and (not expires_at or cur_t < expires_at - 60):
+        return access
+    if not refresh_tok:
+        return access
+    load_oauth_env()
+    client_id = (os.environ.get("SKV_DRIVE_OAUTH_CLIENT_ID") or "").strip()
+    secret = (os.environ.get("SKV_DRIVE_OAUTH_CLIENT_SECRET") or "").strip()
+    if not client_id or not secret:
+        return access
+    form = urllib.parse.urlencode({
+        "client_id": client_id,
+        "client_secret": secret,
+        "refresh_token": refresh_tok,
+        "grant_type": "refresh_token",
+    }).encode()
+    try:
+        req = urllib.request.Request("https://oauth2.googleapis.com/token", data=form)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            refreshed = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return access
+    new_access = (refreshed.get("access_token") or "").strip()
+    if not new_access:
+        return access
+    updated = dict(token_obj)
+    updated["access_token"] = new_access
+    if refreshed.get("expires_in"):
+        updated["expires_at"] = int(cur_t) + int(refreshed["expires_in"])
+    try:
+        store = tokens_store if tokens_store is not None else VaultTokens()
+        store.put(user_id, json.dumps(updated))
+    except Exception:
+        pass
+    return new_access
 
 
 def complete_oauth(user_id: str, chain_id: str, chain_name: str, code: str) -> dict:
@@ -604,6 +651,11 @@ def ensure(conn: sqlite3.Connection) -> None:
             memory_text TEXT, scanned_at TEXT,
             PRIMARY KEY (chain_id, drive_file_id))"""
     )
+    try:
+        from app import drive_indexer
+        drive_indexer.ensure_index_schema(conn)
+    except Exception:
+        pass
 
 
 def _open(user_id: str, conn: Optional[sqlite3.Connection] = None) -> tuple:
@@ -857,18 +909,22 @@ def sync(user_id: str, chain_id: str, chain_name: str, client, conn: Optional[sq
 
 def place(user_id: str, chain_id: str, chain_name: str, content: bytes, name: str, description: str,
           mime: str = "application/octet-stream", client=None, conn: Optional[sqlite3.Connection] = None,
-          embedder=None, board_fn=None, tag_line: bool = False, now: Optional[float] = None) -> dict:
-    """Over 1 MB goes to the line folder. At or under 1 MB stays with the caller, not in this table."""
+          embedder=None, board_fn=None, tag_line: bool = False, now: Optional[float] = None,
+          force_drive: bool = False, summary: str = "", tags: str = "") -> dict:
+    """Route >1 MB, force_drive=True, or multimodal (image/audio/video/pdf) to Drive & index locally (zero LLM/ffmpeg)."""
+    from app import drive_indexer
     content = content or b""
     size = len(content)
-    if size <= HEAVY_BYTES:
+    mkind = drive_indexer.detect_media_kind(name or "file", mime or "application/octet-stream")
+    should_drive = (size > HEAVY_BYTES) or bool(force_drive) or (mkind in ("image", "audio", "video", "pdf"))
+    if not should_drive:
         return {"ok": True, "where": "memory", "size": size, "name": name or "file",
                 "description": description or "", "stored_in_db": False}
     conn, own = _open(user_id, conn)
     try:
         if client is None or not connected(user_id, conn):
             return {"ok": False, "error": "connect_drive", "hint": CONNECT_HINT,
-                    "message": "This file is over 1 MB. Connect Drive to store it. " + CONNECT_HINT + ". " + FLOW_HINT,
+                    "message": "Connect Drive to store this file. " + CONNECT_HINT + ". " + FLOW_HINT,
                     "stored_in_db": False}
         maybe = sync(user_id, chain_id, chain_name, client, conn=conn, embedder=embedder, board_fn=False,
                      tag_line=tag_line, force=False, now=now)
@@ -876,13 +932,26 @@ def place(user_id: str, chain_id: str, chain_name: str, content: bytes, name: st
             return maybe
         folder_id = _line_folder(conn, client, chain_id, chain_name, user_id)
         meta = client.put(folder_id, name or "file", content, mime or "application/octet-stream")
-        saved = _upsert_file(conn, chain_id, meta, description or _preview(client, meta), "given", embedder, user_id, tag_line)
+        eff_desc = (description or "").strip() or (summary or "").strip() or _preview(client, meta)
+        saved = _upsert_file(conn, chain_id, meta, eff_desc, "given", embedder, user_id, tag_line)
+        idx_res = drive_indexer.index_file(
+            conn, chain_id, saved["drive_file_id"],
+            name=meta.get("name") or name or "file",
+            mime=mime or "application/octet-stream",
+            size=size,
+            content=content,
+            description=description or "",
+            summary=summary or "",
+            tags=tags or "",
+        )
         conn.commit()
         _refresh_board(user_id, chain_id, chain_name, conn, board_fn)
         conn.commit()
         return public({"ok": True, "where": "drive", "size": size, "name": meta.get("name") or name,
                        "web_link": saved["web_link"], "drive_file_id": saved["drive_file_id"],
-                       "event_id": saved["event_id"], "vault": "[vault:%s]" % VAULT_NAME, "stored_in_db": False})
+                       "event_id": saved["event_id"], "vault": "[vault:%s]" % VAULT_NAME,
+                       "media_kind": idx_res["media_kind"], "index_status": idx_res["index_status"],
+                       "chunks_count": idx_res["chunks_count"], "stored_in_db": False})
     finally:
         if own:
             conn.close()
@@ -945,6 +1014,12 @@ def search(user_id: str, chain_id: str, query: str, limit: int = 5, conn: Option
     try:
         if not _table(conn, "drive_files"):
             return []
+        chunk_hits = []
+        try:
+            from app import drive_indexer
+            chunk_hits = drive_indexer.search_chunks(conn, chain_id, query, limit=max(1, int(limit or 5)))
+        except Exception:
+            chunk_hits = []
         rows = conn.execute(
             """SELECT drive_file_id, name, size, mime, description, web_link, vector_json, event_id, memory_text, scanned_at
                FROM drive_files WHERE chain_id=? AND status='live'""",
@@ -957,7 +1032,10 @@ def search(user_id: str, chain_id: str, query: str, limit: int = 5, conn: Option
             conn.close()
     qtoks = _toks(query)
     qvec = _hash_vec(query)
-    scored = []
+    by_id: dict[str, tuple[float, dict]] = {}
+    for ch in chunk_hits:
+        fid = ch["drive_file_id"]
+        by_id[fid] = (float(ch.get("score") or 0.0), ch)
     for row in rows:
         description = row[4] or ""
         blob = description + " " + (row[1] or "")
@@ -976,12 +1054,19 @@ def search(user_id: str, chain_id: str, query: str, limit: int = 5, conn: Option
         score = overlap * 0.75 + cos * 0.25
         if score <= 0:
             continue
-        scored.append((score, {
-            "drive_file_id": row[0], "name": row[1], "size": row[2], "mime": row[3],
-            "description": description, "web_link": row[5], "event_id": row[7],
-            "memory_text": row[8] or "", "scanned_at": row[9] or "", "score": round(score, 4),
-        }))
-    scored.sort(key=lambda item: -item[0])
+        fid = row[0]
+        prev = by_id.get(fid)
+        if prev is None:
+            by_id[fid] = (score, {
+                "drive_file_id": fid, "name": row[1], "size": row[2], "mime": row[3],
+                "description": description, "web_link": row[5], "event_id": row[7],
+                "memory_text": row[8] or "", "scanned_at": row[9] or "", "score": round(score, 4),
+            })
+        elif score > prev[0]:
+            merged = dict(prev[1])
+            merged["score"] = round(score, 4)
+            by_id[fid] = (score, merged)
+    scored = sorted(by_id.values(), key=lambda item: -item[0])
     return [item[1] for item in scored[: max(1, int(limit or 5))]]
 
 

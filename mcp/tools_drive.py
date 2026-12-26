@@ -59,12 +59,23 @@ def drive_read(file_id: str, start: int = 0, limit: int = 262144) -> str:
     })))
 
 
-def drive_put(name: str, description: str, text: str = "", path: str = "", mime: str = "text/plain") -> str:
-    """Store a file. Over 1 MB goes to this line's Drive folder and memory keeps the link. At or under 1 MB stays in memory.
-    With no Drive connection a heavy file is refused: connect Drive."""
+def drive_put(name: str, description: str, text: str = "", path: str = "", mime: str = "text/plain",
+              content_b64: str = "", force_drive: bool = False, summary: str = "", tags: str = "") -> str:
+    """Store a file on Drive (auto-routed for >1 MB, force_drive=true, or image/audio/video/pdf) and index locally.
+    For images/audio/video, pass compact description, summary, and tags so SKV indexes them with zero server LLM."""
     import base64
-    body = {"name": name or "file", "description": description or "", "mime": mime or "text/plain", "path": path or ""}
-    if text:
+    body = {
+        "name": name or "file",
+        "description": description or "",
+        "mime": mime or "text/plain",
+        "path": path or "",
+        "force_drive": bool(force_drive),
+        "summary": summary or "",
+        "tags": tags or "",
+    }
+    if content_b64:
+        body["content_b64"] = content_b64
+    elif text:
         body["content_b64"] = base64.b64encode(text.encode("utf-8")).decode("ascii")
     return _dumps(_req("POST", "/drive/put", _uid_body(body)))
 
@@ -132,8 +143,13 @@ def drive(
     cadence: str = "",
     retention_count: int = 12,
     user_confirmed: bool = False,
+    query: str = "",
+    content_b64: str = "",
+    force_drive: bool = False,
+    summary: str = "",
+    tags: str = "",
 ) -> str:
-    """Unified Google Drive router on this memory line: action=connect|list|put|read|sync|backup|export."""
+    """Unified Google Drive router: action=connect|list|put|read|sync|search|status|backup|export."""
     act = (action or "list").strip().lower()
     fn = lambda name: _RAW.get(name) or globals()[name]
     if act == "connect":
@@ -141,11 +157,18 @@ def drive(
     if act == "list":
         return fn("drive_list")()
     if act == "put":
-        return fn("drive_put")(name=name, description=description, text=text, path=path, mime=mime)
+        return fn("drive_put")(
+            name=name, description=description, text=text, path=path, mime=mime,
+            content_b64=content_b64, force_drive=force_drive, summary=summary, tags=tags,
+        )
     if act == "read":
         return fn("drive_read")(file_id=file_id, start=start, limit=limit)
     if act == "sync":
         return fn("drive_sync")()
+    if act == "search":
+        return _dumps(_req("GET", "/drive/search", params={"q": query or ""}))
+    if act == "status":
+        return _dumps(_req("GET", "/drive/status"))
     if act == "export":
         return _dumps(_req("POST", "/memory/export", _uid_body({})))
     if act == "backup":
@@ -159,7 +182,7 @@ def drive(
         return _dumps(_req("POST", "/memory/backup/drive", _uid_body({
             "retention_count": int(retention_count or 12),
         })))
-    return _dumps({"ok": False, "error": "unknown drive action: %r; use connect|list|put|read|sync|backup|export" % act})
+    return _dumps({"ok": False, "error": "unknown drive action: %r; use connect|list|put|read|sync|search|status|backup|export" % act})
 
 
 _PHASES = [['drive', 'drive_connect', 'drive_sync', 'drive_read', 'drive_put', 'drive_list', 'drive_queue_list', 'drive_queue_payload', 'drive_queue_complete', 'drive_queue_process']]

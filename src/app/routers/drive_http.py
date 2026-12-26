@@ -22,14 +22,15 @@ def _who(request: Request):
 
 def _client(user_id: str):
     from app import drive_files as drive
-    raw = drive.VaultTokens().get(user_id)
+    store = drive.VaultTokens()
+    raw = store.get(user_id)
     if not raw:
         return None
     try:
         token = json.loads(raw)
     except Exception:
         return None
-    access = token.get("access_token") or token.get("token") or ""
+    access = drive.refresh_access_token_if_needed(user_id, token, tokens_store=store)
     if not access:
         return None
     return drive.GoogleDrive(access)
@@ -115,6 +116,9 @@ def drive_put(request: Request, body: dict = Body(default={})):
     return drive.place(
         uid, chain_id, chain_name, data, payload.get("name") or "file", payload.get("description") or "",
         mime=payload.get("mime") or "application/octet-stream", client=_client(uid), tag_line=True,
+        force_drive=bool(payload.get("force_drive", False)),
+        summary=str(payload.get("summary") or ""),
+        tags=str(payload.get("tags") or ""),
     )
 
 
@@ -130,3 +134,15 @@ def drive_search(request: Request, q: str = ""):
     uid, chain_id, _name = _who(request)
     from app import drive_files as drive
     return {"ok": True, "files": drive.search(uid, chain_id, q)}
+
+
+@router.get("/drive/status")
+def drive_status(request: Request):
+    uid, chain_id, _name = _who(request)
+    from app import drive_files as drive, drive_indexer
+    conn, own = drive._open(uid)
+    try:
+        return drive_indexer.status_summary(conn, chain_id)
+    finally:
+        if own:
+            conn.close()

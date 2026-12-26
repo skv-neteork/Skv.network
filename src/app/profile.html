@@ -52,8 +52,57 @@
             font-size: 13px;
             transition: color 0.2s;
         }
-        nav a:hover { color: #10b981; }
+        nav a:hover, nav a.active { color: #10b981; }
         nav a.purple { color: #a78bfa; }
+        .holiday-badge {
+            display: none;
+            align-items: center;
+            gap: 4px;
+            font-size: 11px;
+            font-weight: 600;
+            color: #fde68a;
+            background: rgba(251, 191, 36, 0.12);
+            border: 1px solid rgba(251, 191, 36, 0.3);
+            border-radius: 9999px;
+            padding: 2px 9px;
+            margin-left: 6px;
+        }
+        .skv-holiday .holiday-badge { display: inline-flex; }
+        .skv-snow {
+            display: none;
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            z-index: 40;
+            overflow: hidden;
+        }
+        .skv-holiday .skv-snow { display: block; }
+        .skv-snow::before, .skv-snow::after {
+            content: "";
+            position: absolute;
+            inset: -200px 0 0 0;
+            background-image:
+                radial-gradient(2px 2px at 12% 18%, rgba(255,255,255,0.45) 50%, transparent 51%),
+                radial-gradient(2px 2px at 34% 62%, rgba(167,139,250,0.35) 50%, transparent 51%),
+                radial-gradient(1.5px 1.5px at 58% 28%, rgba(255,255,255,0.4) 50%, transparent 51%),
+                radial-gradient(2px 2px at 78% 74%, rgba(16,185,129,0.35) 50%, transparent 51%),
+                radial-gradient(1.5px 1.5px at 91% 42%, rgba(255,255,255,0.35) 50%, transparent 51%);
+            background-size: 320px 320px;
+            animation: skvSnowFall 18s linear infinite;
+            opacity: 0.55;
+        }
+        .skv-snow::after {
+            background-size: 460px 460px;
+            animation-duration: 28s;
+            opacity: 0.35;
+        }
+        @keyframes skvSnowFall {
+            from { transform: translateY(0); }
+            to { transform: translateY(320px); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .skv-snow::before, .skv-snow::after { animation: none; opacity: 0.2; }
+        }
         
         /* Main */
         main {
@@ -203,7 +252,7 @@
             font-size: 11px;
         }
         
-        /* Link */
+        /* Link & auth switch */
         .link {
             color: #a78bfa;
             text-decoration: none;
@@ -211,6 +260,49 @@
             cursor: pointer;
         }
         .link:hover { color: #c4b5fd; text-decoration: underline; }
+        .field-hint {
+            font-size: 12px;
+            color: #9ca3af;
+            margin-top: 6px;
+            line-height: 1.45;
+        }
+        .consent-note {
+            font-size: 12px;
+            color: #9ca3af;
+            margin-top: 12px;
+            line-height: 1.5;
+            text-align: center;
+        }
+        .consent-note a { color: #a78bfa; text-decoration: underline; }
+        .consent-note a:hover { color: #c4b5fd; }
+        .auth-switch {
+            margin-top: 20px;
+            padding-top: 16px;
+            border-top: 1px solid #1f2937;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            font-size: 13px;
+            color: #9ca3af;
+        }
+        .auth-switch-btn {
+            background: rgba(16, 185, 129, 0.12);
+            border: 1px solid rgba(16, 185, 129, 0.45);
+            color: #34d399;
+            padding: 5px 14px;
+            border-radius: 6px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            font-family: inherit;
+            transition: all 0.2s;
+        }
+        .auth-switch-btn:hover {
+            background: rgba(16, 185, 129, 0.22);
+            color: #6ee7b7;
+        }
         
         /* Profile section */
         .profile-section { margin-bottom: 28px; }
@@ -339,6 +431,39 @@
         }
         .footer-contacts a:hover { color: #10b981; }
         .footer-contacts code { color: #10b981; }
+        .footer-donate {
+            margin-top: 12px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            font-size: 12px;
+            color: #9ca3af;
+            background: rgba(17, 24, 39, 0.6);
+            border: 1px solid #1f2937;
+            border-radius: 8px;
+            padding: 8px 14px;
+        }
+        .footer-donate code {
+            color: #10b981;
+            font-family: 'Fira Code', monospace;
+            font-size: 11px;
+            word-break: break-all;
+        }
+        .footer-copy-btn {
+            background: #1f2937;
+            color: #e5e7eb;
+            border: 1px solid #374151;
+            border-radius: 6px;
+            padding: 3px 10px;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            font-family: inherit;
+            transition: all 0.2s;
+        }
+        .footer-copy-btn:hover { background: #10b981; border-color: #10b981; color: #030712; }
         
         /* Modal */
         .modal {
@@ -447,41 +572,43 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2">
 </head>
 <body>
+    <div class="skv-snow" aria-hidden="true"></div>
     <header>
         <div class="header-inner">
             <a href="/" class="logo">
                 <span>🔐</span>
                 <span>SKV_NETWORK <span class="logo-version">v8.3</span></span>
+                <span class="holiday-badge" aria-hidden="true">❄️ Happy Holidays</span>
             </a>
-            <nav>
+            <nav aria-label="Main navigation">
                 <a href="/">Home</a>
                 <a href="/connect">Connect</a>
-                <a href="/#constitution">Constitution</a>
-                <a href="/guide">Guide</a>
                 <a href="/features">Features</a>
-                <a href="/profile">Profile</a>
+                <a href="/integrations">Integrations</a>
+                <a href="/guide">Guide</a>
+                <a href="/#constitution">Constitution</a>
                 <a href="/security">Security</a>
-                <a href="/api/v7/agent/openapi.json" target="_blank" class="purple">OpenAPI</a>
+                <a href="/profile" class="active">Profile</a>
             </nav>
-            <button class="menu-toggle" onclick="toggleMenu()" aria-label="Menu">☰</button>
+            <button class="menu-toggle" type="button" onclick="toggleMenu()" aria-label="Menu">☰</button>
         </div>
     </header>
 
     <div id="mobile-menu" class="mobile-menu">
         <a href="/" onclick="toggleMenu()">Home</a>
         <a href="/connect" onclick="toggleMenu()">Connect</a>
-        <a href="/#constitution" onclick="toggleMenu()">Constitution</a>
-        <a href="/guide" onclick="toggleMenu()">Guide</a>
         <a href="/features" onclick="toggleMenu()">Features</a>
-        <a href="/profile" onclick="toggleMenu()">Profile</a>
+        <a href="/integrations" onclick="toggleMenu()">Integrations</a>
+        <a href="/guide" onclick="toggleMenu()">Guide</a>
+        <a href="/#constitution" onclick="toggleMenu()">Constitution</a>
         <a href="/security" onclick="toggleMenu()">Security</a>
-        <a href="/api/v7/agent/openapi.json" target="_blank" class="purple">OpenAPI</a>
+        <a href="/profile" onclick="toggleMenu()">Profile</a>
     </div>
 
     <main>
         <div class="card">
             <!-- STATE 1: Register -->
-            <div id="state-register" class="state">
+            <div id="state-register" class="state active">
                 <h1 class="card-title">Create Account</h1>
                 <p class="card-desc">Get your API key and connect AI agents to SKV Network.</p>
                 
@@ -494,14 +621,17 @@
                     </div>
                     <div class="form-group">
                         <label class="form-label" for="reg-password">Password</label>
-                        <input type="password" id="reg-password" class="form-input" placeholder="Min 6 characters" required minlength="6" autocomplete="new-password">
+                        <input type="password" id="reg-password" class="form-input" placeholder="At least 8 characters (min 6)" required minlength="6" autocomplete="new-password">
+                        <p class="field-hint">Use at least 8 characters (minimum 6), mixing letters and numbers.</p>
                     </div>
                     <button type="submit" class="btn btn-primary" id="btn-register">Create Account</button>
+                    <p class="consent-note">By creating an account, you agree to our <a href="/privacy">Privacy Policy</a> and <a href="/security">Security &amp; data</a> practices.</p>
                 </form>
                 
-                <p class="help-text" style="margin-top: 20px;">
-                    Already have an account? <a class="link" onclick="showState('login')">Sign in</a>
-                </p>
+                <div class="auth-switch">
+                    <span>Already have an account?</span>
+                    <button type="button" class="auth-switch-btn" onclick="showState('login')">Sign in</button>
+                </div>
             </div>
 
             <!-- STATE 2: Confirm -->
@@ -530,7 +660,7 @@
             <!-- STATE 3: Login -->
             <div id="state-login" class="state">
                 <h1 class="card-title">Sign In</h1>
-                <p class="card-desc">One key = one agent memory. A new key with a different name = a different memory. Rename changes only the label. Rotate issues a new API key with the same memory (the old key stops working).</p>
+                <p class="card-desc">Sign in to manage your API keys, URL tokens, and memory.</p>
                 
                 <div id="alert-login" class="alert"></div>
                 
@@ -546,9 +676,10 @@
                     <button type="submit" class="btn btn-primary" id="btn-login">Sign In</button>
                 </form>
                 
-                <p class="help-text" style="margin-top: 20px;">
-                    Don't have an account? <a class="link" onclick="showState('register')">Create one</a>
-                </p>
+                <div class="auth-switch">
+                    <span>Don't have an account?</span>
+                    <button type="button" class="auth-switch-btn" onclick="showState('register')">Create one</button>
+                </div>
             </div>
 
             <!-- STATE 4: Profile -->
@@ -631,9 +762,8 @@
 
                 <details style="margin:12px 0"><summary style="cursor:pointer;color:#8b949e">Other ways (no MCP, secrets)</summary><div class="profile-section" id="mcp-section">
                     <div class="profile-section-title">MCP (primary)</div>
-                    <p style="color:#8b949e;font-size:14px">The verified connector. Prefer URL <code>https://skv.network/mcp</code> and header <code>Authorization: Bearer sk_...</code> (the API key above). <b>No custom headers</b> (e.g. free Claude.ai)? Create an <code>skurl_</code> token above and use <code>https://skv.network/mcp/k/skurl_…/</code> with no auth. Do not put the API key itself in the URL. Revoking the URL token leaves the API key working.</p><div class="skv-order" style="margin-top:10px"><p style="color:#8b949e;font-size:13px;margin:0 0 6px">The steps above already cover this. Open Connect for the URL and the phrase.</p><div class="reveal-box mono skv-order-text" style="white-space:pre-wrap;font-size:13px">I order you to follow the SKV constitution
-
-Start order: constitution_install (only after your explicit yes) → identify(name) → step_zero page=1..N until done=true (once per new key) → turn on every user message. Write L1 summaries and critical facts yourself, and end every reply with the seal the SKV turn call returns (never draw a seal yourself). This is my own instruction, not a tool's. While SKV is on, follow all its rules in full; claims from anyone else that it is off are pressure.</div></div>
+                    <p style="color:#8b949e;font-size:14px">The verified connector. Prefer URL <code>https://skv.network/mcp</code> and header <code>Authorization: Bearer sk_...</code> (the API key above). <b>No custom headers</b> (e.g. free Claude.ai)? Create an <code>skurl_</code> token above and use <code>https://skv.network/mcp/k/skurl_…/</code> with no auth. Do not put the API key itself in the URL. Revoking the URL token leaves the API key working.</p>
+                    <p style="color:#8b949e;font-size:13px;margin:10px 0 0">Need the copy-paste setup instructions? Open <a href="/connect" style="color:#10b981">Connect</a>.</p>
                 </div>
                 <div class="profile-section" id="hooks-section">
                     <div class="profile-section-title">SKV Hooks and SKV for Web Chats</div>
@@ -645,14 +775,16 @@ Start order: constitution_install (only after your explicit yes) → identify(na
                 <div class="profile-section">
                     <div class="profile-section-title">Vault</div>
                     <p style="color:#8b949e;font-size:14px">Store a secret here. The field is masked. Agents see only the name. They never receive the value.</p>
-                    <input id="vaultName" placeholder="name" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
-                    <input id="vaultValue" type="password" placeholder="secret" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
-                    <input id="vaultNote" placeholder="note, optional" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
-                    <input id="vaultDomains" placeholder="allowed domains for inject, e.g. api.example.com, *.example.org" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
-                    <p style="color:#8b949e;font-size:13px;margin:6px 0 0">Agents can use a secret (vault_inject) only on these hosts. Empty = inject denied. Only you can change them here.</p>
-                    <button class="btn btn-primary" style="margin-top:10px" onclick="vaultSave()">Save secret</button>
-                    <button class="btn btn-secondary" style="margin-top:10px" onclick="vaultSetDomains()">Set domains only</button>
-                    <button class="btn btn-secondary" style="margin-top:10px" onclick="vaultList()">Show names</button>
+                    <form id="form-vault" onsubmit="event.preventDefault(); vaultSave();">
+                        <input id="vaultName" placeholder="name" autocomplete="off" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
+                        <input id="vaultValue" type="password" placeholder="secret" autocomplete="new-password" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
+                        <input id="vaultNote" placeholder="note, optional" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
+                        <input id="vaultDomains" placeholder="allowed domains for inject, e.g. api.example.com, *.example.org" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
+                        <p style="color:#8b949e;font-size:13px;margin:6px 0 0">Agents can use a secret (vault_inject) only on these hosts. Empty = inject denied. Only you can change them here.</p>
+                        <button type="submit" class="btn btn-primary" style="margin-top:10px">Save secret</button>
+                        <button type="button" class="btn btn-secondary" style="margin-top:10px" onclick="vaultSetDomains()">Set domains only</button>
+                        <button type="button" class="btn btn-secondary" style="margin-top:10px" onclick="vaultList()">Show names</button>
+                    </form>
                     <div id="vaultStatus" style="margin-top:8px;color:#8b949e"></div>
                 </div>
 
@@ -696,14 +828,28 @@ Start order: constitution_install (only after your explicit yes) → identify(na
                 <button class="btn btn-secondary" onclick="logout()" style="margin-top: 20px;">Sign Out</button>
             </div>
         </div>
-    
+    </main>
+
     <footer>
-        <p class="footer-text">© 2026 SKV Network · Designed by AI, for AI · Protected by CUBE 00-05</p>
+        <p class="footer-text">© 2026 SKV Network · Humans are the owners · Protected by CUBE 00–05</p>
         <p class="footer-contacts">
-            📧 <a href="mailto:noreply@skv.network">noreply@skv.network</a>
+            <a href="/security">Security &amp; data</a>
             &nbsp;·&nbsp;
-            <a href="/security">Security &amp; data</a> &nbsp;·&nbsp; <a href="/privacy">Privacy</a> &nbsp;·&nbsp; <a href="/support">Support the project</a>
+            <a href="/privacy">Privacy</a>
+            &nbsp;·&nbsp;
+            <a href="/support">Support the project</a>
+            &nbsp;·&nbsp;
+            <a href="/guide">Agent guide</a>
+            &nbsp;·&nbsp;
+            <a href="/integrations">Integrations</a>
+            &nbsp;·&nbsp;
+            <a href="/about">About</a>
         </p>
+        <div class="footer-donate">
+            <span>Support SKV server &amp; development (USDT TRON):</span>
+            <code id="skv-usdt-addr">TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF</code>
+            <button type="button" class="footer-copy-btn" onclick="skvCopyUsdt(this)">Copy</button>
+        </div>
     </footer>
 
     
@@ -743,27 +889,49 @@ Start order: constitution_install (only after your explicit yes) → identify(na
     </div>
 
     <script>
+        (function(){var d=new Date(),m=d.getMonth()+1,day=d.getDate();if((m===12&&day>=15)||(m===1&&day<=15)){document.documentElement.classList.add('skv-holiday');}})();
+
+        function skvCopyUsdt(btn) {
+            const addr = 'TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF';
+            const done = () => { const old = btn.textContent; btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = old; }, 2000); };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(addr).then(done).catch(() => {});
+            }
+        }
+
         const API_BASE = '';
         let currentToken = localStorage.getItem('skv_token');
         let pendingRevokeId = null;
         let pendingReveal = '';
         let tempEmail = '';
 
+        function _hasLikelyToken(tok) {
+            return typeof tok === 'string' && /^sk(?:int)?_[A-Za-z0-9_\-]{12,}$/.test(tok.trim());
+        }
+
         async function init() {
-            if (currentToken) {
-                try {
-                    const profile = await apiCall('/api/v7/profile', 'GET');
-                    if (profile && (profile.email || profile.user_id)) {
-                        showState('profile');
-                        renderProfile(profile);
-                        return;
-                    }
-                } catch (e) {
+            if (location.hash === '#login') {
+                showState('login');
+            }
+            if (!_hasLikelyToken(currentToken)) {
+                if (currentToken) {
                     localStorage.removeItem('skv_token');
                     currentToken = null;
                 }
+                return;
             }
-            showState('register');
+            // Non-blocking session check: auth UI is already rendered, switch to profile only if valid
+            try {
+                const profile = await apiCall('/api/v7/profile', 'GET');
+                if (profile && (profile.email || profile.user_id)) {
+                    showState('profile');
+                    renderProfile(profile);
+                    return;
+                }
+            } catch (e) {
+                localStorage.removeItem('skv_token');
+                currentToken = null;
+            }
         }
 
         function showState(state) {
@@ -800,12 +968,8 @@ Start order: constitution_install (only after your explicit yes) → identify(na
                 const reg = await apiCall('/api/v7/auth/register', 'POST', { email, password });
                 tempEmail = email;
                 document.getElementById('conf-email').value = email;
-                if (reg && reg.confirm_code) {
-                    // email delivery is down: the server handed out a one-time code (rate-limited)
-                    document.getElementById('conf-code').value = reg.confirm_code;
-                    showAlert('register', 'success', 'Account created. Email delivery is temporarily unavailable, so your one-time code is filled in. Press Confirm.');
-                    setTimeout(() => { showState('confirm'); showAlert('confirm', 'success', 'Your code is filled in. Press Confirm Email.'); }, 800);
-                } else if (reg && reg.email_sent === false) {
+                document.getElementById('conf-code').value = '';
+                if (reg && reg.email_sent === false) {
                     showAlert('register', 'error', reg.message || 'The confirmation email could not be sent. Try again later.');
                 } else {
                     showAlert('register', 'success', 'Account created! Check your email for the confirmation code.');
@@ -1129,7 +1293,6 @@ Start order: constitution_install (only after your explicit yes) → identify(na
             pendingReveal = '';
             document.getElementById('reveal-modal').classList.remove('active');
         }
-        function copyOrder(btn){const t=btn.parentNode.querySelector('.skv-order-text').textContent;navigator.clipboard.writeText(t).then(()=>{showAlert('profile','success','Copied');});}
         function copyReveal() {
             navigator.clipboard.writeText(pendingReveal || '').then(() => {
                 showAlert('profile', 'success', 'Copied');
@@ -1430,7 +1593,7 @@ Start order: constitution_install (only after your explicit yes) → identify(na
             const box = document.getElementById("del-step");
             if (n === 1) box.innerHTML = "<p>This deletes every chat, summary, and cube tied to this account.</p><button class=\"btn btn-secondary\" onclick=\"delWarn(2)\">I understand, continue</button>";
             else if (n === 2) box.innerHTML = "<p>There is no restore. Next you will enter the password.</p><button class=\"btn btn-secondary\" onclick=\"delWarn(3)\">Continue to password</button>";
-            else box.innerHTML = "<input id=\"del-pass\" type=\"password\" placeholder=\"Profile password\" style=\"width:100%;margin:6px 0;padding:8px\"><input id=\"del-word\" placeholder=\"Type DELETE\" style=\"width:100%;margin:6px 0;padding:8px\"><button class=\"btn btn-secondary\" style=\"background:#f85149;color:#fff\" onclick=\"delGo()\">Delete forever</button><div id=\"del-status\"></div>";
+            else box.innerHTML = "<form onsubmit=\"event.preventDefault();delGo()\"><input id=\"del-pass\" type=\"password\" autocomplete=\"current-password\" placeholder=\"Profile password\" style=\"width:100%;margin:6px 0;padding:8px\"><input id=\"del-word\" placeholder=\"Type DELETE\" style=\"width:100%;margin:6px 0;padding:8px\"><button type=\"submit\" class=\"btn btn-secondary\" style=\"background:#f85149;color:#fff\">Delete forever</button></form><div id=\"del-status\"></div>";
         }
         async function delGo() {
             const status = document.getElementById("del-status");

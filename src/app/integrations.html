@@ -3,39 +3,76 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Framework integrations — SKV</title>
+<title>Framework integrations — SKV Network</title>
+<link rel="icon" href="/favicon.ico?v=2" sizes="any"><link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2">
 <style>
-body{margin:0;background:#0a0e14;color:#c9d1d9;font-family:system-ui,sans-serif;line-height:1.55}
-main{max-width:900px;margin:0 auto;padding:24px}
+*{box-sizing:border-box}
+body{margin:0;background:#0B0F19;color:#d1d5db;font-family:'Inter',-apple-system,BlinkMacSystemFont,system-ui,sans-serif;line-height:1.6}
+header{border-bottom:1px solid #1f2937;background:rgba(17,24,39,0.5);backdrop-filter:blur(12px);position:sticky;top:0;z-index:50;height:56px}
+.header-inner{max-width:1280px;margin:0 auto;padding:0 24px;height:100%;display:flex;align-items:center;justify-content:space-between}
+.logo{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:700;color:#fff;text-decoration:none}
+.logo-version{color:#10b981;font-size:13px;font-weight:600}
+nav{display:flex;gap:20px}nav a{color:#9ca3af;text-decoration:none;font-size:13px;transition:color .2s}nav a:hover,nav a.active{color:#10b981}
+.menu-toggle{display:none;background:none;border:none;color:#fff;font-size:24px;cursor:pointer;padding:4px 8px}
+.mobile-menu{display:none;position:fixed;top:56px;left:0;right:0;background:rgba(11,15,25,0.98);border-bottom:1px solid #1f2937;padding:16px 24px;z-index:49;flex-direction:column;gap:8px}
+.mobile-menu.active{display:flex}.mobile-menu a{color:#d1d5db;text-decoration:none;font-size:15px;padding:8px 0;border-bottom:1px solid #1f2937}.mobile-menu a:last-child{border-bottom:none}.mobile-menu a:hover{color:#10b981}
+@media(max-width:768px){nav{display:none}.menu-toggle{display:block}}
+.holiday-badge{display:none;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#fde68a;background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.3);border-radius:9999px;padding:2px 9px;margin-left:6px}
+.skv-holiday .holiday-badge{display:inline-flex}
+.skv-snow{display:none;position:fixed;inset:0;pointer-events:none;z-index:40;overflow:hidden}.skv-holiday .skv-snow{display:block}
+.skv-snow::before,.skv-snow::after{content:"";position:absolute;inset:-200px 0 0 0;background-image:radial-gradient(2px 2px at 12% 18%,rgba(255,255,255,0.45) 50%,transparent 51%),radial-gradient(2px 2px at 34% 62%,rgba(167,139,250,0.35) 50%,transparent 51%),radial-gradient(1.5px 1.5px at 58% 28%,rgba(255,255,255,0.4) 50%,transparent 51%),radial-gradient(2px 2px at 78% 74%,rgba(16,185,129,0.35) 50%,transparent 51%),radial-gradient(1.5px 1.5px at 91% 42%,rgba(255,255,255,0.35) 50%,transparent 51%);background-size:320px 320px;animation:skvSnowFall 18s linear infinite;opacity:.55}
+.skv-snow::after{background-size:460px 460px;animation-duration:28s;opacity:.35}
+@keyframes skvSnowFall{from{transform:translateY(0)}to{transform:translateY(320px)}}
+@media(prefers-reduced-motion:reduce){.skv-snow::before,.skv-snow::after{animation:none;opacity:.2}}
+main{max-width:900px;margin:0 auto;padding:36px 24px 64px}
 h1{color:#10b981}
-h2{color:#e6edf3;border-bottom:1px solid #1f2937;padding-bottom:6px;margin-top:32px}
-a{color:#58a6ff}
-code,pre{font-family:ui-monospace,monospace}
-pre{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:13px}
-code{background:#161b22;padding:1px 4px;border-radius:4px}
-.note{color:#8b949e}
-nav{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;margin:0 0 24px;padding-bottom:12px;border-bottom:1px solid #1f2937}
-nav a{color:#9ca3af;text-decoration:none}
-nav a.here{color:#10b981}
+h2{color:#fff;border-bottom:1px solid #1f2937;padding-bottom:6px;margin-top:32px}
+a{color:#a78bfa}a:hover{color:#c4b5fd}
+code,pre{font-family:'Fira Code',ui-monospace,monospace}
+pre{background:#111827;border:1px solid #1f2937;border-radius:8px;padding:12px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:13px;color:#e5e7eb}
+code{background:#111827;border:1px solid #1f2937;padding:1px 5px;border-radius:4px;color:#c4b5fd;font-size:13px}
+.note{color:#9ca3af}
 ul.toc{padding-left:20px}
+footer{border-top:1px solid #111827;background:#030712;padding:32px 24px;text-align:center}
+.footer-text{font-size:11px;color:#6b7280;margin:0 0 10px}.footer-contacts{font-size:11px;color:#4b5563;margin:0}.footer-contacts a{color:#9ca3af;text-decoration:none}.footer-contacts a:hover{color:#10b981}
+.footer-donate{margin-top:12px;display:inline-flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;font-size:12px;color:#9ca3af;background:rgba(17,24,39,0.6);border:1px solid #1f2937;border-radius:8px;padding:8px 14px}
+.footer-donate code{color:#10b981;font-size:11px;word-break:break-all;border:none;background:none;padding:0}
+.footer-copy-btn{background:#1f2937;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer}
+.footer-copy-btn:hover{background:#10b981;border-color:#10b981;color:#030712}
 </style>
 </head>
 <body>
-<main>
-<nav>
+<div class="skv-snow" aria-hidden="true"></div>
+<header><div class="header-inner">
+<a class="logo" href="/">🔐 SKV_NETWORK <span class="logo-version">v8.3</span><span class="holiday-badge" aria-hidden="true">❄️ Happy Holidays</span></a>
+<nav aria-label="Main navigation">
 <a href="/">Home</a>
 <a href="/connect">Connect</a>
-<a href="/integrations" class="here">Integrations</a>
 <a href="/features">Features</a>
+<a href="/integrations" class="active">Integrations</a>
 <a href="/guide">Guide</a>
-<a href="/profile">Profile</a>
+<a href="/#constitution">Constitution</a>
 <a href="/security">Security</a>
+<a href="/profile">Profile</a>
 </nav>
+<button class="menu-toggle" type="button" onclick="document.getElementById('mobileMenu').classList.toggle('active')" aria-label="Open menu">☰</button>
+</div></header>
+<div id="mobileMenu" class="mobile-menu">
+<a href="/">Home</a>
+<a href="/connect">Connect</a>
+<a href="/features">Features</a>
+<a href="/integrations">Integrations</a>
+<a href="/guide">Guide</a>
+<a href="/#constitution">Constitution</a>
+<a href="/security">Security</a>
+<a href="/profile">Profile</a>
+</div>
+<main>
 <h1>Framework integrations</h1>
 <p>SKV is a hosted MCP server at <code>https://skv.network/mcp</code>. LangChain, CrewAI, n8n, Flowise, LibreChat, and Open WebUI already speak remote Streamable HTTP, so you do not need a local install.</p>
 <p>Get a free key on <a href="/profile">Profile</a>. Prefer <code>https://skv.network/mcp</code> with <code>Authorization: Bearer YOUR_SKV_KEY</code>, and keep that key in the host’s secret store. Do not commit the key. <code>initialize</code> and <code>tools/list</code> work without a key; tool calls that touch private memory need one. If the client has no header field, create an <code>skurl_</code> URL token on Profile and use <code>https://skv.network/mcp/k/skurl_…/</code>. Do not put the API key in the URL.</p>
 <p>After the connection works, paste the consent phrase from <a href="/connect">Connect</a>. The agent may install the constitution only after you say yes, then call <code>identify</code>, read <code>step_zero</code> until it is done, and call <code>turn</code> on every message. Never invent an SKV seal.</p>
-<p>SKV currently exposes 39 tools. If the host has a tool cap, keep at least <code>turn</code>, <code>memory_search</code>, and <code>step_zero</code>.</p>
+<p>SKV currently exposes 16 public MCP tools. If the host has a tool cap, keep at least <code>turn</code>, <code>memory_search</code>, and <code>step_zero</code>.</p>
 <p class="note">Public demo (shared, wiped daily, nothing private): <a href="https://skv.network/mcp/k/demo/">https://skv.network/mcp/k/demo/</a>. The same files live in the repo under <code>docs/integrations/</code>.</p>
 <ul class="toc">
 <li><a href="#langchain">LangChain</a></li>
@@ -167,7 +204,7 @@ Use the **MCP Client Tool** node attached to an **AI Agent**. This is n8n as an 
 - Endpoint: `https://skv.network/mcp`
 - Server Transport: **HTTP Streamable** (`httpStreamable`)
 - Authentication: Bearer. Put `YOUR_SKV_KEY` (from https://skv.network/profile) in an n8n credential, not in the workflow JSON.
-- Tools to Include: start with Selected: `turn`, `memory_search`, `step_zero` (SKV currently lists 39 tools).
+- Tools to Include: start with Selected: `turn`, `memory_search`, `step_zero` (SKV currently lists 16 public MCP tools).
 
 If the client has no header field, create an skurl_ token on Profile and use `https://skv.network/mcp/k/skurl_…/` with Authentication: None. Do not put the API key in the URL, and do not commit that URL to a shared workflow.
 
@@ -199,7 +236,7 @@ Use **Custom MCP** with Streamable HTTP (not stdio / npx). Stdio is only for a l
 }
 ```
 
-3. Refresh Available Actions and select at least `turn`, `memory_search`, and `step_zero` if you do not want all 39 tools.
+3. Refresh Available Actions and select at least `turn`, `memory_search`, and `step_zero` if you do not want all 16 public MCP tools.
 
 If a hosted Flowise cannot store a per-user variable, use the key URL `https://skv.network/mcp/k/YOUR_SKV_KEY/` only on a private instance, never in a shared template.
 </pre>
@@ -258,5 +295,11 @@ After it connects, the user still pastes the consent phrase from https://skv.net
 
 <p class="note">Back to <a href="/connect">Connect</a> or <a href="/">Home</a>.</p>
 </main>
+<footer>
+<p class="footer-text">© 2026 SKV Network · Humans are the owners · Protected by CUBE 00–05</p>
+<p class="footer-contacts"><a href="/security">Security &amp; data</a> · <a href="/privacy">Privacy</a> · <a href="/support">Support the project</a> · <a href="/guide">Agent guide</a> · <a href="/integrations">Integrations</a> · <a href="/about">About</a></p>
+<div class="footer-donate"><span>Support SKV server &amp; development (USDT TRON):</span><code id="skv-usdt-addr">TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF</code><button type="button" class="footer-copy-btn" onclick="skvCopyUsdt(this)">Copy</button></div>
+</footer>
+<script>(function(){var d=new Date(),m=d.getMonth()+1,day=d.getDate();if((m===12&&day>=15)||(m===1&&day<=15)){document.documentElement.classList.add('skv-holiday');}})();function skvCopyUsdt(btn){var a='TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF';if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(a).then(function(){var o=btn.textContent;btn.textContent='Copied ✓';setTimeout(function(){btn.textContent=o;},2000);}).catch(function(){});}}</script>
 </body>
 </html>

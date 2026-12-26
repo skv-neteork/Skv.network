@@ -143,10 +143,17 @@ def _inline_allowed(ip):
     return True
 
 
+def _allow_inline_confirm() -> bool:
+    """Inline confirmation code fallback is strictly opt-in for local dev/testing only.
+    In production (default), confirmation codes must NEVER be returned in HTTP responses."""
+    import os as _os
+    return _os.getenv("SKV_ALLOW_INLINE_CONFIRM", "").strip().lower() in ("1", "true", "yes")
+
+
 def _reg_reply(cur, conn, email, code, sent, ip, resent=False):
-    """Normal path: code goes by email. Stopgap: when email cannot be sent (no Resend key or send failed),
-    return the one-time code in the response (rate-limited per IP) and mark the account confirm_via='inline'.
-    As soon as a working Resend key is back, sending succeeds and this path is not taken."""
+    """Normal path: code goes by email. Production fails closed (503) if email delivery fails
+    so verification codes are never leaked to clients. Inline fallback is only active when
+    SKV_ALLOW_INLINE_CONFIRM=1 is explicitly set for local dev/testing."""
     out = {"status": "ok", "email_sent": sent}
     if resent:
         out["resent"] = True
@@ -155,16 +162,21 @@ def _reg_reply(cur, conn, email, code, sent, ip, resent=False):
         conn.commit()
         out["message"] = "A confirmation code was sent. Check your email."
         return out
-    if _inline_allowed(ip):
+    if _allow_inline_confirm() and _inline_allowed(ip):
         cur.execute("UPDATE users SET confirm_via='inline' WHERE email=? AND confirmed=0", (email,))
         conn.commit()
         out.update({"confirm_mode": "inline", "confirm_code": code,
-                    "message": "Email delivery is temporarily unavailable. Use this one-time code to confirm now: "
-                               "POST /api/v7/auth/confirm {email, code}. The email address is not verified yet."})
-    else:
-        out["message"] = ("Email delivery is temporarily unavailable and the limit of instant confirmations for your "
-                          "network was reached. Register again with the same email in an hour.")
-    return out
+                    "message": "Email delivery is unavailable (dev inline mode). Use this one-time code to confirm: "
+                               "POST /api/v7/auth/confirm {email, code}."})
+        return out
+    cur.execute("UPDATE users SET confirm_via='email_failed' WHERE email=? AND confirmed=0", (email,))
+    conn.commit()
+    import time as _t
+    _REG_RESEND[email] = _t.time() - 50  # allow quick retry after 10s instead of 60s on delivery failure
+    raise HTTPException(
+        status_code=503,
+        detail="Confirmation email could not be delivered right now. Please check your email address and try again shortly.",
+    )
 
 
 @router.post("/auth/register")

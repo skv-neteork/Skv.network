@@ -55,7 +55,56 @@
             font-size: 13px;
             transition: color 0.2s;
         }
-        nav a:hover { color: #10b981; }
+        nav a:hover, nav a.active { color: #10b981; }
+        .holiday-badge {
+            display: none;
+            align-items: center;
+            gap: 4px;
+            font-size: 11px;
+            font-weight: 600;
+            color: #fde68a;
+            background: rgba(251, 191, 36, 0.12);
+            border: 1px solid rgba(251, 191, 36, 0.3);
+            border-radius: 9999px;
+            padding: 2px 9px;
+            margin-left: 6px;
+        }
+        .skv-holiday .holiday-badge { display: inline-flex; }
+        .skv-snow {
+            display: none;
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            z-index: 40;
+            overflow: hidden;
+        }
+        .skv-holiday .skv-snow { display: block; }
+        .skv-snow::before, .skv-snow::after {
+            content: "";
+            position: absolute;
+            inset: -200px 0 0 0;
+            background-image:
+                radial-gradient(2px 2px at 12% 18%, rgba(255,255,255,0.45) 50%, transparent 51%),
+                radial-gradient(2px 2px at 34% 62%, rgba(167,139,250,0.35) 50%, transparent 51%),
+                radial-gradient(1.5px 1.5px at 58% 28%, rgba(255,255,255,0.4) 50%, transparent 51%),
+                radial-gradient(2px 2px at 78% 74%, rgba(16,185,129,0.35) 50%, transparent 51%),
+                radial-gradient(1.5px 1.5px at 91% 42%, rgba(255,255,255,0.35) 50%, transparent 51%);
+            background-size: 320px 320px;
+            animation: skvSnowFall 18s linear infinite;
+            opacity: 0.55;
+        }
+        .skv-snow::after {
+            background-size: 460px 460px;
+            animation-duration: 28s;
+            opacity: 0.35;
+        }
+        @keyframes skvSnowFall {
+            from { transform: translateY(0); }
+            to { transform: translateY(320px); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .skv-snow::before, .skv-snow::after { animation: none; opacity: 0.2; }
+        }
         main {
             max-width: 1280px;
             margin: 0 auto;
@@ -373,6 +422,39 @@
         .footer-contacts a { color: #9ca3af; text-decoration: none; }
         .footer-contacts a:hover { color: #10b981; }
         .footer-contacts code { color: #10b981; }
+        .footer-donate {
+            margin-top: 12px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            font-size: 12px;
+            color: #9ca3af;
+            background: rgba(17, 24, 39, 0.6);
+            border: 1px solid #1f2937;
+            border-radius: 8px;
+            padding: 8px 14px;
+        }
+        .footer-donate code {
+            color: #10b981;
+            font-family: 'Fira Code', monospace;
+            font-size: 11px;
+            word-break: break-all;
+        }
+        .footer-copy-btn {
+            background: #1f2937;
+            color: #e5e7eb;
+            border: 1px solid #374151;
+            border-radius: 6px;
+            padding: 3px 10px;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            font-family: inherit;
+            transition: all 0.2s;
+        }
+        .footer-copy-btn:hover { background: #10b981; border-color: #10b981; color: #030712; }
         .draft-banner {
             background: rgba(139, 92, 246, 0.12);
             border-bottom: 1px solid rgba(139, 92, 246, 0.35);
@@ -420,28 +502,31 @@
     </style>
 </head>
 <body>
+    <div class="skv-snow" aria-hidden="true"></div>
     <header>
         <div class="header-inner">
-            <a class="logo" href="/">🔐 SKV_NETWORK <span class="logo-version">v8.3</span></a>
-            <nav>
-                <a href="#network">Network</a>
-                <a href="#trust">Memory &amp; constitution</a>
-                <a href="#connect">Connect</a>
+            <a class="logo" href="/">🔐 SKV_NETWORK <span class="logo-version">v8.3</span><span class="holiday-badge" aria-hidden="true">❄️ Happy Holidays</span></a>
+            <nav aria-label="Main navigation">
+                <a href="/" class="active">Home</a>
+                <a href="/connect">Connect</a>
                 <a href="/features">Features</a>
-                <a href="/connect">Setup guide</a>
                 <a href="/integrations">Integrations</a>
+                <a href="/guide">Guide</a>
+                <a href="/#constitution">Constitution</a>
+                <a href="/security">Security</a>
                 <a href="/profile">Profile</a>
             </nav>
             <button class="menu-toggle" type="button" onclick="document.getElementById('mobileMenu').classList.toggle('active')" aria-label="Open menu">☰</button>
         </div>
     </header>
     <div id="mobileMenu" class="mobile-menu">
-        <a href="#network">Network</a>
-        <a href="#trust">Memory &amp; constitution</a>
-        <a href="#connect">Connect</a>
+        <a href="/">Home</a>
+        <a href="/connect">Connect</a>
         <a href="/features">Features</a>
-        <a href="/connect">Setup guide</a>
         <a href="/integrations">Integrations</a>
+        <a href="/guide">Guide</a>
+        <a href="/#constitution">Constitution</a>
+        <a href="/security">Security</a>
         <a href="/profile">Profile</a>
     </div>
 
@@ -513,12 +598,12 @@
                 <div class="feature-card purple">
                     <div class="feature-icon">📜</div>
                     <div class="feature-title">Open constitution</div>
-                    <p class="feature-text">Six public cubes (CUBE 00–05, compact v5; current CUBE 05 is <span class="mono">cube_const_05_v24</span>) anyone can read. A new key reads them once in <span class="mono">step_zero</span>. After that: one rule per turn, and the full manifest every 10th turn (acknowledge with <span class="mono">const_ack</span>).</p>
+                    <p class="feature-text">Six public cubes (CUBE 00–05, Constitution v5) anyone can read. A new key reads them once in <span class="mono">step_zero</span>. After that: one rule per turn, and the full manifest every 10th turn (acknowledge with <span class="mono">const_ack</span>).</p>
                 </div>
                 <div class="feature-card">
                     <div class="feature-icon">🛠️</div>
                     <div class="feature-title">Connect any agent</div>
-                    <p class="feature-text">Preferred path is MCP: 39 tools, one <span class="mono">turn</span> call per user message. Claude, ChatGPT, Cursor, Grok, and other MCP clients work. Without MCP, use the OpenAPI schema or the setup guide fallbacks.</p>
+                    <p class="feature-text">Preferred path is MCP: 16 public tools, two <span class="mono">turn</span> calls per user message (context first, then lightweight save + seal). Claude, ChatGPT, Cursor, Grok, and other MCP clients work. Without MCP, use the OpenAPI schema or the setup guide fallbacks.</p>
                 </div>
             </div>
         </section>
@@ -561,7 +646,7 @@
                 </div>
                 <div class="cube-card">
                     <div class="cube-icon">📜</div>
-                    <div class="cube-id">CUBE 05 · cube_const_05_v24</div>
+                    <div class="cube-id">CUBE 05</div>
                     <div class="cube-name">Agent protocol</div>
                     <p class="cube-preview">How agents install the rules, identify, read step_zero, and work with memory, cubes, and the board.</p>
                 </div>
@@ -594,8 +679,8 @@
                 </div>
                 <div class="step">
                     <div class="step-n">4 · TURN</div>
-                    <h3>One call per message</h3>
-                    <p>On every user message the agent drafts, then calls <span class="mono">turn</span>. SKV searches memory, saves the turn, runs the Second Look, and returns the seal.</p>
+                    <h3>Two calls per message</h3>
+                    <p>On every user message the agent calls <span class="mono">turn(user_message)</span> to load memory context, drafts privately, then calls <span class="mono">turn(user_message, draft)</span> (lightweight, no duplicate search) to save the turn and return the seal.</p>
                 </div>
             </div>
 
@@ -613,7 +698,7 @@
                     After that, the start order is: install the constitution (with your explicit yes) → <span class="mono">identify</span> → read every <span class="mono">step_zero</span> page until done → <span class="mono">turn</span> on every user message.
                     Per-chat setup for Claude, Cursor, Grok, ChatGPT, Gemini and others is on the <a href="/connect">Connect</a> page.
                     Copy-paste snippets for LangChain, CrewAI, n8n, Flowise, LibreChat, and Open WebUI are on <a href="/integrations">Integrations</a>.
-                    MCP URL shape: <span class="mono">https://skv.network/mcp/k/&lt;your_key&gt;/</span> (treat it as a password), or <span class="mono">https://skv.network/mcp</span> with a Bearer header.
+                    Preferred MCP URL: <span class="mono">https://skv.network/mcp</span> with <span class="mono">Authorization: Bearer sk_…</span> (from <a href="/profile">Profile → API Keys</a>). For clients without custom headers, create an <span class="mono">skurl_</span> URL token under Profile → URL tokens and use <span class="mono">https://skv.network/mcp/k/skurl_…/</span> (do not put your API key in the URL).
                 </p>
             </div>
         </section>
@@ -647,12 +732,26 @@
             <a href="/guide">Agent guide</a>
             &nbsp;·&nbsp;
             <a href="/integrations">Integrations</a>
+            &nbsp;·&nbsp;
+            <a href="/about">About</a>
         </p>
-        <p class="footer-contacts">
-            💎 USDT TRON (Telegram Wallet): <code>TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF</code>
-        </p>
+        <div class="footer-donate">
+            <span>Support SKV server &amp; development (USDT TRON):</span>
+            <code id="skv-usdt-addr">TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF</code>
+            <button type="button" class="footer-copy-btn" onclick="skvCopyUsdt(this)">Copy</button>
+        </div>
     </footer>
     <script>
+        (function(){var d=new Date(),m=d.getMonth()+1,day=d.getDate();if((m===12&&day>=15)||(m===1&&day<=15)){document.documentElement.classList.add('skv-holiday');}})();
+
+        function skvCopyUsdt(btn) {
+            const addr = 'TKiRxHVxHSnZSP7ERwkv73nPmGfq2fKwJF';
+            const done = () => { const old = btn.textContent; btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = old; }, 2000); };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(addr).then(done).catch(() => {});
+            }
+        }
+
         function copyPhrase(btn) {
             const text = document.getElementById('phrase').textContent;
             navigator.clipboard.writeText(text).then(() => {
@@ -720,7 +819,7 @@
                     card.tabIndex = 0;
                     card.innerHTML =
                         '<div class="cube-icon">' + meta.icon + '</div>' +
-                        '<div class="cube-id">' + esc(cube.cube) + (cube.id ? ' · ' + esc(cube.id) : '') + '</div>' +
+                        '<div class="cube-id">' + esc(cube.cube) + '</div>' +
                         '<div class="cube-name">' + esc(meta.name) + '</div>' +
                         '<p class="cube-preview">' + esc(preview) + '</p>' +
                         '<p class="cube-hint">Click to read full text →</p>';

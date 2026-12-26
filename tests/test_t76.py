@@ -146,7 +146,7 @@ def _card_doc():
 class ServerCardTests(unittest.TestCase):
     def test_card_lists_exactly_visible_tools(self):
         names = _visible_names()
-        self.assertEqual(len(names), 39, names)
+        self.assertEqual(len(names), 16, names)
         self.assertIn("memory_import_text", names)
         ns = {}
         exec(open(_src("src", "app", "mcp_public_tools.py"), encoding="utf-8").read(), ns)
@@ -156,7 +156,7 @@ class ServerCardTests(unittest.TestCase):
         self.assertEqual(listed, names)
         self.assertNotIn("memory_dig", listed)
         self.assertNotIn("memory_event", listed)
-        for must in ("turn", "identify", "drive_list", "file_claim", "cube_confirm", "feedback_submit"):
+        for must in ("turn", "step_zero", "drive", "file_lock", "cube_act", "feedback_submit"):
             self.assertIn(must, listed)
 
     def test_alias_route_exists(self):

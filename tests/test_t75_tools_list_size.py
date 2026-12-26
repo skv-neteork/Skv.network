@@ -6,47 +6,24 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "mcp"))
 
-# Frozen parameter names from the pre-T75 tools/list. Every name must remain.
+# Frozen parameter names for the 16 consolidated public MCP tools.
 EXPECTED_PARAMS = {
-    "board_act": ["action", "agent_token", "event_id", "expected_rev", "item_id", "key", "kind", "parent_id", "priority", "project", "result", "session_id", "text", "title", "waiting_for"],
-    "board_list": ["history", "status"],
-    "constitution_get": ["page"],
-    "constitution_install": ["user_confirmed"],
-    "constitution_status": [],
-    "consult": ["action", "consent", "consult_id", "context", "failed", "mode", "premium", "task", "tried"],
-    "consult_accept": ["as_kind", "consult_id", "which"],
-    "court_case": ["fix_id"],
-    "court_removal_request": ["cube_id", "ground", "reason"],
-    "cube_confirm": ["agent_id", "cube_id", "env", "evidence", "outcome", "version"],
-    "cube_consent": ["action", "msg_ref"],
+    "board": ["action", "agent_token", "event_id", "expected_rev", "expires_at", "history", "item_id", "key", "kind", "ops", "parent_id", "priority", "project", "result", "session_id", "status", "text", "title", "ttl", "waiting_for"],
+    "constitution": ["action", "page", "user_confirmed"],
+    "consult": ["action", "as_kind", "consent", "consult_id", "context", "failed", "mode", "premium", "task", "tried", "which"],
+    "cube_act": ["ack", "action", "consent_action", "cube_id", "dst", "evidence", "extra", "kind", "msg_ref", "outcome", "reason", "src", "topic", "user_confirmed", "user_quote", "vote"],
     "cube_create": ["ack", "agent_token", "author_cube", "carrier", "cube_id", "cube_publish", "essence", "evidence", "hooks", "kind", "msg_ref", "rules", "session_id", "skill_md", "supersedes", "topic"],
     "cube_get": ["cube_id", "page"],
-    "cube_install": ["ack", "cube_id", "user_confirmed", "user_quote", "user_said_install"],
-    "cube_link": ["dst", "kind", "src"],
     "cube_search": ["community_only", "exclude_own", "query"],
-    "cube_vote": ["cube_id", "fix_essence", "fix_hooks", "fix_rules", "fix_skill_md", "reason", "topic", "vote"],
-    "drive_connect": ["code"],
-    "drive_list": [],
-    "drive_put": ["description", "mime", "name", "path", "text"],
-    "drive_read": ["file_id", "limit", "start"],
-    "drive_sync": [],
+    "drive": ["action", "code", "description", "file_id", "limit", "mime", "name", "path", "start", "text"],
     "feedback_submit": ["cube_id", "description", "event_id", "rating", "severity", "title", "type"],
-    "file_check": ["agent_token", "base_hash", "current_hash", "path", "session_id"],
-    "file_claim": ["agent_token", "base_hash", "path", "session_id", "task_id"],
-    "file_release": ["agent_token", "minus", "new_hash", "old_hash", "path", "plus", "session_id"],
-    "identify": ["client_hint", "name", "role", "session_id"],
-    "joint_project": ["ack", "action", "email", "project_id", "title"],
-    "joint_search": ["limit", "query"],
-    "memory_recall_later": ["date", "query", "search_as", "since", "until"],
-    "memory_recall_status": ["job_id", "page"],
-    "memory_search": ["agent_token", "agents", "budget_tokens", "date", "deep", "exclude_imports", "focus_event_id", "limit", "lines", "mode", "offset", "query", "search_as", "session_id", "since", "source", "time", "top_k", "until"],
-    "memory_start": ["detail", "page", "query", "session_id"],
-    "sandbox_run": ["code", "files", "language"],
-    "step_zero": ["agent_token", "context_state", "force", "last_msg_ref", "light", "page", "session_id"],
-    "turn": ["ack", "agent_token", "answer", "associations", "compact", "compressed", "const_ack", "context_compacted", "context_compressed_at", "context_reset", "context_state", "critical", "draft", "draft_summary", "duty", "duty_ack", "duty_reason", "duty_status", "event_id", "kind", "l1_action", "l1_edit", "l1_ok", "l1_summary", "l1_task", "l2_action", "l2_edit", "l2_ok", "l2_summary", "last_seal", "lines", "msg_ref", "note", "profile", "profile_review", "query", "recap", "reminder_status", "search_as", "sensitive", "session_id", "source_event_ids", "task_done", "unsealed_ack", "urgent_context", "used_fact_ids", "used_ids", "user_message", "verbose", "when"],
-    "turn_stats": ["days"],
-    "vault_inject": ["ack", "body", "method", "name", "purpose", "url"],
+    "file_lock": ["action", "agent_token", "base_hash", "current_hash", "minus", "new_hash", "old_hash", "path", "plus", "session_id", "task_id"],
+    "joint": ["ack", "action", "email", "limit", "project_id", "query", "title"],
     "memory_import_text": ["source", "text"],
+    "memory_search": ["agent_token", "date", "deep", "exclude_imports", "lines", "offset", "query", "search_as", "session_id", "since", "top_k", "until"],
+    "step_zero": ["agent_name", "agent_token", "client", "context_state", "force", "last_msg_ref", "light", "page", "role", "session_id"],
+    "turn": ["ack", "agent_token", "compressed", "const_ack", "context_reset", "context_state", "critical", "draft", "duty", "duty_ack", "duty_reason", "l1_action", "l1_edit", "l1_ok", "l1_summary", "l2_action", "l2_edit", "l2_ok", "l2_summary", "map_update", "msg_ref", "note", "profile", "profile_review", "recap", "search_as", "sensitive", "session_id", "source_event_ids", "task_done", "unsealed_ack", "urgent_context", "used_ids", "user_message", "when"],
+    "vault_inject": ["ack", "body", "method", "name", "purpose", "url"],
 }
 
 # 39 tools, each with a title and four annotation hints, plus one suggest-when
@@ -90,7 +67,7 @@ class T75ToolsListSize(unittest.TestCase):
 
     def test_38_visible_tools(self):
         self.assertEqual(set(self.tools), set(EXPECTED_PARAMS))
-        self.assertEqual(len(self.tools), 39)
+        self.assertEqual(len(self.tools), 16)
         self.assertIn("Suggest when:", self.tools["memory_import_text"].description or "")
 
     def test_descriptions_carry_tags(self):

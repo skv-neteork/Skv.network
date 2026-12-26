@@ -11,6 +11,7 @@ L1_WINDOW_HOURS = 48
 _DONE_STATUSES = ("done", "parked", "cancelled")
 _RESET_STATES = ("compacted", "reset")
 _LIGHT_NEXT = "light step_zero complete. Call turn on every user message; detail calls are listed per section."
+_FEEDBACK_LINE = 'Feedback: hit an SKV bug or friction? Call feedback_submit(type="bug", description=...) — no secrets.'
 
 
 def _now_dt(now=None) -> datetime:
@@ -390,13 +391,14 @@ def build_light_pack(conn, key_id: str = "", actor_id: str = "", now=None, extra
     except Exception:
         extra = ""
     body_max = max(250, int(max_chars) - ((len(extra) + len(sep)) if extra else 0))
-    rem = max(300, body_max - len(const_text) - 3 * len(sep))
+    fb_cost = len(_FEEDBACK_LINE) + len(sep)
+    rem = max(300, body_max - len(const_text) - 3 * len(sep) - fb_cost)
     prof_text = _fit_section(prof_hdr, prof_items, min(rem // 3, max(120, rem - 500)), prof_detail or "step_zero(page=1)", max_items=(None if prev.get("profile_version") else 4))
     rem2 = max(200, rem - len(prof_text))
     map_text = _fit_pair(map_hdr, l2_items, l1_items, int(rem2 * 0.58), "memory_search(query=...)", extra_omitted=older_l1)
     open_text = _fit_pair(open_hdr, board_items, duty_items, max(100, rem2 - len(map_text)), "board_list() / turn")
 
-    text = sep.join([const_text, prof_text, map_text, open_text])
+    text = sep.join([const_text, prof_text, map_text, open_text, _FEEDBACK_LINE])
     text = _clip_on_line(text, body_max)
     if extra:
         text = _clip_on_line(text + sep + extra, int(max_chars))

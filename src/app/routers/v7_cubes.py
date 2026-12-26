@@ -6,15 +6,37 @@ globals().update({k: v for k, v in vars(_core).items() if not k.startswith("__")
 
 
 def _ensure_feedback_schema(conn):
-    """Create feedback_reports if needed and add rating 1-10 when the column is missing."""
-    conn.execute("""CREATE TABLE IF NOT EXISTS feedback_reports
-        (id TEXT PRIMARY KEY, user_id TEXT, agent_id TEXT, type TEXT, title TEXT,
-         description TEXT, event_id TEXT, cube_id TEXT, query_text TEXT,
-         severity INTEGER, rating INTEGER, status TEXT DEFAULT 'new',
-         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
-    cols = [r[1] for r in conn.execute("pragma table_info(feedback_reports)")]
-    if "rating" not in cols:
-        conn.execute("ALTER TABLE feedback_reports ADD COLUMN rating INTEGER")
+    """Create feedback_reports if needed and add T178 triage/attribution columns."""
+    from app.feedback_store import ensure_schema
+    ensure_schema(conn)
+
+
+def _feedback_actor(req, request, authorization, uid: str) -> str:
+    """Resolve real actor/agent name for feedback attribution (avoid bare 'mcp' when identity is known)."""
+    explicit = str(getattr(req, "agent_id", None) or "").strip()
+    if explicit and explicit.lower() != "mcp":
+        return explicit[:64]
+    hdr_actor = ""
+    hdr_tok = ""
+    if request is not None:
+        try:
+            hdr_actor = str(request.headers.get("X-SKV-Actor") or "").strip()
+            hdr_tok = str(request.headers.get("X-SKV-Agent-Token") or "").strip()
+        except Exception:
+            pass
+    if hdr_actor:
+        return hdr_actor[:64]
+    tok = str(getattr(req, "agent_token", None) or hdr_tok or "").strip()
+    if tok and authorization and authorization.startswith("Bearer "):
+        key = authorization.replace("Bearer ", "").strip()
+        try:
+            from app.rest_turn import _board_who
+            who = _board_who(key, tok, "feedback")
+            if who.get("actor"):
+                return str(who["actor"])[:64]
+        except Exception:
+            pass
+    return explicit or "mcp"
 
 
 def _feedback_uid(request, authorization):
@@ -42,11 +64,13 @@ def _feedback_uid(request, authorization):
 @router.post("/feedback", status_code=status.HTTP_201_CREATED)
 async def submit_feedback(req: FeedbackRequest, request: Request, authorization: str = Header(None)):
     """Authenticated agent feedback (bug|proposal|improvement|anomaly). Optional rating 1-10."""
-    import sqlite3, uuid
+    from app.feedback_store import save_feedback
     uid = _feedback_uid(request, authorization)
     typ = (getattr(req, "type", None) or getattr(req, "kind", None) or "bug") or "bug"
-    desc = (getattr(req, "description", None) or getattr(req, "text", None) or "") or ""
-    title = (req.title or "").strip() or (desc[:80] or "feedback")
+    raw_desc = (getattr(req, "description", None) or getattr(req, "text", None) or "") or ""
+    raw_title = (req.title or "").strip()
+    raw_comp = str(getattr(req, "component", None) or "").strip()[:64]
+    actor_id = _feedback_actor(req, request, authorization, uid)
     rating = getattr(req, "rating", None)
     if rating is not None:
         try:
@@ -55,56 +79,77 @@ async def submit_feedback(req: FeedbackRequest, request: Request, authorization:
             raise HTTPException(status_code=422, detail="rating must be an integer 1-10")
         if rating < 1 or rating > 10:
             raise HTTPException(status_code=422, detail="rating must be 1-10")
-    feedback_id = f"fb_{uuid.uuid4().hex[:12]}"
-    conn = sqlite3.connect(SHARED_DB)
     try:
-        _ensure_feedback_schema(conn)
-        conn.execute(
-            "INSERT INTO feedback_reports (id, user_id, agent_id, type, title, description, event_id, cube_id, query_text, severity, rating) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (feedback_id, uid, req.agent_id, typ, title, desc,
-             req.event_id, req.cube_id, req.query_text, req.severity, rating))
-        conn.commit()
-    finally:
-        conn.close()
+        res = save_feedback(
+            SHARED_DB,
+            user_id=uid,
+            agent_id=actor_id,
+            fb_type=typ,
+            title=raw_title,
+            description=raw_desc,
+            event_id=req.event_id,
+            cube_id=req.cube_id,
+            query_text=req.query_text,
+            severity=req.severity,
+            rating=rating,
+            component=raw_comp,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     if typ in ("proposal", "improvement"):
         try:
-            open("/data/skv/proposals.md", "a").write("\n## " + title + "\n" + desc + "\n")
+            open("/data/skv/proposals.md", "a").write("\n## " + res["title"] + "\n" + res["description"] + "\n")
         except Exception:
             pass
-    return {"status": "ok", "feedback_id": feedback_id, "rating": rating,
-            "message": "Thank you! Your feedback helps improve SKV."}
+    return {"status": "ok", "feedback_id": res["feedback_id"], "agent_id": res["agent_id"],
+            "component": res["component"], "rating": res["rating"],
+            "message": res["message"]}
 
 
 @router.get("/feedback")
 async def get_feedback(request: Request, authorization: str = Header(None),
                        type: Optional[str] = None, status: Optional[str] = "new", limit: int = 50):
     """List feedback. Authenticated: own rows. Owner: all rows."""
-    import sqlite3
+    from app.feedback_store import list_feedback
     uid = _feedback_uid(request, authorization)
-    limit = max(1, min(int(limit or 50), 200))
-    conn = sqlite3.connect(SHARED_DB)
+    is_own = False
     try:
-        _ensure_feedback_schema(conn)
-        cols = [r[1] for r in conn.execute("pragma table_info(feedback_reports)")]
-        own = True
-        try:
-            own = not _is_owner(uid)
-        except Exception:
-            own = True
-        q = "SELECT * FROM feedback_reports WHERE 1=1"
-        args = []
-        if own:
-            q += " AND user_id=?"; args.append(uid)
-        if type:
-            q += " AND type=?"; args.append(type)
-        if status:
-            q += " AND status=?"; args.append(status)
-        q += " ORDER BY created_at DESC LIMIT ?"; args.append(limit)
-        rows = conn.execute(q, args).fetchall()
-    finally:
-        conn.close()
-    return {"reports": [dict(zip(cols, row)) for row in rows]}
+        is_own = bool(_is_owner(uid))
+    except Exception:
+        is_own = False
+    return {"reports": list_feedback(SHARED_DB, user_id=uid, is_owner=is_own, fb_type=type, status=status, limit=limit)}
+
+
+@router.patch("/feedback/{feedback_id}")
+async def patch_feedback(feedback_id: str, request: Request, authorization: str = Header(None)):
+    """Owner-only triage endpoint for feedback_reports (status: new|triaged|fixed|wontfix, resolution_note)."""
+    from app.feedback_store import triage_feedback
+    uid = _feedback_uid(request, authorization)
+    is_own = False
+    try:
+        is_own = bool(_is_owner(uid))
+    except Exception:
+        is_own = False
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="JSON body required")
+    try:
+        return triage_feedback(
+            SHARED_DB,
+            feedback_id,
+            is_owner=is_own,
+            status=body.get("status"),
+            resolution_note=body.get("resolution_note"),
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 @router.post("/experience/create", status_code=status.HTTP_201_CREATED)
 async def create_experience_cube(req: ExperienceCreateRequest, request: Request = None):

@@ -580,6 +580,36 @@ def _session_window(user):
     return ids
 
 
+_FB_HINT_COOLDOWN = 10
+_FB_HINT_TEXT = 'SKV friction detected? Log it via feedback_submit(type="bug", description=...) — no secrets.'
+_FB_HINT_STATE = {}
+
+
+def _maybe_feedback_hint(result, user: str) -> None:
+    """T178: emit reactive feedback_hint only on SKV friction (0 tokens on healthy turns; max 1 per 10 turns)."""
+    if not isinstance(result, dict):
+        return
+    key = str(user or "anon")
+    st = _FB_HINT_STATE.setdefault(key, {"turn": 0, "last_hint": -999, "revise_streak": 0})
+    st["turn"] += 1
+    verdict = str(result.get("verdict") or "").strip().lower()
+    if verdict == "revise":
+        st["revise_streak"] += 1
+    else:
+        st["revise_streak"] = 0
+    friction = bool(
+        result.get("degraded")
+        or result.get("search_error")
+        or result.get("error")
+        or st["revise_streak"] >= 2
+    )
+    if not friction:
+        return
+    if (st["turn"] - st["last_hint"]) >= _FB_HINT_COOLDOWN:
+        result["feedback_hint"] = _FB_HINT_TEXT
+        st["last_hint"] = st["turn"]
+
+
 def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, keyword=False):
     """Tool duty and the once-per-hash tool map on every user-facing return.
 
@@ -591,6 +621,10 @@ def _decorate(result, user, message, facts=None, launch_ok=False, l1_new=False, 
     if not isinstance(result, dict):
         return result
     result["_tp_user"] = user
+    try:
+        _maybe_feedback_hint(result, user)
+    except Exception:
+        pass
     try:
         from app.tool_duty import apply as _td
         _td(result, message, facts if facts is not None else (result.get("facts") or []))

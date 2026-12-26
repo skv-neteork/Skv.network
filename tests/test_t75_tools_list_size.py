@@ -16,7 +16,7 @@ EXPECTED_PARAMS = {
     "cube_get": ["cube_id", "page"],
     "cube_search": ["community_only", "exclude_own", "query"],
     "drive": ["action", "code", "description", "file_id", "limit", "mime", "name", "path", "start", "text"],
-    "feedback_submit": ["cube_id", "description", "event_id", "rating", "severity", "title", "type"],
+    "feedback_submit": ["agent_token", "component", "cube_id", "description", "event_id", "rating", "severity", "title", "type"],
     "file_lock": ["action", "agent_token", "base_hash", "current_hash", "minus", "new_hash", "old_hash", "path", "plus", "session_id", "task_id"],
     "joint": ["ack", "action", "email", "limit", "project_id", "query", "title"],
     "memory_import_text": ["source", "text"],

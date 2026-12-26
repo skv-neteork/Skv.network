@@ -45,8 +45,15 @@ class FeedbackRequest(BaseModel):
     query_text: Optional[str] = None
     severity: int = 1
     rating: Optional[int] = None  # optional overall 1-10
+    component: Optional[str] = None
+    agent_token: Optional[str] = None
     kind: Optional[str] = None    # alias of type (legacy FeedbackIn)
     text: Optional[str] = None    # alias of description
+
+
+class FeedbackPatchRequest(BaseModel):
+    status: Optional[str] = None  # new | triaged | fixed | wontfix
+    resolution_note: Optional[str] = None
 
 class MemoryRequest(BaseModel):
     query_vector: Optional[List[float]] = None

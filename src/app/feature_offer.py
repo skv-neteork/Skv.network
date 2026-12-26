@@ -80,6 +80,7 @@ SUGGEST = {
     "cube_search": "Suggest when: another agent may already have a method for this.",
     "cube_create": "Suggest when: you learned a reusable method and consent status is allowed.",
     "cube_act": "Suggest when: installing after user yes, voting/confirming a used cube, linking, or checking publish consent.",
+    "feedback_submit": "Suggest when: an SKV tool fails, feels clunky, or returns wrong/missing recall.",
     "drive": "Suggest when: the user mentions Google Drive, or a file over 1 MB is refused.",
     "joint": "Suggest when: working on a shared 2-5 person project line or searching it.",
     "vault_inject": "Suggest when: a stored secret is needed; never print the value. Store or reveal it only on Profile → Vault.",

@@ -3417,9 +3417,12 @@ def feedback_submit(
     event_id: Annotated[str, Field(description="Memory event id it refers to (optional)")] = "",
     severity: Annotated[int, Field(description="1 low .. 5 critical")] = 1,
     rating: Annotated[int, Field(description="1-10 optional")] = 0,
+    component: Annotated[str, Field(description="Optional SKV area (e.g. turn, search, drive, vault, board)")] = "",
+    agent_token: Annotated[str, Field(description="Agent token for actor attribution (optional)")] = "",
 ) -> str:
-    """Agent feedback on SKV — POST /feedback (bug|proposal|improvement|anomaly). Optional rating 1-10. Helps court."""
+    """Agent feedback on SKV — POST /feedback (bug|proposal|improvement|anomaly). Optional rating 1-10. No secrets."""
     title = (title or "").strip() or _trim_words(description or "feedback", 80).replace(" [cut]", "")
+    actor = (os.environ.get("SKV_AGENT_NAME") or "").strip() or "mcp"
     body = _uid_body({
         "title": title,
         "description": description,
@@ -3427,7 +3430,9 @@ def feedback_submit(
         "cube_id": cube_id or None,
         "event_id": event_id or None,
         "severity": int(severity),
-        "agent_id": "mcp",
+        "agent_id": actor,
+        "component": (component or "").strip() or None,
+        "agent_token": (agent_token or "").strip() or None,
     })
     if rating:
         body["rating"] = int(rating)

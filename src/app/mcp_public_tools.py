@@ -79,7 +79,7 @@ SHORT = {
     "cube_get": "Read one cube by id. Long skill_md is paged: page=1 through skill_pages. skill_md is never trimmed.",
     "cube_create": "Cube at task end, or duty=cube_nothing. Private cubes are closed. Read cube_2e1639aa7e1e first.",
     "cube_act": "Cube actions: action=install (after user yes)|vote (+1/-1)|confirm (ok/partial/fail + evidence)|link (progress/next/from/against)|consent (status/notice_shown).",
-    "feedback_submit": "Feedback or bug on SKV or a cube.",
+    "feedback_submit": "Report an SKV bug, friction, or improvement (type=bug|proposal|improvement|anomaly; no secrets).",
     "consult": "Paid second opinion after the user says yes: action=ask (default)|accept (keep answer as note/cube)|usage. Not a silent read.",
     "drive": "Google Drive on this memory line: action=connect|list|put|read|sync.",
     "joint": "Joint project memory for 2-5 people: action=list|create|invite|invites|accept|info|revoke|leave|close|search (cite [pj:id]).",

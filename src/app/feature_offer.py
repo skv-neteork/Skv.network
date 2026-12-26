@@ -83,7 +83,7 @@ SUGGEST = {
     "feedback_submit": "Suggest when: an SKV tool fails, feels clunky, or returns wrong/missing recall.",
     "drive": "Suggest when: the user mentions Google Drive, or a file over 1 MB is refused.",
     "joint": "Suggest when: working on a shared 2-5 person project line or searching it.",
-    "vault_inject": "Suggest when: a stored secret is needed; never print the value. Store or reveal it only on Profile → Vault.",
+    "vault_inject": "Suggest when: calling an API with a Vault secret or registering a new service connection (returns one-time /v/setup link).",
     # Legacy alias hints kept for backward-compat help/tests
     "memory_recall_later": "Suggest when: fast memory_search missed (or use memory_search(deep=true)); wait for memory_recall_status before saying you don’t know.",
     "memory_recall_status": "Suggest when: you have a job_id; poll until done, then answer from the evidence.",

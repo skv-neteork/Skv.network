@@ -4249,9 +4249,67 @@ def joint_search(query: str, limit: int = 8) -> str:
 
 
 @mcp.tool()
-def vault_inject(name: str, purpose: str, url: str, method: str = "POST", body: str = "", ack: str = "") -> str:
-    """Use a vault secret without seeing it. Put [vault:name] in url or body. Server substitutes and sends. Returns status and scrubbed body, never the secret. purpose is required."""
-    return json.dumps(_req("POST", "/vault/inject", _uid_body({"name": name, "purpose": purpose, "method": method, "url": url, "body": body})), ensure_ascii=False)
+def vault_inject(
+    name: str = "",
+    purpose: str = "",
+    url: str = "",
+    method: str = "POST",
+    body: str = "",
+    ack: str = "",
+    action: str = "call",
+    headers: dict | None = None,
+    connection: str = "",
+    path: str = "",
+    service: str = "",
+    protocol: str = "rest",
+    base_url: str = "",
+    auth_type: str = "bearer",
+    auth_field: str = "",
+    secret_value: str = "",
+    user_confirmed: bool = False,
+) -> str:
+    """Use Vault secrets or service connections without seeing secret values.
+    action=call (default): direct (name+url) or registered connection (connection+path); headers supported.
+    action=list: list connections on this memory line.
+    action=register: register connection (Mode A returns one-time /v/setup/<token> link; Mode B chat-direct secret requires owner opt-in + user_confirmed=true).
+    action=disable: disable a connection."""
+    act = (action or "call").strip().lower()
+    if act == "list":
+        return json.dumps(_req("GET", "/connections"), ensure_ascii=False)
+    if act == "disable":
+        cid = (connection or name or "").strip()
+        if not cid:
+            return json.dumps({"ok": False, "error": "connection id required"}, ensure_ascii=False)
+        return json.dumps(_req("DELETE", f"/connections/{cid}"), ensure_ascii=False)
+    if act == "register":
+        payload = _uid_body({
+            "conn_id": (connection or name or "").strip(),
+            "service": (service or connection or name or "").strip(),
+            "protocol": protocol or "rest",
+            "base_url": base_url or url,
+            "auth_type": auth_type or "bearer",
+            "auth_field": auth_field or "",
+            "purpose": purpose or "",
+            "secret_value": secret_value or "",
+            "user_confirmed": bool(user_confirmed),
+        })
+        return json.dumps(_req("POST", "/connections", payload), ensure_ascii=False)
+    if connection:
+        payload = _uid_body({
+            "conn_id": connection.strip(),
+            "purpose": purpose,
+            "path": path or "",
+            "method": method or "",
+            "body": body or "",
+            "headers": headers or {},
+        })
+        return json.dumps(_req("POST", "/connections/call", payload), ensure_ascii=False)
+    return json.dumps(
+        _req("POST", "/vault/inject", _uid_body({
+            "name": name, "purpose": purpose, "method": method, "url": url, "body": body, "headers": headers or {},
+        })),
+        ensure_ascii=False,
+    )
 
 
 VISIBLE = {

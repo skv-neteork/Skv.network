@@ -54,7 +54,11 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
 def _sub(text, name, secret):
     if not text:
         return ""
-    return text.replace("[vault:%s]" % name, secret).replace("{{vault:%s}}" % name, secret)
+    out = text.replace("[vault:%s]" % name, secret).replace("{{vault:%s}}" % name, secret)
+    b64_tok = "[vault_b64:%s]" % name
+    if b64_tok in out:
+        out = out.replace(b64_tok, base64.b64encode(secret.encode()).decode())
+    return out
 
 
 def _scrub(text, secret, name):
@@ -63,8 +67,11 @@ def _scrub(text, secret, name):
     ref = "[vault:%s]" % name
     out = text.replace(secret, ref)
     out = out.replace(urllib.parse.quote(secret, safe=""), ref)
-    out = out.replace(urllib.parse.quote(secret, safe=""), ref)
     out = out.replace(base64.b64encode(secret.encode()).decode(), ref)
+    if ":" in secret:
+        pwd = secret.split(":", 1)[1]
+        if len(pwd) >= 4:
+            out = out.replace(pwd, ref)
     return out
 
 
@@ -142,3 +149,75 @@ def inject(user_id, name, purpose, method, url, body="", headers=None, ip=""):
     finally:
         c.close()
     return {"status": "ok", "code": code, "body": _scrub(text, secret, name), "truncated": len(raw) > MAX_BODY}
+
+
+def inject_connection(user_id, chain_id, conn_id, purpose, path="", method="", body="", headers=None, ip=""):
+    """T179: Call a registered service_connection by conn_id with automatic auth injection and pinned host check."""
+    from app import connections as _conn
+    row = _conn.get_connection(user_id, chain_id, conn_id)
+    if not row:
+        raise KeyError(f"Connection '{conn_id}' not found on this memory line")
+    if row["status"] != "active":
+        raise ValueError(f"Connection '{conn_id}' is {row['status']} (complete setup or re-enable first)")
+
+    base = row["base_url"].rstrip("/")
+    rel = (path or "").strip()
+    if "://" in rel or rel.startswith("//") or rel.startswith("@"):
+        raise DomainNotAllowed("path must be a relative path on the pinned host, not a full URL or host override")
+    if rel and not rel.startswith("/") and not rel.startswith("?"):
+        rel = "/" + rel
+    full_url = base + rel
+    parsed = urlparse(full_url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.port not in (None, 443):
+        raise ValueError("Resolved connection URL must be https:443")
+    if parsed.hostname.lower().rstrip(".") != row["host"]:
+        raise DomainNotAllowed(f"Resolved host '{parsed.hostname}' does not match pinned connection host '{row['host']}'")
+
+    eff_method = (method or ("POST" if row["protocol"] == "mcp" else "GET")).upper()
+    hdrs = dict(headers or {})
+    if row["protocol"] == "mcp":
+        if not any(k.lower() == "content-type" for k in hdrs):
+            hdrs["Content-Type"] = "application/json"
+
+    atype = row["auth_type"]
+    afield = row.get("auth_field") or ""
+    vref = row.get("vault_ref") or ""
+    vname = vref[len("[vault:"):-1] if vref.startswith("[vault:") and vref.endswith("]") else ""
+
+    if atype == "none":
+        # Unauthenticated HTTPS call (still enforces SSRF private-IP & https:443 check)
+        if _private(parsed.hostname):
+            raise ValueError("host blocked")
+        req_hdrs = {"User-Agent": "skv-vault-inject"}
+        for k, v in hdrs.items():
+            if str(k).lower() not in ("host", "content-length"):
+                req_hdrs[str(k)] = str(v)
+        data = (body or "").encode() if eff_method != "GET" and body else None
+        req = urllib.request.Request(full_url, data=data, headers=req_hdrs, method=eff_method)
+        _redir = _SafeRedirect()
+        _redir.allowed = [row["host"]]
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler, _redir)
+        try:
+            with opener.open(req, timeout=20) as resp:
+                raw = resp.read(MAX_BODY + 1)
+                code = resp.status
+        except Exception as e:
+            return {"status": "fail", "reason": str(e)[:300]}
+        text = raw[:MAX_BODY].decode("utf-8", "replace")
+        return {"status": "ok", "code": code, "body": text, "truncated": len(raw) > MAX_BODY}
+
+    if not vname:
+        raise ValueError(f"Connection '{conn_id}' has no vault_ref configured")
+
+    if atype in ("bearer", "oauth"):
+        hdrs[afield or "Authorization"] = f"Bearer [vault:{vname}]"
+    elif atype == "api_key_header":
+        hdrs[afield or "X-API-Key"] = f"[vault:{vname}]"
+    elif atype == "basic":
+        hdrs[afield or "Authorization"] = f"Basic [vault_b64:{vname}]"
+    elif atype == "api_key_query":
+        qkey = afield or "api_key"
+        sep = "&" if "?" in full_url else "?"
+        full_url = f"{full_url}{sep}{urllib.parse.quote(qkey, safe='')}=[vault:{vname}]"
+
+    return inject(user_id, vname, purpose, eff_method, full_url, body=body or "", headers=hdrs, ip=ip)

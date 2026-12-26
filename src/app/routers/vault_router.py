@@ -249,3 +249,204 @@ async def reveal_open(token: str, req: RevealOpen, request: Request):
     if st == "ok":
         body["value"] = val
     return JSONResponse(body, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+# ─── T179: Chat-first service connections & Mode A /v/setup/{token} ──────────
+
+def _chain_id(request: Request) -> str:
+    cid = (request.query_params.get("chain_id") or "").strip()
+    if cid:
+        return cid
+    h = request.headers
+    key = (h.get("authorization") or "")
+    key = key[7:].strip() if key.lower().startswith("bearer ") else (h.get("x-api-key") or "").strip()
+    if not key:
+        return ""
+    try:
+        import sqlite3
+        from app.api_keys import hash_key
+        c = sqlite3.connect(vault.MASTER_DB, timeout=10)
+        try:
+            row = c.execute(
+                "SELECT chain_id FROM user_api_keys WHERE api_key=? AND is_active=1",
+                (hash_key(key),),
+            ).fetchone()
+        finally:
+            c.close()
+        return (row[0] or "") if row else ""
+    except Exception:
+        return ""
+
+
+class ConnectionRegister(BaseModel):
+    conn_id: str
+    service: str = ""
+    protocol: str = "rest"
+    base_url: str
+    auth_type: str = "bearer"
+    auth_field: str = ""
+    purpose: str = ""
+    endpoints: list = []
+    secret_value: str = ""
+    username: str = ""
+    password: str = ""
+    user_confirmed: bool = False
+    user_id: str = ""
+
+
+class ConnectionCall(BaseModel):
+    conn_id: str
+    purpose: str
+    path: str = ""
+    method: str = ""
+    body: str = ""
+    headers: dict = {}
+    user_id: str = ""
+
+
+class ConnectionSettings(BaseModel):
+    chat_direct_secrets_enabled: bool = False
+
+
+class SetupSubmit(BaseModel):
+    secret_value: str = ""
+    username: str = ""
+
+
+@router.get("/api/v7/connections")
+async def connections_list(request: Request):
+    """Non-secret list of service connections on this memory line."""
+    _need()
+    from app import connections
+    return {"connections": connections.list_connections(_uid(request), _chain_id(request))}
+
+
+@router.post("/api/v7/connections")
+async def connections_register(req: ConnectionRegister, request: Request):
+    """Register or update a service connection (Mode A /v/setup link by default; Mode B opt-in only)."""
+    _need()
+    from app import connections
+    try:
+        return connections.register_connection(
+            _uid(request),
+            _chain_id(request),
+            conn_id=req.conn_id,
+            service=req.service,
+            base_url=req.base_url,
+            protocol=req.protocol,
+            auth_type=req.auth_type,
+            auth_field=req.auth_field,
+            purpose=req.purpose,
+            endpoints=req.endpoints,
+            secret_value=req.secret_value,
+            username=req.username,
+            password=req.password,
+            user_confirmed=req.user_confirmed,
+            ip=_ip(request),
+        )
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@router.post("/api/v7/connections/call")
+async def connections_call(req: ConnectionCall, request: Request):
+    """Call a registered service connection with server-side auth injection."""
+    _need()
+    from app.vault_inject import inject_connection, DomainNotAllowed
+    try:
+        return inject_connection(
+            _uid(request),
+            _chain_id(request),
+            req.conn_id,
+            req.purpose,
+            path=req.path,
+            method=req.method,
+            body=req.body,
+            headers=req.headers,
+            ip=_ip(request),
+        )
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except DomainNotAllowed as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@router.delete("/api/v7/connections/{conn_id}")
+async def connections_disable(conn_id: str, request: Request):
+    """Disable a service connection (non-destructive; Vault secret deletion stays on Profile)."""
+    _need()
+    from app import connections
+    try:
+        return connections.disable_connection(_uid(request), _chain_id(request), conn_id)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@router.get("/api/v7/connections/settings")
+async def connections_settings_get(request: Request):
+    _need()
+    from app import connections
+    uid = _uid(request)
+    return {"owner_id": uid, "chat_direct_secrets_enabled": connections.get_chat_direct_enabled(uid)}
+
+
+@router.post("/api/v7/connections/settings")
+async def connections_settings_set(req: ConnectionSettings, request: Request):
+    """Owner-only (profile session key): enable or disable Mode B chat-direct secrets."""
+    _need()
+    if _key_kind(request) != "session":
+        raise HTTPException(403, "Only the owner (profile session key) can change chat-direct secret settings.")
+    from app import connections
+    return connections.set_chat_direct_enabled(_uid(request), req.chat_direct_secrets_enabled)
+
+
+@router.get("/v/setup/{token}", include_in_schema=False)
+async def connection_setup_page(token: str):
+    """Mode A one-time secure form for saving a service secret directly into SKV Vault."""
+    from app import connections
+    info = connections.peek_setup_token(token) if vault.available() else None
+    if not info:
+        body = _GONE
+    else:
+        user_field = (
+            "<input id='un' type='text' placeholder='Username' autocomplete='username'>"
+            if info["auth_type"] == "basic" else ""
+        )
+        body = (
+            f"<p>Connect <b>{html.escape(info['service'])}</b> (<code>{html.escape(info['conn_id'])}</code>)</p>"
+            f"<p class='muted'>Pinned host: <b>{html.escape(info['host'])}</b> · Auth: {html.escape(info['auth_type'])}</p>"
+            "<p class='muted'>Your secret is encrypted directly into SKV Vault and pinned to this host only. The chat agent never sees it.</p>"
+            + user_field
+            + "<input id='sv' type='password' placeholder='API key or password' autocomplete='new-password'>"
+            "<button id='save'>Save to Vault</button><div id='out'></div>"
+            "<script>const btn=document.getElementById('save'),out=document.getElementById('out');"
+            "btn.onclick=async()=>{btn.disabled=true;const sv=document.getElementById('sv'),un=document.getElementById('un');"
+            "const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},"
+            "body:JSON.stringify({secret_value:sv?sv.value:'',username:un?un.value:''})});"
+            "const d=await r.json().catch(()=>({ok:false,detail:'Request failed'}));"
+            "if(r.ok&&d.ok){document.querySelector('.box').innerHTML='<h2>Connection active</h2>"
+            "<p>Secret saved to SKV Vault and pinned to <b>'+d.host+'</b>. You can close this tab and return to chat.</p>';return}"
+            "out.innerHTML='<p>'+(d.detail||'Could not save secret')+'</p>';btn.disabled=false;};</script>"
+        )
+    return HTMLResponse(
+        _PAGE.replace("SKV one-time secret", "SKV Vault Connection Setup").replace("__BODY__", body),
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow"},
+    )
+
+
+@router.post("/v/setup/{token}", include_in_schema=False)
+async def connection_setup_submit(token: str, req: SetupSubmit, request: Request):
+    """Consume Mode A setup token and store encrypted secret in Vault."""
+    _need()
+    from app import connections
+    try:
+        res = connections.complete_setup_token(token, req.secret_value, username=req.username, ip=_ip(request))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return JSONResponse(res, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})

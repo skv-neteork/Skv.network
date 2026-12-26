@@ -23,7 +23,7 @@ EXPECTED_PARAMS = {
     "memory_search": ["agent_token", "date", "deep", "exclude_imports", "lines", "offset", "query", "search_as", "session_id", "since", "top_k", "until"],
     "step_zero": ["agent_name", "agent_token", "client", "context_state", "force", "last_msg_ref", "light", "page", "role", "session_id"],
     "turn": ["ack", "agent_token", "compressed", "const_ack", "context_reset", "context_state", "critical", "draft", "duty", "duty_ack", "duty_reason", "l1_action", "l1_edit", "l1_ok", "l1_summary", "l2_action", "l2_edit", "l2_ok", "l2_summary", "map_update", "msg_ref", "note", "profile", "profile_review", "recap", "search_as", "sensitive", "session_id", "source_event_ids", "task_done", "unsealed_ack", "urgent_context", "used_ids", "user_message", "when"],
-    "vault_inject": ["ack", "body", "method", "name", "purpose", "url"],
+    "vault_inject": ["ack", "action", "auth_field", "auth_type", "base_url", "body", "connection", "headers", "method", "name", "path", "protocol", "purpose", "secret_value", "service", "url", "user_confirmed"],
 }
 
 # 39 tools, each with a title and four annotation hints, plus one suggest-when

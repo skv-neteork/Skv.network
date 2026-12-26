@@ -173,7 +173,7 @@ class FeatureStatusTests(unittest.TestCase):
         exec(open(os.path.join(SRC, "app", "mcp_public_tools.py"), encoding="utf-8").read(), ns)
         self.assertEqual(set(ns["VISIBLE"]), names)
         self.assertIn("memory_import_text", names)
-        self.assertEqual(len(names), 39)
+        self.assertEqual(len(names), 16)
 
 
 if __name__ == "__main__":

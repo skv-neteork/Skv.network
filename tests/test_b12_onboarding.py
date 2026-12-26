@@ -57,8 +57,8 @@ class B12OnboardingTests(unittest.TestCase):
             self.assertIn("step_zero", blob)
         self.assertIn(m.START_ORDER, m.INSTRUCTIONS)
         self.assertNotIn("продолжай", m.INSTRUCTIONS)
-        self.assertIn("constitution_install", m.START_ORDER)
-        self.assertIn("identify", m.START_ORDER)
+        self.assertIn("constitution(action=install", m.START_ORDER)
+        self.assertIn("identifies", m.START_ORDER)
         self.assertIn("turn", m.START_ORDER)
 
     def test_constitution_is_not_appended_twice(self):

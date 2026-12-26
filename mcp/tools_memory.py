@@ -380,6 +380,8 @@ def memory_search(query: str = "", top_k: int = 8, mode: str = "", lines: str = 
         out["hint"] = (pkg or data).get("hint")
     elif (pkg or {}).get("truncated") or data.get("truncated"):
         out["hint"] = "truncated:true — pass date or since/until for a window, or memory_search(..., deep=true) for a deep search"
+    if (pkg or {}).get("drive_hint") or (isinstance(data, dict) and data.get("drive_hint")):
+        out["drive_hint"] = (pkg or {}).get("drive_hint") or data.get("drive_hint")
     nxt = (pkg or {}).get("next") or data.get("next")
     if not nxt:
         if not results:

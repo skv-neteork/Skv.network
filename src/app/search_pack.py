@@ -432,8 +432,16 @@ def package(uid, hits, query, budget=None, window=None, centres=None):
         conn.close()
     if truncated:
         hint = "truncated:true — narrow with memory_search(query, since, until); deeper: memory_search(..., deep=true)"
-    return {"hits": items, "n": len(items), "budget_tokens": budget, "tokens_used": used,
-            "window": window, "truncated": truncated, "hint": hint}
+    pkg_out = {"hits": items, "n": len(items), "budget_tokens": budget, "tokens_used": used,
+               "window": window, "truncated": truncated, "hint": hint}
+    try:
+        from app import drive_files as _df
+        _dh = _df.disconnected_hint_for_hits(uid, hits)
+        if _dh:
+            pkg_out["drive_hint"] = _dh
+    except Exception:
+        pass
+    return pkg_out
 
 
 def expand(uid, focus_event_id, radius=4, budget=None):

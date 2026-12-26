@@ -461,6 +461,7 @@ def classify_guidance(
     sensitive=None,
     danger_call="",
     violations=None,
+    capture_hint="",
 ):
     """Separate linear mandatory steps (save turn, close open duty, guard secrets)
     from optional choices (dig deeper, board, cubes)."""
@@ -517,8 +518,14 @@ def classify_guidance(
             optional.append(_clean_step_line("dig deeper: " + search_first_line(message, search_as=search_as), sensitive=sensitive))
         if resp.get("board_hint"):
             optional.append(_clean_step_line("board: " + str(resp.get("board_hint")), sensitive=sensitive))
+        if resp.get("drive_hint"):
+            optional.append(_clean_step_line("drive: " + str(resp.get("drive_hint")), sensitive=sensitive))
         if resp.get("suggested_cubes") and "cube" not in seen_o:
             optional.append("cubes: inspect suggested_cubes with cube(action=\"get\", cube_id=...)")
+    if capture_hint:
+        _ch_line = _clean_step_line(str(capture_hint), sensitive=sensitive)
+        if _ch_line:
+            optional.append(_ch_line)
 
     return {"mandatory": mandatory, "optional": optional}
 

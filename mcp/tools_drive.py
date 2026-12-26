@@ -61,7 +61,7 @@ def drive_read(file_id: str, start: int = 0, limit: int = 262144) -> str:
 
 def drive_put(name: str, description: str, text: str = "", path: str = "", mime: str = "text/plain",
               content_b64: str = "", force_drive: bool = False, summary: str = "", tags: str = "") -> str:
-    """Store a file on Drive (auto-routed for >1 MB, force_drive=true, or image/audio/video/pdf) and index locally.
+    """Store a file on Drive (auto-routed for >1 MB, >16 KB text/code when Drive connected, force_drive=true, or image/audio/video/pdf) and index locally.
     For images/audio/video, pass compact description, summary, and tags so SKV indexes them with zero server LLM."""
     import base64
     body = {

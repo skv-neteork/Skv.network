@@ -8,10 +8,24 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 MSK = timezone(timedelta(hours=3))
+_TZ_RE = r"(?:MSK|МСК|UTC|Z|[+-]\d{2}:?\d{2})"
+_TIME_OPT_RE = r"(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*" + _TZ_RE + r")?)?"
+_ISO_TIME_OPT_RE = r"(?:(?:\s+|T)\d{1,2}:\d{2}(?::\d{2})?(?:\s*" + _TZ_RE + r")?)?"
 _DONE = re.compile(r"^remind\s+done\s+([A-Za-z0-9_.-]{2,40})\s*$", re.I)
 _HEAD = re.compile(
-    r"^remind\s+(?P<when>\+?\d+\s*t|\+?\d+\s*turns?|in_turns:\s*\d+|tomorrow|day_after_tomorrow|"
-    r"\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2})?)\s*:\s*(?P<body>.+)$",
+    r"^remind\s+(?P<when>\+?\d+\s*t|\+?\d+\s*turns?|in_turns:\s*\d+|"
+    r"(?:today|tomorrow|day[_-]after[_-]tomorrow)" + _TIME_OPT_RE + r"|"
+    r"\d{4}-\d{2}-\d{2}" + _ISO_TIME_OPT_RE + r")\s*:\s*(?P<body>.+)$",
+    re.I,
+)
+_REL_RE = re.compile(
+    r"^(today|tomorrow|day[_-]after[_-]tomorrow)"
+    r"(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(" + _TZ_RE + r"))?)?$",
+    re.I,
+)
+_ABS_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})"
+    r"(?:(?:\s+|T)(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(" + _TZ_RE + r"))?)?$",
     re.I,
 )
 
@@ -80,23 +94,52 @@ def parse_remind(note, reminder_status=""):
     return "set", spec
 
 
-def _due_at(when, now_ts):
-    base = datetime.fromtimestamp(now_ts, MSK)
-    low = (when or "").strip().lower()
-    if low == "tomorrow":
-        d = (base + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
-        return d.timestamp()
-    if low in ("day_after_tomorrow", "day-after-tomorrow"):
-        d = (base + timedelta(days=2)).replace(hour=9, minute=0, second=0, microsecond=0)
-        return d.timestamp()
-    m = re.match(r"^(\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}):(\d{2}))?$", when.strip())
+def _parse_tz(raw):
+    s = (raw or "").strip().lower()
+    if not s or s in ("msk", "мск"):
+        return MSK
+    if s in ("utc", "z"):
+        return timezone.utc
+    m = re.match(r"^([+-])(\d{2}):?(\d{2})$", s)
     if not m:
         return None
-    hour = int(m.group(2) or 9)
-    minute = int(m.group(3) or 0)
-    if hour > 23 or minute > 59:
+    h, mn = int(m.group(2)), int(m.group(3))
+    if h > 23 or mn > 59:
         return None
-    d = datetime.strptime(m.group(1), "%Y-%m-%d").replace(hour=hour, minute=minute, tzinfo=MSK)
+    sign = 1 if m.group(1) == "+" else -1
+    return timezone(timedelta(hours=sign * h, minutes=sign * mn))
+
+
+def _due_at(when, now_ts):
+    raw = (when or "").strip()
+    mr = _REL_RE.match(raw)
+    if mr:
+        word = mr.group(1).lower().replace("-", "_")
+        days = {"today": 0, "tomorrow": 1, "day_after_tomorrow": 2}[word]
+        hour = int(mr.group(2)) if mr.group(2) is not None else 9
+        minute = int(mr.group(3)) if mr.group(3) is not None else 0
+        second = int(mr.group(4)) if mr.group(4) is not None else 0
+        tz = _parse_tz(mr.group(5))
+        if tz is None or hour > 23 or minute > 59 or second > 59:
+            return None
+        base = datetime.fromtimestamp(now_ts, tz)
+        d = (base + timedelta(days=days)).replace(hour=hour, minute=minute, second=second, microsecond=0)
+        return d.timestamp()
+    m = _ABS_RE.match(raw)
+    if not m:
+        return None
+    hour = int(m.group(2)) if m.group(2) is not None else 9
+    minute = int(m.group(3)) if m.group(3) is not None else 0
+    second = int(m.group(4)) if m.group(4) is not None else 0
+    tz = _parse_tz(m.group(5))
+    if tz is None or hour > 23 or minute > 59 or second > 59:
+        return None
+    try:
+        d = datetime.strptime(m.group(1), "%Y-%m-%d").replace(
+            hour=hour, minute=minute, second=second, microsecond=0, tzinfo=tz
+        )
+    except ValueError:
+        return None
     return d.timestamp()
 
 

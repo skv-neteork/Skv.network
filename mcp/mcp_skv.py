@@ -2260,7 +2260,7 @@ def _turn_user_and_chain():
     return user, chain
 
 
-def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap="", note="-", msg_ref="", answer="", context_reset=False):
+def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids, compressed_at, compressed, used_fact_ids, l1_summary, l2_summary="", actor="", when=None, used_ids="", reminder_status="", associations="", search_as="", l1_ok=False, l1_edit="", l2_ok=False, l2_edit="", duty_status="", l1_action="", l2_action="", l1_reject=None, l2_reject=None, draft_summary="", recap="", note="-", msg_ref="", answer="", context_reset=False, critical="", profile_sent=False, sensitive_sent=False, source="mcp"):
     """Fact diet, window, duties, desk and next_step. After _bl_add so the language rule is visible. Never fails the turn."""
     try:
         o = json.loads(res) if isinstance(res, str) else res
@@ -2268,6 +2268,7 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
         return res
     if not isinstance(o, dict):
         return res
+    _vaulted = o.pop("_vaulted", None) or []
     try:
         from app import turn_pack as _tp
         _tp_user, _tp_chain = _turn_user_and_chain()
@@ -2308,6 +2309,11 @@ def _t84_pack(res, user_message, session_id, duty, duty_reason, source_event_ids
             "actor": actor or "",
             "harvest": bool(actor),
             "when": when if when not in ("", None) else None,
+            "_vaulted": list(_vaulted) if isinstance(_vaulted, list) else [],
+            "critical": critical or "",
+            "profile_sent": bool(profile_sent),
+            "sensitive_sent": bool(sensitive_sent),
+            "source": source or "mcp",
         }
         try:
             from app import turn_diet17 as _d17

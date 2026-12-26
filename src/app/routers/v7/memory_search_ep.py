@@ -65,18 +65,30 @@ async def _search_endpoint_impl(req: SearchRequest, buffer: ChronoBufferV77Ultim
                                     "id": h.get("id") or h.get("event_id"),
                                     "date": h.get("date"), "content": content})
                 _v2s.annotate(results)
-                return {"results": results, "pack": pack, "window": pack.get("window"),
-                        "truncated": pack.get("truncated"), "hint": pack.get("hint"),
-                        "next": pack.get("next"),
-                        "total_in_window": pack.get("total_in_window"),
-                        "covered_window": pack.get("covered_window"),
-                        "window_set": pack.get("window_set"),
-                        "offset": pack.get("offset"),
-                        "next_offset": pack.get("next_offset"),
-                        "has_more": pack.get("has_more"),
-                        "note": pack.get("note")}
+                _resp_pack = {"results": results, "pack": pack, "window": pack.get("window"),
+                              "truncated": pack.get("truncated"), "hint": pack.get("hint"),
+                              "next": pack.get("next"),
+                              "total_in_window": pack.get("total_in_window"),
+                              "covered_window": pack.get("covered_window"),
+                              "window_set": pack.get("window_set"),
+                              "offset": pack.get("offset"),
+                              "next_offset": pack.get("next_offset"),
+                              "has_more": pack.get("has_more"),
+                              "note": pack.get("note")}
+                if pack.get("drive_hint"):
+                    _resp_pack["drive_hint"] = pack.get("drive_hint")
+                return _resp_pack
             try:
-                return {"results": _v2s.annotate(_st.text_search(req.user_id, req.query_text, req.top_k, since=_since, until=_until, exclude_imports=bool(getattr(req, "exclude_imports", False)), source=getattr(req, "source", None)))}
+                _res_list = _v2s.annotate(_st.text_search(req.user_id, req.query_text, req.top_k, since=_since, until=_until, exclude_imports=bool(getattr(req, "exclude_imports", False)), source=getattr(req, "source", None)))
+                _resp_plain = {"results": _res_list}
+                try:
+                    from app import drive_files as _df
+                    _dh = _df.disconnected_hint_for_hits(req.user_id, _res_list)
+                    if _dh:
+                        _resp_plain["drive_hint"] = _dh
+                except Exception:
+                    pass
+                return _resp_plain
             except _WindowError as _we:
                 raise HTTPException(status_code=_we.status, detail=_we.body())
         finally:

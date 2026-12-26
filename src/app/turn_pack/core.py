@@ -898,6 +898,10 @@ def _load_sess(db, user, session):
         "l2_pkg_turn": int((raw_seen or {}).get("l2_pkg_turn") or 0) if isinstance(raw_seen, dict) else 0,
         "last_compressed": bool((raw_seen or {}).get("last_compressed")) if isinstance(raw_seen, dict) else False,
         "last_step_one_at": float((raw_seen or {}).get("last_step_one_at") or 0) if isinstance(raw_seen, dict) else 0,
+        "cap_seen": list((raw_seen or {}).get("cap_seen") or []) if isinstance(raw_seen, dict) else [],
+        "cap_last_turn": int((raw_seen or {}).get("cap_last_turn") or 0) if isinstance(raw_seen, dict) else 0,
+        "cap_streak": int((raw_seen or {}).get("cap_streak") or 0) if isinstance(raw_seen, dict) else 0,
+        "cap_pending": bool((raw_seen or {}).get("cap_pending")) if isinstance(raw_seen, dict) else False,
     }, True
 
 
@@ -972,6 +976,14 @@ def _seen_blob(st):
             blob["last_compressed"] = True
         if st.get("last_step_one_at"):
             blob["last_step_one_at"] = float(st.get("last_step_one_at") or 0)
+        if st.get("cap_seen"):
+            blob["cap_seen"] = list(st.get("cap_seen") or [])[-40:]
+        if st.get("cap_last_turn"):
+            blob["cap_last_turn"] = int(st.get("cap_last_turn") or 0)
+        if st.get("cap_streak"):
+            blob["cap_streak"] = int(st.get("cap_streak") or 0)
+        if st.get("cap_pending"):
+            blob["cap_pending"] = True
         return blob
     return list(st.get("seen") or [])[-_SEEN_CAP:]
 
@@ -1460,6 +1472,7 @@ def _finish(resp, ctx):
         topic_query = str(resp.pop("_topic_query", "") or "") or topic_query
     if not isinstance(resp, dict):
         return resp
+    _orig_facts = list(resp.get("facts") or []) if isinstance(resp.get("facts"), list) else []
     if resp.get("status") in (401, 403):
         return resp
     if resp.get("ok") is False and "facts" not in resp and "verdict" not in resp and "mode" not in resp:
@@ -2090,7 +2103,6 @@ def _finish(resp, ctx):
         )
     except Exception:
         pass
-    _save_sess(db, user, sess_key, st)
     resp["next_step"] = next_step_for(
         resp,
         message,
@@ -2144,6 +2156,14 @@ def _finish(resp, ctx):
             extra_candidates=_seal_extra,
         )
         apply_seal_violations(resp, violations)
+        try:
+            from app import drive_files as _df
+            _cur_facts = list(resp.get("facts") or []) if isinstance(resp.get("facts"), list) else []
+            _dh = _df.disconnected_hint_for_hits(user, _cur_facts + _orig_facts)
+            if _dh:
+                resp["drive_hint"] = _dh
+        except Exception:
+            pass
         resp["guidance"] = classify_guidance(
             resp,
             message=message,
@@ -2155,8 +2175,25 @@ def _finish(resp, ctx):
             danger_call=danger_call,
             violations=violations,
         )
+        try:
+            from app import capture_hints as _ch
+            _cap_hint = _ch.suggest(
+                resp=resp,
+                ctx=ctx,
+                st=st,
+                turn_no=turn_no,
+                is_step_one=bool(step_one or first or _eff_compressed or _ctx_reset),
+                mandatory_count=len((resp.get("guidance") or {}).get("mandatory") or []),
+            )
+            if _cap_hint:
+                _clean_cap = _clean_step_line(_cap_hint, sensitive=ctx.get("sensitive"))
+                if _clean_cap:
+                    resp["guidance"]["optional"].append(_clean_cap)
+        except Exception:
+            pass
     except Exception:
         pass
+    _save_sess(db, user, sess_key, st)
     try:
         from app.t89_rules import pin_last as _pin
         _pin(resp, "next_step")

@@ -26,6 +26,7 @@ import re
 import secrets
 import sqlite3
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Optional
@@ -33,6 +34,7 @@ from typing import Any, Optional
 log = logging.getLogger("skv.drive")
 
 HEAVY_BYTES = 1_000_000  # strictly greater than 1 MB leaves memory
+CONNECTED_TEXT_DRIVE_BYTES = 16 * 1024  # >16 KB text/code auto-routes to Drive when connected
 READ_DEFAULT = 256 * 1024
 READ_MAX = 1_000_000
 DAY_S = 86400
@@ -911,12 +913,15 @@ def place(user_id: str, chain_id: str, chain_name: str, content: bytes, name: st
           mime: str = "application/octet-stream", client=None, conn: Optional[sqlite3.Connection] = None,
           embedder=None, board_fn=None, tag_line: bool = False, now: Optional[float] = None,
           force_drive: bool = False, summary: str = "", tags: str = "") -> dict:
-    """Route >1 MB, force_drive=True, or multimodal (image/audio/video/pdf) to Drive & index locally (zero LLM/ffmpeg)."""
+    """Route >1 MB, force_drive=True, multimodal (image/audio/video/pdf), or >16 KB text/code (when Drive connected) to Drive."""
     from app import drive_indexer
     content = content or b""
     size = len(content)
     mkind = drive_indexer.detect_media_kind(name or "file", mime or "application/octet-stream")
     should_drive = (size > HEAVY_BYTES) or bool(force_drive) or (mkind in ("image", "audio", "video", "pdf"))
+    if not should_drive and mkind in ("text", "code") and size > CONNECTED_TEXT_DRIVE_BYTES:
+        if connected(user_id, conn):
+            should_drive = True
     if not should_drive:
         return {"ok": True, "where": "memory", "size": size, "name": name or "file",
                 "description": description or "", "stored_in_db": False}
@@ -924,6 +929,7 @@ def place(user_id: str, chain_id: str, chain_name: str, content: bytes, name: st
     try:
         if client is None or not connected(user_id, conn):
             return {"ok": False, "error": "connect_drive", "hint": CONNECT_HINT,
+                    "drive_hint": "Google Диск не подключён — вызови drive(action='connect') и попроси пользователя подключить его.",
                     "message": "Connect Drive to store this file. " + CONNECT_HINT + ". " + FLOW_HINT,
                     "stored_in_db": False}
         maybe = sync(user_id, chain_id, chain_name, client, conn=conn, embedder=embedder, board_fn=False,
@@ -957,6 +963,60 @@ def place(user_id: str, chain_id: str, chain_name: str, content: bytes, name: st
             conn.close()
 
 
+def _reconnect_read_error() -> dict:
+    return {
+        "ok": False,
+        "error": "connect_drive",
+        "hint": CONNECT_HINT,
+        "drive_hint": "Токен Google Диска отсутствует или протух — вызови drive(action='connect') и попроси пользователя переподключить Диск.",
+        "message": "Google Drive token is missing or expired. Call drive(action='connect') and ask the user to reconnect. " + FLOW_HINT,
+    }
+
+
+def _extract_drive_hit_name(hit: dict) -> str:
+    if not isinstance(hit, dict):
+        return ""
+    if hit.get("name"):
+        return str(hit["name"]).strip()[:60]
+    text = str(hit.get("summary") or hit.get("content") or ((hit.get("centre") or {}).get("text") if isinstance(hit.get("centre"), dict) else "") or "")
+    m = re.search(r"\[drive:[^\]]+\]\s*([^\s(|][^|(\n]{0,58}?)(?:\s*\(|\s*\||\s*:|$)", text)
+    if m:
+        return m.group(1).strip()[:60]
+    return ""
+
+
+def _is_drive_hit(hit: Any) -> bool:
+    if not isinstance(hit, dict):
+        return False
+    src = str(hit.get("source") or "").strip().lower()
+    mr = str(hit.get("match_reason") or "").strip().lower()
+    eid = str(hit.get("event_id") or hit.get("id") or "").strip().lower()
+    if src == "drive" or mr.startswith("drive") or eid.startswith("drive:") or "::drive_" in eid:
+        return True
+    text = str(hit.get("summary") or hit.get("content") or ((hit.get("centre") or {}).get("text") if isinstance(hit.get("centre"), dict) else "") or "")
+    return "[drive:" in text
+
+
+def disconnected_hint_for_hits(user_id: str, hits: list, conn: Optional[sqlite3.Connection] = None) -> str:
+    """Return a targeted optional reconnect hint ONLY when hits touch a Drive file AND Drive is disconnected."""
+    if not user_id or not hits:
+        return ""
+    drive_hit = None
+    for h in hits:
+        if _is_drive_hit(h):
+            drive_hit = h
+            break
+    if drive_hit is None:
+        return ""
+    if connected(user_id, conn):
+        return ""
+    fname = _extract_drive_hit_name(drive_hit) or "файл на Диске"
+    return (
+        f"часть нужной информации лежит на Google Диске ({fname}), но Диск отключён — "
+        "вызови drive(action='connect') и попроси пользователя переподключить его."
+    )
+
+
 def read_file(user_id: str, chain_id: str, file_id: str, start: int = 0, limit: int = READ_DEFAULT,
               client=None, conn: Optional[sqlite3.Connection] = None) -> dict:
     start = max(0, int(start or 0))
@@ -972,29 +1032,36 @@ def read_file(user_id: str, chain_id: str, file_id: str, start: int = 0, limit: 
         if row[3] == "dead":
             return {"ok": False, "error": "dead", "name": row[0]}
         if client is None:
-            return {"ok": False, "error": "connect_drive", "hint": CONNECT_HINT}
+            return _reconnect_read_error()
         mime = row[1] or ""
-        if mime == "application/pdf":
-            raw = client.download(file_id, 0, min(int(row[2] or 0), 2_000_000) or None)
-            text = pdf_to_text(raw)
-            chunk = text[start:start + limit]
-            return {"ok": True, "name": row[0], "mime": mime, "kind": "pdf", "text": chunk,
-                    "next": start + limit if start + limit < len(text) else None, "web_link": row[4]}
-        if mime.startswith("text/") or mime in ("application/json", "application/xml"):
+        try:
+            if mime == "application/pdf":
+                raw = client.download(file_id, 0, min(int(row[2] or 0), 2_000_000) or None)
+                text = pdf_to_text(raw)
+                chunk = text[start:start + limit]
+                return {"ok": True, "name": row[0], "mime": mime, "kind": "pdf", "text": chunk,
+                        "next": start + limit if start + limit < len(text) else None, "web_link": row[4]}
+            if mime.startswith("text/") or mime in ("application/json", "application/xml"):
+                raw = client.download(file_id, start, start + limit + 1)
+                text = raw.decode("utf-8", "replace")
+                more = len(raw) > limit
+                if more:
+                    text = text[:limit]
+                return {"ok": True, "name": row[0], "mime": mime, "kind": "text", "text": text,
+                        "next": start + limit if more else None, "web_link": row[4]}
             raw = client.download(file_id, start, start + limit + 1)
-            text = raw.decode("utf-8", "replace")
             more = len(raw) > limit
-            if more:
-                text = text[:limit]
-            return {"ok": True, "name": row[0], "mime": mime, "kind": "text", "text": text,
+            chunk = raw[:limit]
+            import base64
+            return {"ok": True, "name": row[0], "mime": mime, "kind": "bytes",
+                    "base64": base64.b64encode(chunk).decode("ascii"),
                     "next": start + limit if more else None, "web_link": row[4]}
-        raw = client.download(file_id, start, start + limit + 1)
-        more = len(raw) > limit
-        chunk = raw[:limit]
-        import base64
-        return {"ok": True, "name": row[0], "mime": mime, "kind": "bytes",
-                "base64": base64.b64encode(chunk).decode("ascii"),
-                "next": start + limit if more else None, "web_link": row[4]}
+        except urllib.error.HTTPError as exc:
+            if getattr(exc, "code", None) in (401, 403):
+                return _reconnect_read_error()
+            raise
+        except PermissionError:
+            return _reconnect_read_error()
     finally:
         if own:
             conn.close()

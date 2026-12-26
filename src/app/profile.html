@@ -566,6 +566,113 @@
         .feat-status.ns { color:#d29922; } .feat-status.beta { color:#58a6ff; } .feat-status.na { color:#8b949e; }
         .feat-benefit, .feat-detail { color:#8b949e; font-size:13px; margin:6px 0; }
 
+        /* Clean 5-block profile layout */
+        .account-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+        .account-meta {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-width: 0;
+        }
+        .account-stats {
+            font-size: 13px;
+            color: #9ca3af;
+        }
+        .account-stats strong {
+            color: #e5e7eb;
+            font-weight: 600;
+        }
+        .connect-callout {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            flex-wrap: wrap;
+            margin-top: 14px;
+            padding: 14px 16px;
+            background: rgba(16, 185, 129, 0.08);
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            border-radius: 10px;
+        }
+        .connect-callout-title {
+            font-size: 14px;
+            font-weight: 600;
+            color: #e5e7eb;
+        }
+        .connect-callout-sub {
+            font-size: 12px;
+            color: #9ca3af;
+            margin-top: 2px;
+        }
+        .sub-details {
+            margin-top: 14px;
+            border: 1px solid #1f2937;
+            border-radius: 10px;
+            background: rgba(11, 15, 25, 0.55);
+            padding: 10px 14px;
+        }
+        .sub-details > summary {
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 600;
+            color: #9ca3af;
+            list-style: none;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .sub-details > summary::-webkit-details-marker { display: none; }
+        .sub-details > summary::after {
+            content: "▸";
+            font-size: 12px;
+            color: #6b7280;
+            transition: transform 0.15s;
+        }
+        .sub-details[open] > summary::after { transform: rotate(90deg); }
+        .sub-details[open] > summary { color: #e5e7eb; margin-bottom: 12px; }
+        .sub-block {
+            padding-top: 16px;
+            margin-top: 16px;
+            border-top: 1px solid #1f2937;
+        }
+        .sub-block:first-of-type {
+            padding-top: 0;
+            margin-top: 0;
+            border-top: none;
+        }
+        .sub-block-title {
+            font-size: 14px;
+            font-weight: 600;
+            color: #e5e7eb;
+            margin-bottom: 6px;
+        }
+        .sub-input {
+            background: #0d1117;
+            color: #c9d1d9;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 6px 10px;
+            font-size: 13px;
+            font-family: inherit;
+        }
+        .btn-row {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
+            margin-top: 10px;
+        }
+        .btn-row .btn {
+            width: auto;
+            margin-top: 0;
+        }
+
     </style>
 <link rel="icon" href="/favicon.ico?v=2" sizes="any">
 <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml">
@@ -694,51 +801,58 @@
             <!-- STATE 4: Profile -->
             <div id="state-profile" class="state">
                 <h1 class="card-title">My Profile</h1>
-                <p class="card-desc">Your API keys and account information.</p>
+                <p class="card-desc">Manage your account, keys, joint projects, and memory backups.</p>
                 
                 <div id="alert-profile" class="alert"></div>
                 
-                <!-- Account Info -->
-                <div class="profile-section">
+                <!-- 1. Account -->
+                <div class="profile-section" id="account-section">
                     <div class="profile-section-title">Account</div>
-                    <p class="profile-email" id="profile-email">—</p>
+                    <div class="account-bar">
+                        <div class="account-meta">
+                            <p class="profile-email" id="profile-email">—</p>
+                            <div class="account-stats">
+                                Memory entries: <strong id="stat-events">—</strong>
+                                <span id="stat-vectors" hidden>—</span>
+                            </div>
+                        </div>
+                        <button type="button" class="btn btn-secondary btn-small" onclick="logout()">Sign Out</button>
+                    </div>
                 </div>
                 
-                <!-- API Keys -->
-                <div class="profile-section">
-                    <div class="profile-section-title" style="display: flex; justify-content: space-between; align-items: center; gap:12px; flex-wrap:wrap;">
-                        <span>API Keys <span style="color:#8b949e;font-weight:400;font-size:13px">(one key = one memory chain)</span></span>
-                        <button class="btn btn-primary btn-small" onclick="openCreateModal()" id="btn-new-key">+ New Key</button>
+                <!-- 2. Keys & Connect -->
+                <div class="profile-section" id="keys-connect-section">
+                    <div class="profile-section-title" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                        <span>Keys &amp; Connect <span style="color:#8b949e;font-weight:400;font-size:12px;text-transform:none;letter-spacing:0">(one key = one memory chain)</span></span>
+                        <button type="button" class="btn btn-primary btn-small" onclick="openCreateModal()" id="btn-new-key">+ New Key</button>
                     </div>
-                    <p style="color:#8b949e;font-size:13px;margin:0 0 10px">One key = one agent memory. A new key with a different name = a different memory. Rename changes only the label. Rotate issues a new API key with the same memory (the old key stops working).</p>
+                    <p style="color:#8b949e;font-size:13px;margin:0 0 12px">One key = one agent memory. Rename changes only the label; Rotate issues a new key for the same memory.</p>
                     <div id="keys-list"></div>
-                    <div class="profile-section" id="url-tokens-section" style="margin-top:16px">
-                        <div class="profile-section-title">URL tokens</div>
-                        <p style="color:#8b949e;font-size:13px;margin:0 0 10px">Prefer <code>Authorization: Bearer</code> with the API key. For a client that cannot send headers, create an <code>skurl_</code> token and put only that token in <code>https://skv.network/mcp/k/…/</code>. Revoking it does not revoke the API key. The token is shown once.</p>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
-                            <select id="url-token-chain" aria-label="Memory chain"></select>
-                            <input id="url-token-label" placeholder="label" style="max-width:160px">
-                            <input id="url-token-ttl" type="number" min="0" placeholder="hours, 0 = none" style="max-width:140px">
-                            <button type="button" class="key-btn" id="btn-url-token" onclick="createUrlToken()">Create URL token</button>
+
+                    <div class="connect-callout">
+                        <div>
+                            <div class="connect-callout-title">Connect an agent</div>
+                            <div class="connect-callout-sub">Setup steps for terminal, IDE, and web chats. Browser extension: <a href="/downloads/skv-guard2-chrome.zip" class="link">skv-guard2-chrome.zip</a> · <a href="/guide" class="link">Guide</a></div>
                         </div>
-                        <div id="url-tokens-list"></div>
+                        <a href="/connect" class="btn btn-primary btn-small" style="text-decoration:none;white-space:nowrap">Open /connect guide →</a>
                     </div>
-                    <div class="profile-section" style="border:1px solid #10b981;border-radius:8px;padding:16px">
-<div class="profile-section-title">Connect an agent</div>
-<p style="color:#8b949e;font-size:13px;margin:0 0 8px">Get a key first. <b>+ New Key</b> starts a new memory. <b>Rotate</b> replaces the secret for the same memory. Full steps are on <a href="/connect" style="color:#10b981">Connect</a>.</p>
-<ol style="color:#c9d1d9;font-size:15px;line-height:1.6;margin:8px 0 0;padding-left:20px">
-<li><b>Terminal and IDE agents</b> (Claude Code, Cursor, Grok Build, Gemini CLI). Run <code>curl -fsSL https://skv.network/install.sh | bash</code>. That installs MCP, SKV Hooks, and the key.</li>
-<li><b>Web chats with MCP</b> (Claude.ai, Le Chat, Grok, ChatGPT Plus). Copy the MCP URL and the consent phrase on <a href="/connect" style="color:#10b981">Connect</a>. The URL goes in settings. The phrase goes in the chat.</li>
-<li><b>Web chats without MCP</b> (Gemini, ChatGPT Free/Go, Copilot, DeepSeek). Install <b>SKV for Web Chats</b>: <a href="/downloads/skv-guard2-chrome.zip">skv-guard2-chrome.zip</a>. Unzip it, open <code>chrome://extensions</code>, turn on Developer mode, and choose Load unpacked. Add your key in Options. This is not a Chrome Web Store listing.</li>
-<li><b>Everything else.</b> Paste the transcript in <a href="#import-chat" style="color:#10b981">Import a chat</a> below. Label the lines User: and Assistant:.</li>
-</ol>
-</div>
-                <div class="profile-section" id="my-features-section">
-                    <div class="profile-section-title">My features</div>
-                    <p style="color:#8b949e;font-size:13px;margin:0 0 10px">Status is read from this account. A dash means it could not be loaded.</p>
-                    <div id="my-features"></div>
-                    <div id="feature-try" class="reveal-box" style="display:none;white-space:pre-wrap"></div>
+
+                    <details class="sub-details" id="url-tokens-details">
+                        <summary>Advanced: URL tokens</summary>
+                        <div id="url-tokens-section">
+                            <p style="color:#8b949e;font-size:13px;margin:0 0 10px">Prefer <code>Authorization: Bearer</code> with your API key. For clients that cannot send headers, create an <code>skurl_</code> token for <code>https://skv.network/mcp/k/…/</code>. Revoking it leaves the API key working. Shown once.</p>
+                            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+                                <select id="url-token-chain" class="sub-input" aria-label="Memory chain"></select>
+                                <input id="url-token-label" class="sub-input" placeholder="label" style="max-width:160px">
+                                <input id="url-token-ttl" class="sub-input" type="number" min="0" placeholder="hours, 0 = none" style="max-width:140px">
+                                <button type="button" class="key-btn" id="btn-url-token" onclick="createUrlToken()">Create URL token</button>
+                            </div>
+                            <div id="url-tokens-list"></div>
+                        </div>
+                    </details>
                 </div>
+
+                <!-- 3. Joint projects -->
                 <div class="profile-section" id="joint-projects-section">
                     <div class="profile-section-title">Joint projects</div>
                     <p style="color:#8b949e;font-size:13px;margin:0 0 10px">Share one dedicated memory line with 2–5 people. Each member gets their own project key; personal keys stay private.</p>
@@ -750,91 +864,85 @@
                     <div id="joint-list"></div>
                     <div id="joint-status" style="margin-top:8px;color:#8b949e;font-size:13px"></div>
                 </div>
-                <div class="profile-section">
-                    <div class="profile-section-title">Statistics</div>
-                    <div class="stats-row">
-                        <div class="stat-box">
-                            <div class="stat-value" id="stat-events">—</div>
-                            <div class="stat-label">Events</div>
+
+                <!-- 4. Data & Backups -->
+                <div class="profile-section" id="data-backups-section">
+                    <div class="profile-section-title">Data &amp; Backups</div>
+
+                    <div class="sub-block" id="google-drive-sub">
+                        <div class="sub-block-title">Google Drive</div>
+                        <p style="color:#8b949e;font-size:13px;margin:0">Files over 1 MB and Drive backups go to your own Google Drive folder named <code>SKV</code>. Ask your agent to call <code>drive_connect</code> and open the <code>auth_url</code> it returns, or open <code>GET /api/v7/drive/connect</code> with your API key. Google redirects to <code>/drive/callback</code> and the refresh token stays in your vault.</p>
+                    </div>
+
+                    <div class="sub-block" id="export-backup">
+                        <div class="sub-block-title">Full Memory Export &amp; Drive Backup</div>
+                        <p style="color:#8b949e;font-size:13px;margin:0">Download your full account memory as one secret-scrubbed ZIP (JSON + Markdown per memory line, including cold archive), or back up to Google Drive under <code>SKV/Backups/</code>.</p>
+                        <div class="btn-row">
+                            <button type="button" class="btn btn-primary btn-small" onclick="memoryExportZip()">Download Full Export (ZIP)</button>
+                            <button type="button" class="btn btn-secondary btn-small" onclick="memoryBackupDrive()">Backup to Google Drive Now</button>
                         </div>
-                        <div class="stat-box">
-                            <div class="stat-value" id="stat-vectors">—</div>
-                            <div class="stat-label">Vectors</div>
+                        <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                            <label for="backupCadence" style="color:#8b949e;font-size:13px">Auto-backup:</label>
+                            <select id="backupCadence" class="sub-input">
+                                <option value="off">Off</option>
+                                <option value="weekly">Weekly</option>
+                                <option value="monthly">Monthly</option>
+                            </select>
+                            <input id="backupRetention" class="sub-input" type="number" min="1" max="52" value="12" style="width:72px" title="Keep last N backups">
+                            <button type="button" class="btn btn-secondary btn-small" onclick="memoryBackupScheduleSave()">Save schedule</button>
                         </div>
+                        <div id="exportBackupStatus" style="margin-top:8px;color:#8b949e;font-size:13px"></div>
+                    </div>
+
+                    <div class="sub-block" id="import-chat">
+                        <div class="sub-block-title">Import a chat</div>
+                        <p style="color:#8b949e;font-size:13px;margin:0 0 8px">Paste the text, or upload a ChatGPT or Claude export (.json, .txt, or .zip). <code>User:</code> and <code>Assistant:</code> labels help. Secrets go to the vault, not into plain memory.</p>
+                        <textarea id="importText" style="width:100%;min-height:120px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:10px;font-family:inherit;font-size:13px" placeholder="User: ...&#10;Assistant: ..."></textarea>
+                        <div class="btn-row">
+                            <button type="button" class="btn btn-primary btn-small" onclick="importPasted()">Import paste</button>
+                            <input id="importFile" type="file" accept=".json,.txt,.zip,.md,application/json,application/zip,text/plain" style="font-size:12px;color:#9ca3af">
+                            <button type="button" class="btn btn-secondary btn-small" onclick="importFile()">Upload export</button>
+                        </div>
+                        <div id="importStatus" style="margin-top:8px;color:#8b949e;font-size:13px"></div>
                     </div>
                 </div>
 
-                <div class="profile-section">
-                    <div class="profile-section-title">Google Drive</div>
-                    <p style="color:#8b949e;font-size:14px">Files over 1 MB go to your own Google Drive, in a folder named SKV. Ask your agent to call <code>drive_connect</code> and open the <code>auth_url</code> it returns, or open <code>GET /api/v7/drive/connect</code> with your API key. Google sends the browser to <code>/drive/callback</code>. The refresh token stays in the vault. You can close that tab when it says Drive is connected.</p>
+                <!-- 5. More (collapsed) -->
+                <div class="profile-section" id="more-section">
+                    <details class="sub-details" id="more-details" style="margin-top:0">
+                        <summary>More (Vault &amp; Delete account)</summary>
+
+                        <div class="sub-block" id="vault-sub">
+                            <div class="sub-block-title">Vault</div>
+                            <p style="color:#8b949e;font-size:13px;margin:0">Store a secret here. The field is masked. Agents see only the name and never receive the value.</p>
+                            <form id="form-vault" onsubmit="event.preventDefault(); vaultSave();">
+                                <input id="vaultName" placeholder="name" autocomplete="off" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
+                                <input id="vaultValue" type="password" placeholder="secret" autocomplete="new-password" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
+                                <input id="vaultNote" placeholder="note, optional" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
+                                <input id="vaultDomains" placeholder="allowed domains for inject, e.g. api.example.com, *.example.org" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
+                                <p style="color:#8b949e;font-size:12px;margin:6px 0 0">Agents can use a secret (<code>vault_inject</code>) only on these hosts. Empty = inject denied. Only you can change them here.</p>
+                                <div class="btn-row">
+                                    <button type="submit" class="btn btn-primary btn-small">Save secret</button>
+                                    <button type="button" class="btn btn-secondary btn-small" onclick="vaultSetDomains()">Set domains only</button>
+                                    <button type="button" class="btn btn-secondary btn-small" onclick="vaultList()">Show names</button>
+                                </div>
+                            </form>
+                            <div id="vaultStatus" style="margin-top:8px;color:#8b949e;font-size:13px"></div>
+                        </div>
+
+                        <div class="sub-block" id="delete-account-sub" style="border:1px solid rgba(248,81,73,0.45);border-radius:8px;padding:12px;margin-top:16px">
+                            <div class="sub-block-title" style="color:#f85149">Delete account</div>
+                            <p style="color:#8b949e;font-size:13px;margin:0 0 10px">This removes the account, all keys, and all memory. It cannot be undone.</p>
+                            <div id="del-step">
+                                <button type="button" class="btn btn-danger" onclick="delWarn(1)">Delete my account</button>
+                            </div>
+                        </div>
+                    </details>
                 </div>
 
-                <details style="margin:12px 0"><summary style="cursor:pointer;color:#8b949e">Other ways (no MCP, secrets)</summary><div class="profile-section" id="mcp-section">
-                    <div class="profile-section-title">MCP (primary)</div>
-                    <p style="color:#8b949e;font-size:14px">The verified connector. Prefer URL <code>https://skv.network/mcp</code> and header <code>Authorization: Bearer sk_...</code> (the API key above). <b>No custom headers</b> (e.g. free Claude.ai)? Create an <code>skurl_</code> token above and use <code>https://skv.network/mcp/k/skurl_…/</code> with no auth. Do not put the API key itself in the URL. Revoking the URL token leaves the API key working.</p>
-                    <p style="color:#8b949e;font-size:13px;margin:10px 0 0">Need the copy-paste setup instructions? Open <a href="/connect" style="color:#10b981">Connect</a>.</p>
-                </div>
-                <div class="profile-section" id="hooks-section">
-                    <div class="profile-section-title">SKV Hooks and SKV for Web Chats</div>
-                    <p style="color:#8b949e;font-size:14px">SKV Hooks are the terminal and IDE install from Connect. SKV for Web Chats is the Chrome extension for Gemini, ChatGPT Free/Go, Copilot, and DeepSeek. The steps above already cover both.</p>
-                    <p style="color:#8b949e;font-size:13px;margin-top:10px"><b>Claude.ai:</b> optional Skill so the constitution is your own rule: <a href="/downloads/skv-constitution-skill.zip" download>skv-constitution-skill.zip</a> — Customize → Skills → Upload a skill (needs code execution on).</p>
-                </div>
-
-
-                <div class="profile-section">
-                    <div class="profile-section-title">Vault</div>
-                    <p style="color:#8b949e;font-size:14px">Store a secret here. The field is masked. Agents see only the name. They never receive the value.</p>
-                    <form id="form-vault" onsubmit="event.preventDefault(); vaultSave();">
-                        <input id="vaultName" placeholder="name" autocomplete="off" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
-                        <input id="vaultValue" type="password" placeholder="secret" autocomplete="new-password" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
-                        <input id="vaultNote" placeholder="note, optional" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
-                        <input id="vaultDomains" placeholder="allowed domains for inject, e.g. api.example.com, *.example.org" style="width:100%;margin-top:8px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px">
-                        <p style="color:#8b949e;font-size:13px;margin:6px 0 0">Agents can use a secret (vault_inject) only on these hosts. Empty = inject denied. Only you can change them here.</p>
-                        <button type="submit" class="btn btn-primary" style="margin-top:10px">Save secret</button>
-                        <button type="button" class="btn btn-secondary" style="margin-top:10px" onclick="vaultSetDomains()">Set domains only</button>
-                        <button type="button" class="btn btn-secondary" style="margin-top:10px" onclick="vaultList()">Show names</button>
-                    </form>
-                    <div id="vaultStatus" style="margin-top:8px;color:#8b949e"></div>
-                </div>
-
-                </details>
-
-                <div class="profile-section" id="export-backup">
-                    <div class="profile-section-title">Full Memory Export &amp; Drive Backup</div>
-                    <p style="color:#8b949e;font-size:14px">Download your full account memory as one secret-scrubbed ZIP (JSON + Markdown per memory line, including cold archive), or back up to Google Drive under <code>SKV/Backups/</code>.</p>
-                    <button class="btn btn-primary" style="margin-top:8px" onclick="memoryExportZip()">Download Full Export (ZIP)</button>
-                    <button class="btn btn-secondary" style="margin-top:8px" onclick="memoryBackupDrive()">Backup to Google Drive Now</button>
-                    <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                        <label style="color:#8b949e;font-size:13px">Auto-backup:</label>
-                        <select id="backupCadence" style="background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:6px">
-                            <option value="off">Off</option>
-                            <option value="weekly">Weekly</option>
-                            <option value="monthly">Monthly</option>
-                        </select>
-                        <input id="backupRetention" type="number" min="1" max="52" value="12" style="width:72px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:6px" title="Keep last N backups">
-                        <button class="btn btn-secondary" onclick="memoryBackupScheduleSave()">Save schedule</button>
-                    </div>
-                    <div id="exportBackupStatus" style="margin-top:8px;color:#8b949e;font-size:13px"></div>
-                </div>
-
-                <div class="profile-section" id="import-chat">
-                    <div class="profile-section-title">Import a chat</div>
-                    <p style="color:#8b949e;font-size:14px">Paste the text, or upload a ChatGPT or Claude export (.json, .txt, or .zip). User: and Assistant: labels help. Secrets go to the vault, not into plain memory.</p>
-                    <textarea id="importText" style="width:100%;min-height:140px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:10px" placeholder="User: ...&#10;Assistant: ..."></textarea>
-                    <button class="btn btn-primary" style="margin-top:10px" onclick="importPasted()">Import paste</button>
-                    <p style="margin-top:12px"><input id="importFile" type="file" accept=".json,.txt,.zip,.md,application/json,application/zip,text/plain"></p>
-                    <button class="btn btn-secondary" style="margin-top:8px" onclick="importFile()">Upload export</button>
-                    <div id="importStatus" style="margin-top:8px;color:#8b949e"></div>
-                </div><div class="profile-section" style="border:1px solid #f85149;border-radius:8px;padding:12px;margin-top:16px">
-                    <div class="profile-section-title" style="color:#f85149">Delete account</div>
-                    <p style="color:#8b949e;font-size:14px">This removes the account, the key, and all memory. It cannot be undone.</p>
-                    <div id="del-step">
-                        <button class="btn btn-secondary" onclick="delWarn(1)">Delete my account</button>
-                    </div>
-                </div>
-
-                <!-- Logout -->
-                <button class="btn btn-secondary" onclick="logout()" style="margin-top: 20px;">Sign Out</button>
+                <!-- Hidden legacy feature hooks kept for compatibility -->
+                <div id="my-features" hidden></div>
+                <div id="feature-try" hidden></div>
             </div>
         </div>
     </main>
@@ -1404,7 +1512,7 @@
         async function loadFeatures() {
             const box = document.getElementById('my-features');
             const shown = document.getElementById('feature-try');
-            if (!box) return;
+            if (!box || box.hidden) return;
             try {
                 const data = await apiCall('/api/v7/profile/features', 'GET');
                 featureRows = data.features || [];
@@ -1559,7 +1667,7 @@
                 const dest = document.getElementById('import-chat');
                 if (dest) dest.scrollIntoView({behavior:'smooth'});
             } else if (f.action === 'vault') {
-                const det = document.querySelector('details');
+                const det = document.getElementById('more-details') || document.querySelector('details');
                 if (det) det.open = true;
                 const name = document.getElementById('vaultName');
                 if (name) name.focus();

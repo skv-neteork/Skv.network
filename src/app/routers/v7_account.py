@@ -229,6 +229,13 @@ async def register(req: RegisterRequest, request: Request):
             finally:
                 conn.close()
         
+        from app.viral_safeguards import check_daily_signup_quota
+        _quota_err = check_daily_signup_quota(cur)
+        if _quota_err is not None:
+            conn.close()
+            from fastapi.responses import JSONResponse as _JSONResponse
+            return _JSONResponse(status_code=429, content=_quota_err)
+
         password_hash = hash_password(req.password)
         confirmation_code = secrets.token_hex(4).upper()
         

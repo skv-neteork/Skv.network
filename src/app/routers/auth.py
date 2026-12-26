@@ -76,6 +76,19 @@ async def register(request: Request):
         if existing:
             raise HTTPException(status_code=409, detail="Email already registered")
 
+        from app.viral_safeguards import get_daily_signup_limit, quota_exceeded_payload
+        _limit = get_daily_signup_limit()
+        if _limit > 0:
+            try:
+                _today_cnt = await conn.fetchval(
+                    "SELECT COUNT(*) FROM users WHERE created_at >= (NOW() AT TIME ZONE 'UTC')::date"
+                )
+                if (_today_cnt or 0) >= _limit:
+                    from fastapi.responses import JSONResponse as _JSONResponse
+                    return _JSONResponse(status_code=429, content=quota_exceeded_payload())
+            except Exception:
+                pass
+
         await conn.execute(
             "INSERT INTO users (email, password_hash, confirmation_code) VALUES ($1, $2, $3)",
             email, password_hash, confirmation_code,

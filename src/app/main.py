@@ -554,6 +554,8 @@ app.include_router(constructor_router)
 app.include_router(bureau_router)
 app.include_router(formula_validator_router)
 app.include_router(execute_router)
+from app.viral_safeguards import router as viral_safeguards_router
+app.include_router(viral_safeguards_router)
 
 @app.get("/api/v1/info")
 async def api_info():

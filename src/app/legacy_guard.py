@@ -13,7 +13,7 @@ import sqlite3
 KEYS_DB = "/data/skv/metadata_store/shared_master.db"
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 OPEN_PREFIXES = ("/api/v7/", "/s/")
-OPEN_EXACT = {"/api/v7"}
+OPEN_EXACT = {"/api/v7", "/api/waitlist"}
 COMPUTE_EXACT = {
     "/api/consult", "/api/deepseek", "/api/bureau/think", "/api/constructor/think",
     "/api/validate/formula", "/api/anketa/generate", "/api/v4/search", "/api/v4/search_memory",

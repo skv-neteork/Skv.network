@@ -17,6 +17,7 @@ PUBLIC_PREFIXES = (
     "/redoc",
     "/openapi.json",
     "/api/auth",
+    "/api/waitlist",
     "/auth",
     "/api/v7",   # v7 has its own key check (app/v7_auth.py); skip the per-request Postgres lookup
 )

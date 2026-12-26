@@ -627,6 +627,15 @@
                     <button type="submit" class="btn btn-primary" id="btn-register">Create Account</button>
                     <p class="consent-note">By creating an account, you agree to our <a href="/privacy">Privacy Policy</a> and <a href="/security">Security &amp; data</a> practices.</p>
                 </form>
+
+                <div id="waitlist-box" style="display:none; margin-top:16px; padding:16px; border-radius:10px; background:rgba(17,24,39,0.7); border:1px solid #1f2937;">
+                    <p style="font-size:13px; color:#d1d5db; margin-bottom:10px;">Join the waitlist for the next invite batch:</p>
+                    <form id="form-waitlist" onsubmit="handleWaitlist(event)" style="display:flex; flex-direction:column; gap:10px;">
+                        <input type="email" id="waitlist-email" class="form-input" placeholder="you@example.com" required autocomplete="email">
+                        <button type="submit" class="btn btn-primary" id="btn-waitlist">Join Waitlist</button>
+                    </form>
+                    <div id="waitlist-status" class="alert" style="margin-top:10px;"></div>
+                </div>
                 
                 <div class="auth-switch">
                     <span>Already have an account?</span>
@@ -954,7 +963,12 @@
             if (extra && extra.signal) opts.signal = extra.signal;
             const res = await fetch(API_BASE + path, opts);
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || data.error || 'Request failed');
+            if (!res.ok) {
+                const err = new Error(data.detail || data.error || 'Request failed');
+                err.status = res.status;
+                err.data = data;
+                throw err;
+            }
             return data;
         }
 
@@ -977,8 +991,33 @@
                 }
             } catch (err) {
                 showAlert('register', 'error', err.message);
+                if (err && err.data && err.data.error === 'daily_signup_limit') {
+                    const wb = document.getElementById('waitlist-box');
+                    const we = document.getElementById('waitlist-email');
+                    if (wb) wb.style.display = 'block';
+                    if (we && email) we.value = email;
+                }
             } finally {
                 btn.disabled = false; btn.textContent = 'Create Account';
+            }
+        }
+
+        async function handleWaitlist(e) {
+            e.preventDefault();
+            const email = document.getElementById('waitlist-email').value.trim();
+            const btn = document.getElementById('btn-waitlist');
+            const st = document.getElementById('waitlist-status');
+            btn.disabled = true; btn.textContent = 'Joining...';
+            st.className = 'alert'; st.textContent = '';
+            try {
+                const data = await apiCall('/api/waitlist', 'POST', { email, source: 'profile' });
+                st.className = 'alert alert-success show';
+                st.textContent = data.message || "You're on the waitlist!";
+            } catch (err) {
+                st.className = 'alert alert-error show';
+                st.textContent = err.message || 'Could not join waitlist.';
+            } finally {
+                btn.disabled = false; btn.textContent = 'Join Waitlist';
             }
         }
 

@@ -917,3 +917,98 @@ async def search_endpoint(req: SearchRequest, buffer: ChronoBufferV77Ultimate = 
         except Exception as _e:
             print(f"[search] score floor skipped: {_e}", flush=True)
     return res
+
+
+# ─── T180: Full Account Memory Export & Google Drive Backup ──────────────────
+
+def _export_db_path(uid: str) -> str:
+    from app import account_ids as _ai
+    return os.path.join("/data/skv/metadata_store", _ai.account_name(uid) + ".db")
+
+
+@router.post("/memory/export")
+def memory_export_create(request: Request, user_id: str = ""):
+    """Build 1 secret-scrubbed ZIP (account-wide for session key, chain-scoped for agent key)."""
+    from app import memory_export as _me
+    uid, chain = _key_line(request, user_id)
+    if not uid:
+        raise HTTPException(401, "API key required")
+    db_path = _export_db_path(uid)
+    if not os.path.exists(db_path):
+        raise HTTPException(404, "Account memory database not found")
+    return _me.create_export_download(uid, db_path, chain_id=chain or "")
+
+
+@router.get("/memory/export/{token}")
+def memory_export_download(token: str):
+    """Stream the generated export ZIP via short-lived download token."""
+    from fastapi.responses import FileResponse
+    from app import memory_export as _me
+    rec = _me.resolve_export_download(token)
+    if not rec:
+        raise HTTPException(404, "Export link expired or not found")
+    return FileResponse(
+        rec["zip_path"],
+        media_type="application/zip",
+        filename=rec["filename"],
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/memory/backup/drive")
+async def memory_backup_drive(request: Request, user_id: str = ""):
+    """Build 1 account-wide (or line-scoped) ZIP and upload to SKV/Backups/ on Google Drive."""
+    from app import memory_export as _me
+    uid, chain = _key_line(request, user_id)
+    if not uid:
+        raise HTTPException(401, "API key required")
+    db_path = _export_db_path(uid)
+    if not os.path.exists(db_path):
+        raise HTTPException(404, "Account memory database not found")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    ret = body.get("retention_count") if isinstance(body, dict) else None
+    try:
+        return _me.backup_to_drive(uid, db_path, chain_id=chain or "", retention_count=ret)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/memory/backup/schedule")
+def memory_backup_schedule_get(request: Request, user_id: str = ""):
+    from app import memory_export as _me
+    uid, _chain = _key_line(request, user_id)
+    if not uid:
+        raise HTTPException(401, "API key required")
+    db_path = _export_db_path(uid)
+    if not os.path.exists(db_path):
+        raise HTTPException(404, "Account memory database not found")
+    return _me.get_backup_config(db_path, uid)
+
+
+@router.post("/memory/backup/schedule")
+async def memory_backup_schedule_set(request: Request, user_id: str = ""):
+    from app import memory_export as _me
+    uid, _chain = _key_line(request, user_id)
+    if not uid:
+        raise HTTPException(401, "API key required")
+    db_path = _export_db_path(uid)
+    if not os.path.exists(db_path):
+        raise HTTPException(404, "Account memory database not found")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(422, "JSON body required")
+    try:
+        return _me.set_backup_config(
+            db_path,
+            uid,
+            cadence=body.get("cadence", "off"),
+            retention_count=body.get("retention_count", _me.DEFAULT_RETENTION),
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e))

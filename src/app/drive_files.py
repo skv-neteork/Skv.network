@@ -511,6 +511,9 @@ class GoogleDrive:
         with urllib.request.urlopen(request, timeout=60) as response:
             return response.read()
 
+    def remove(self, file_id: str) -> None:
+        self._req("https://www.googleapis.com/drive/v3/files/%s" % urllib.parse.quote(file_id), method="DELETE")
+
 
 class MemoryDrive:
     """In-memory Drive. parent None is the disk root, used once to hold the SKV folder."""

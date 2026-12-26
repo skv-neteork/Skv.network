@@ -658,6 +658,24 @@ Start order: constitution_install (only after your explicit yes) → identify(na
 
                 </details>
 
+                <div class="profile-section" id="export-backup">
+                    <div class="profile-section-title">Full Memory Export &amp; Drive Backup</div>
+                    <p style="color:#8b949e;font-size:14px">Download your full account memory as one secret-scrubbed ZIP (JSON + Markdown per memory line, including cold archive), or back up to Google Drive under <code>SKV/Backups/</code>.</p>
+                    <button class="btn btn-primary" style="margin-top:8px" onclick="memoryExportZip()">Download Full Export (ZIP)</button>
+                    <button class="btn btn-secondary" style="margin-top:8px" onclick="memoryBackupDrive()">Backup to Google Drive Now</button>
+                    <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                        <label style="color:#8b949e;font-size:13px">Auto-backup:</label>
+                        <select id="backupCadence" style="background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:6px">
+                            <option value="off">Off</option>
+                            <option value="weekly">Weekly</option>
+                            <option value="monthly">Monthly</option>
+                        </select>
+                        <input id="backupRetention" type="number" min="1" max="52" value="12" style="width:72px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:6px" title="Keep last N backups">
+                        <button class="btn btn-secondary" onclick="memoryBackupScheduleSave()">Save schedule</button>
+                    </div>
+                    <div id="exportBackupStatus" style="margin-top:8px;color:#8b949e;font-size:13px"></div>
+                </div>
+
                 <div class="profile-section" id="import-chat">
                     <div class="profile-section-title">Import a chat</div>
                     <p style="color:#8b949e;font-size:14px">Paste the text, or upload a ChatGPT or Claude export (.json, .txt, or .zip). User: and Assistant: labels help. Secrets go to the vault, not into plain memory.</p>
@@ -1116,6 +1134,35 @@ Start order: constitution_install (only after your explicit yes) → identify(na
             navigator.clipboard.writeText(pendingReveal || '').then(() => {
                 showAlert('profile', 'success', 'Copied');
             });
+        }
+
+
+        async function memoryExportZip() {
+            const st=document.getElementById('exportBackupStatus');
+            st.textContent='Building export ZIP...';
+            try {
+                const d=await apiCall('/api/v7/memory/export','POST',{});
+                st.textContent='Ready: '+d.filename+' ('+d.size_bytes+' bytes). Downloading...';
+                window.location.href=d.download_url;
+            } catch(e) { st.textContent=e.message; }
+        }
+        async function memoryBackupDrive() {
+            const st=document.getElementById('exportBackupStatus');
+            st.textContent='Backing up to Google Drive (SKV/Backups/)...';
+            try {
+                const ret=parseInt(document.getElementById('backupRetention').value||'12',10);
+                const d=await apiCall('/api/v7/memory/backup/drive','POST',{retention_count:ret});
+                st.textContent='Backed up: '+d.name+' ('+d.size_bytes+' bytes, pruned '+d.pruned+').';
+            } catch(e) { st.textContent=e.message; }
+        }
+        async function memoryBackupScheduleSave() {
+            const st=document.getElementById('exportBackupStatus');
+            try {
+                const cad=document.getElementById('backupCadence').value;
+                const ret=parseInt(document.getElementById('backupRetention').value||'12',10);
+                const d=await apiCall('/api/v7/memory/backup/schedule','POST',{cadence:cad,retention_count:ret});
+                st.textContent='Schedule saved: '+d.cadence+' (keep last '+d.retention_count+').';
+            } catch(e) { st.textContent=e.message; }
         }
 
 

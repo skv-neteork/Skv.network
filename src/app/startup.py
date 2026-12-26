@@ -35,6 +35,28 @@ async def startup():
     """Выполняется при старте FastAPI."""
     #await load_cubes_from_postgresql()
     await preload_constitution()
+    _start_daily_backup_loop()
+
+
+def _start_daily_backup_loop():
+    """T180: Background daemon thread running scheduled Drive backups once per day."""
+    import threading, time
+    if os.environ.get("SKV_DISABLE_BACKUP_LOOP") == "1":
+        return
+
+    def _loop():
+        time.sleep(120)
+        while True:
+            try:
+                from app import memory_export
+                memory_export.cleanup_expired_exports()
+                memory_export.run_due_backups()
+            except Exception as e:
+                print(f"[SKV] daily backup loop error: {e}", flush=True)
+            time.sleep(86400)
+
+    t = threading.Thread(target=_loop, name="skv-daily-backup", daemon=True)
+    t.start()
 
 # Предзагружаем конституцию один раз
 CONSTITUTION_TEXT = [""]

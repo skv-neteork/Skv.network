@@ -81,7 +81,7 @@ SHORT = {
     "cube_act": "Cube actions: action=install (after user yes)|vote (+1/-1)|confirm (ok/partial/fail + evidence)|link (progress/next/from/against)|consent (status/notice_shown).",
     "feedback_submit": "Report an SKV bug, friction, or improvement (type=bug|proposal|improvement|anomaly; no secrets).",
     "consult": "Paid second opinion after the user says yes: action=ask (default)|accept (keep answer as note/cube)|usage. Not a silent read.",
-    "drive": "Google Drive on this memory line: action=connect|list|put|read|sync.",
+    "drive": "Google Drive on this line & account backups: action=connect|list|put|read|sync|backup|export.",
     "joint": "Joint project memory for 2-5 people: action=list|create|invite|invites|accept|info|revoke|leave|close|search (cite [pj:id]).",
     "vault_inject": "Call HTTPS/MCP APIs with Vault secrets or manage service connections: action=call|list|register|disable. Secret is never returned.",
     # Legacy/alias copy kept for internal callers and tests

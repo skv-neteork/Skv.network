@@ -128,8 +128,12 @@ def drive(
     start: int = 0,
     limit: int = 262144,
     code: str = "",
+    mode: str = "",
+    cadence: str = "",
+    retention_count: int = 12,
+    user_confirmed: bool = False,
 ) -> str:
-    """Unified Google Drive router on this memory line: action=connect|list|put|read|sync."""
+    """Unified Google Drive router on this memory line: action=connect|list|put|read|sync|backup|export."""
     act = (action or "list").strip().lower()
     fn = lambda name: _RAW.get(name) or globals()[name]
     if act == "connect":
@@ -142,7 +146,20 @@ def drive(
         return fn("drive_read")(file_id=file_id, start=start, limit=limit)
     if act == "sync":
         return fn("drive_sync")()
-    return _dumps({"ok": False, "error": "unknown drive action: %r; use connect|list|put|read|sync" % act})
+    if act == "export":
+        return _dumps(_req("POST", "/memory/export", _uid_body({})))
+    if act == "backup":
+        if (mode or "").strip().lower() == "schedule":
+            if not user_confirmed:
+                return _dumps({"ok": False, "error": "Changing backup schedule requires user_confirmed=true after user confirmation."})
+            return _dumps(_req("POST", "/memory/backup/schedule", _uid_body({
+                "cadence": cadence or "off",
+                "retention_count": int(retention_count or 12),
+            })))
+        return _dumps(_req("POST", "/memory/backup/drive", _uid_body({
+            "retention_count": int(retention_count or 12),
+        })))
+    return _dumps({"ok": False, "error": "unknown drive action: %r; use connect|list|put|read|sync|backup|export" % act})
 
 
 _PHASES = [['drive', 'drive_connect', 'drive_sync', 'drive_read', 'drive_put', 'drive_list', 'drive_queue_list', 'drive_queue_payload', 'drive_queue_complete', 'drive_queue_process']]
